@@ -1,0 +1,21 @@
+# Rust
+/target/
+**/target/
+
+# Flutter
+agn-app/build/
+agn-app/.dart_tool/
+agn-app/.flutter-plugins
+agn-app/.flutter-plugins-dependencies
+agn-app/android/.gradle/
+agn-app/android/local.properties
+
+# Cargo
+.cargo/registry/
+.cargo/git/
+
+# Sensitive
+gateway*.json
+*.pem
+*.key
+.env
