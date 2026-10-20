@@ -261,7 +261,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               decoration: const InputDecoration(
                                 labelText: '上下文长度',
                                 hintText: '32768',
-                                keyboardType: TextInputType.number,
                               ),
                               keyboardType: TextInputType.number,
                             ),
