@@ -23,9 +23,8 @@ build_apk:
   script:
     - cd $CI_PROJECT_DIR/crates
     - cargo build --release --target aarch64-linux-android -p agn-cli
-    - ls -la target/aarch64-linux-android/release/agn-cli
-    - mkdir -p $CI_PROJECT_DIR/agn-app/assets/bin
-    - install -m 755 target/aarch64-linux-android/release/agn-cli $CI_PROJECT_DIR/agn-app/assets/bin/agn
+    - ls -la target/aarch64-linux-android/release/agn
+    - install -m 755 target/aarch64-linux-android/release/agn $CI_PROJECT_DIR/agn-app/assets/bin/agn
     - ls -la $CI_PROJECT_DIR/agn-app/assets/bin/agn
     - cd $CI_PROJECT_DIR/agn-app
     - flutter pub get
