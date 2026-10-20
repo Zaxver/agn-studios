@@ -21,12 +21,12 @@ build_apk:
     - export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
     - export CXX_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++"
   script:
-    - cd $CI_PROJECT_DIR/crates
+    - cd $CI_PROJECT_DIR
     - cargo build --release --target aarch64-linux-android -p agn-cli
     - ls -la target/aarch64-linux-android/release/agn
-    - install -m 755 target/aarch64-linux-android/release/agn $CI_PROJECT_DIR/agn-app/assets/bin/agn
-    - ls -la $CI_PROJECT_DIR/agn-app/assets/bin/agn
-    - cd $CI_PROJECT_DIR/agn-app
+    - install -m 755 target/aarch64-linux-android/release/agn agn-app/assets/bin/agn
+    - ls -la agn-app/assets/bin/agn
+    - cd agn-app
     - flutter pub get
     - flutter build apk --release --target-platform android-arm64
   artifacts:
@@ -38,4 +38,4 @@ build_apk:
     paths:
       - .cargo/registry/
       - .cargo/git/
-      - crates/target/
+      - target/
