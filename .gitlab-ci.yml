@@ -11,25 +11,22 @@ variables:
 build_apk:
   stage: build
   before_script:
-    # Install Rust
     - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
     - source "$CARGO_HOME/env"
     - rustup target add aarch64-linux-android
-    # Install Android NDK
-    - sdkmanager "ndk;27.2.12479018" >/dev/null 2>&1 || true
+    - sdkmanager "ndk;27.2.12479018" || true
     - export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
     - export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
     - export AR_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
     - export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
     - export CXX_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++"
   script:
-    # Cross-compile Rust backend for Android ARM64
     - cd crates
     - cargo build --release --target aarch64-linux-android -p agn-cli
-    - cp target/aarch64-linux-android/release/agn-cli ../agn-app/assets/bin/agn
-    - chmod +x ../agn-app/assets/bin/agn
-    # Build Flutter APK
-    - cd ../agn-app
+    - cd $CI_PROJECT_DIR
+    - rm -f agn-app/assets/bin/agn
+    - cp target/aarch64-linux-android/release/agn-cli agn-app/assets/bin/agn
+    - cd agn-app
     - flutter pub get
     - flutter build apk --release --target-platform android-arm64
   artifacts:
