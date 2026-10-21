@@ -77,25 +77,37 @@ class BackendService {
 
   /// Start the backend server process.
   Future<bool> start() async {
+    debugPrint('[AGN] start() called, _isRunning=$_isRunning');
     if (_isRunning) {
-      debugPrint('Backend already running');
+      debugPrint('[AGN] Backend already running');
       return true;
     }
 
+    debugPrint('[AGN] Ensuring binary...');
     _binaryPath = await _ensureBinary();
     if (_binaryPath.isEmpty) {
-      debugPrint('Failed to extract AGN binary');
+      debugPrint('[AGN] Failed to extract AGN binary');
+      _lastError = '无法提取后端二进制文件';
       return false;
     }
+    debugPrint('[AGN] Binary path: $_binaryPath');
+
+    // Check binary is executable
+    final stat = FileStat.statSync(_binaryPath);
+    debugPrint('[AGN] Binary stat: size=${stat.size}, mode=${stat.modeString()}, type=${stat.type}');
 
     // Ensure data dir exists
     final agnDataDir = '/storage/emulated/0/Download/agn';
+    debugPrint('[AGN] Data dir: $agnDataDir');
     if (!Directory(agnDataDir).existsSync()) {
-      try { Directory(agnDataDir).createSync(recursive: true); } catch (_) {}
+      try { Directory(agnDataDir).createSync(recursive: true); } catch (e) {
+        debugPrint('[AGN] Failed to create data dir: $e');
+      }
     }
 
     try {
       // Start the agn server process
+      debugPrint('[AGN] Starting process: $_binaryPath serve --no-webui');
       _process = await Process.start(
         _binaryPath,
         ['serve', '--no-webui'],
@@ -105,6 +117,7 @@ class BackendService {
           'RUST_LOG': 'info',
         },
       );
+      debugPrint('[AGN] Process started, PID: ${_process!.pid}');
 
       _isRunning = true;
 
@@ -126,21 +139,37 @@ class BackendService {
       while (retries < 10) {
         await Future.delayed(const Duration(milliseconds: 500));
         if (await ping()) {
-          debugPrint('AGN backend started, PID: ${_process!.pid}');
+          debugPrint('[AGN] backend started, PID: ${_process!.pid}');
           return true;
         }
-        // Check if process died
-        if (_process?.exitCode != null) {
-          _lastError = '后端进程异常退出 (exit code: ${_process!.exitCode})';
-          debugPrint('AGN backend process exited prematurely: ${_process!.exitCode}');
+        // Check if process died — exitCode is a Future<int>, only completes when process exits
+        // If the Future hasn't completed, the process is still alive
+        bool died = false;
+        try {
+          // Use a short timeout — if it completes, process exited
+          await _process!.exitCode.timeout(
+            const Duration(milliseconds: 100),
+            onTimeout: () => -999, // still running (timeout)
+          ).then((code) {
+            if (code != -999) {
+              died = true;
+              _lastError = '后端进程异常退出 (exit code: $code)';
+              debugPrint('[AGN] process exited: code=$code');
+            }
+          });
+        } catch (_) {
+          // Process still running
+        }
+        if (died) {
           _isRunning = false;
           return false;
         }
         retries++;
+        debugPrint('[AGN] ping retry $retries/10...');
       }
-      debugPrint('AGN backend started but ping failed after $retries retries');
+      debugPrint('[AGN] ping failed after $retries retries');
       _lastError = '后端启动超时 — ping 检测失败 (端口 $apiPort)';
-      return false; // FIX: was returning true even when ping failed
+      return false;
     } catch (e) {
       debugPrint('Failed to start AGN backend: $e');
       return false;

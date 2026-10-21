@@ -2,6 +2,7 @@
 /// Starts embedded Rust backend, then launches the chat UI.
 /// On first run, shows OOBE wizard. If backend fails, still enters main UI
 /// with an error banner instead of being stuck on the splash screen.
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -14,6 +15,9 @@ import 'screens/oobe_screen.dart';
 void main() {
   // Allow cleartext HTTP via dart:io
   HttpOverrides.global = _MyHttpOverrides();
+  // Ensure Flutter bindings are initialized before any plugin calls
+  WidgetsFlutterBinding.ensureInitialized();
+  debugPrint('[AGN] main() — app starting');
   runApp(const AgnApp());
 }
 
@@ -40,11 +44,19 @@ class _AgnAppState extends State<AgnApp> with WidgetsBindingObserver {
   String _status = '正在启动后端...';
   bool _oobeCompleted = false;
   bool _checkingOobe = true;
+  String _debugLog = ''; // visible debug string
+
+  void _log(String msg) {
+    debugPrint('[AGN] $msg');
+    _debugLog += '$msg\n';
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _log('initState — calling _checkOobeAndStart');
     _checkOobeAndStart();
   }
 
@@ -57,25 +69,49 @@ class _AgnAppState extends State<AgnApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _log('lifecycle: $state');
     if (state == AppLifecycleState.detached) {
       _backend.stop();
     }
   }
 
   Future<void> _checkOobeAndStart() async {
-    final oobeDone = await OobeScreen.isCompleted();
-    if (!mounted) return;
-    setState(() {
-      _oobeCompleted = oobeDone;
-      _checkingOobe = false;
-    });
-    if (oobeDone) {
-      await _initBackend();
+    _log('_checkOobeAndStart — begin');
+    try {
+      // Timeout wrapper — SharedPreferences should return quickly
+      final oobeDone = await OobeScreen.isCompleted()
+          .timeout(const Duration(seconds: 5), onTimeout: () {
+        _log('isCompleted() timed out after 5s — treating as false');
+        return false;
+      });
+      _log('isCompleted() returned: $oobeDone');
+      if (!mounted) return;
+      setState(() {
+        _oobeCompleted = oobeDone;
+        _checkingOobe = false;
+      });
+      if (oobeDone) {
+        _log('OOBE already done — starting backend');
+        await _initBackend();
+      } else {
+        _log('OOBE not done — showing wizard');
+      }
+    } catch (e, st) {
+      _log('_checkOobeAndStart ERROR: $e\n$st');
+      // Never leave the user stuck — skip OOBE and go straight to backend
+      if (mounted) {
+        setState(() {
+          _checkingOobe = false;
+          _oobeCompleted = true; // skip OOBE
+        });
+        _log('Skipping OOBE due to error, starting backend');
+        await _initBackend();
+      }
     }
-    // If OOBE not done, wait for it to complete, then _initBackend will be called
   }
 
   void _onOobeComplete() {
+    _log('OOBE complete callback');
     setState(() {
       _oobeCompleted = true;
       _status = '正在启动后端...';
@@ -84,16 +120,35 @@ class _AgnAppState extends State<AgnApp> with WidgetsBindingObserver {
   }
 
   Future<void> _initBackend() async {
-    // Try ping first (maybe already running from a previous launch)
-    if (await _backend.ping()) {
-      if (mounted) {
-        setState(() { _backendReady = true; });
+    _log('_initBackend — begin');
+    try {
+      // Try ping first (maybe already running from a previous launch)
+      _log('ping check...');
+      final pingOk = await _backend.ping().timeout(
+        const Duration(seconds: 5),
+        onTimeout: () {
+          _log('ping timed out');
+          return false;
+        },
+      );
+      if (pingOk) {
+        _log('ping success — backend already running');
+        if (mounted) {
+          setState(() { _backendReady = true; });
+        }
+        return;
       }
-      return;
-    }
-    // Start embedded backend
-    final ok = await _backend.start();
-    if (mounted) {
+      _log('ping failed — starting backend process');
+      // Start embedded backend
+      final ok = await _backend.start().timeout(
+        const Duration(seconds: 30),
+        onTimeout: () {
+          _log('backend.start() timed out after 30s');
+          return false;
+        },
+      );
+      _log('backend.start() returned: $ok');
+      if (!mounted) return;
       setState(() {
         _backendReady = ok;
         _backendFailed = !ok;
@@ -102,10 +157,20 @@ class _AgnAppState extends State<AgnApp> with WidgetsBindingObserver {
             : _backend.lastError);
         _status = ok ? '' : '后端启动失败';
       });
+    } catch (e, st) {
+      _log('_initBackend ERROR: $e\n$st');
+      if (mounted) {
+        setState(() {
+          _backendFailed = true;
+          _backendError = '初始化异常: $e';
+          _backendReady = false;
+        });
+      }
     }
   }
 
   void _retryBackend() {
+    _log('retryBackend');
     setState(() {
       _backendFailed = false;
       _backendReady = false;
@@ -128,7 +193,7 @@ class _AgnAppState extends State<AgnApp> with WidgetsBindingObserver {
   Widget _buildHome(AgnApi api) {
     // Phase 1: Checking OOBE status
     if (_checkingOobe) {
-      return _buildSplash('正在检查...');
+      return _buildSplash('正在检查...', showDebug: true);
     }
 
     // Phase 2: OOBE not completed — show wizard
@@ -151,10 +216,10 @@ class _AgnAppState extends State<AgnApp> with WidgetsBindingObserver {
     }
 
     // Phase 5: Still loading
-    return _buildSplash(_status);
+    return _buildSplash(_status, showDebug: true);
   }
 
-  Widget _buildSplash(String status) {
+  Widget _buildSplash(String status, {bool showDebug = false}) {
     return Scaffold(
       backgroundColor: Colors.black,
       body: Center(
@@ -173,6 +238,28 @@ class _AgnAppState extends State<AgnApp> with WidgetsBindingObserver {
               child: CircularProgressIndicator(strokeWidth: 2)),
             const SizedBox(height: 12),
             Text(status, style: TextStyle(fontSize: 12, color: Colors.grey[500])),
+            if (showDebug && _debugLog.isNotEmpty) ...[
+              const SizedBox(height: 24),
+              Container(
+                constraints: const BoxConstraints(maxHeight: 200),
+                padding: const EdgeInsets.all(8),
+                margin: const EdgeInsets.symmetric(horizontal: 24),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.05),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: SingleChildScrollView(
+                  child: SelectableText(
+                    _debugLog,
+                    style: const TextStyle(
+                      fontSize: 10,
+                      color: Colors.green,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),
