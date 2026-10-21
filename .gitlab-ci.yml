@@ -11,11 +11,9 @@ variables:
 build_apk:
   stage: build
   before_script:
-    # Install Rust
     - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
     - source "$CARGO_HOME/env"
     - rustup target add aarch64-linux-android
-    # Install Android NDK
     - sdkmanager "ndk;27.2.12479018" >/dev/null 2>&1 || true
     - export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
     - export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
@@ -23,19 +21,22 @@ build_apk:
     - export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
     - export CXX_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++"
   script:
-    # Cross-compile Rust backend for Android ARM64
-    - cd crates
+    - cd "$CI_PROJECT_DIR/crates"
     - cargo build --release --target aarch64-linux-android -p agn-cli
-    # Find the compiled binary (workspace target dir may vary)
-    - export AGN_BIN=$(find /builds/tshe3806/agn-studios -path '*/aarch64-linux-android/release/agn-cli' -type f | head -1) && echo "Found binary: $AGN_BIN" && test -n "$AGN_BIN" && ls -la "$AGN_BIN"
-    # Copy binary to assets and jniLibs
-    - cd /builds/tshe3806/agn-studios
-    - cp "$AGN_BIN" agn-app/assets/bin/agn && chmod 755 agn-app/assets/bin/agn
+    - >
+      AGN_BIN=$(find "$CI_PROJECT_DIR" -path '*/aarch64-linux-android/release/agn-cli' -type f | head -1)
+    - echo "Found binary: ${AGN_BIN}"
+    - test -n "${AGN_BIN}"
+    - ls -la "${AGN_BIN}"
+    - cd "$CI_PROJECT_DIR"
+    - cp "${AGN_BIN}" agn-app/assets/bin/agn
+    - chmod 755 agn-app/assets/bin/agn
     - mkdir -p agn-app/android/app/src/main/jniLibs/arm64-v8a
-    - cp "$AGN_BIN" agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so && chmod 755 agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so
-    - ls -la agn-app/assets/bin/agn agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so
-    # Build Flutter APK
-    - cd agn-app
+    - cp "${AGN_BIN}" agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so
+    - chmod 755 agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so
+    - ls -la agn-app/assets/bin/agn
+    - ls -la agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so
+    - cd "$CI_PROJECT_DIR/agn-app"
     - flutter pub get
     - flutter build apk --release --target-platform android-arm64
   artifacts:
