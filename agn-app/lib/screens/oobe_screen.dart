@@ -15,15 +15,6 @@ class OobeScreen extends StatefulWidget {
   final VoidCallback onComplete;
   const OobeScreen({super.key, required this.onComplete});
 
-  @override
-  State<OobeScreen> createState() => _OobeScreenState();
-}
-
-class _OobeScreenState extends State<OobeScreen> {
-  int _step = 0;
-  final _pageCtrl = PageController();
-  bool _requesting = false;
-
   static const _prefKey = 'oobe_completed';
 
   static Future<bool> isCompleted() async {
@@ -36,6 +27,15 @@ class _OobeScreenState extends State<OobeScreen> {
     await prefs.setBool(_prefKey, true);
   }
 
+  @override
+  State<OobeScreen> createState() => _OobeScreenState();
+}
+
+class _OobeScreenState extends State<OobeScreen> {
+  int _step = 0;
+  final _pageCtrl = PageController();
+  bool _requesting = false;
+
   void _next() {
     if (_step < 3) {
       _step++;
@@ -44,7 +44,7 @@ class _OobeScreenState extends State<OobeScreen> {
           curve: Curves.easeInOut);
       setState(() {});
     } else {
-      markCompleted().then((_) => widget.onComplete());
+      OobeScreen.markCompleted().then((_) => widget.onComplete());
     }
   }
 
