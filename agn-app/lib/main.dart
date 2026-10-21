@@ -1,5 +1,7 @@
 /// AGN Studios — Flutter app entry point.
 /// Starts embedded Rust backend, then launches the chat UI.
+/// On first run, shows OOBE wizard. If backend fails, still enters main UI
+/// with an error banner instead of being stuck on the splash screen.
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +9,7 @@ import 'services/agn_api.dart';
 import 'services/agn_theme.dart';
 import 'services/backend_service.dart';
 import 'screens/main_screen.dart';
+import 'screens/oobe_screen.dart';
 
 void main() {
   // Allow cleartext HTTP via dart:io
@@ -32,13 +35,17 @@ class AgnApp extends StatefulWidget {
 class _AgnAppState extends State<AgnApp> with WidgetsBindingObserver {
   final _backend = BackendService();
   bool _backendReady = false;
+  bool _backendFailed = false;
+  String _backendError = '';
   String _status = '正在启动后端...';
+  bool _oobeCompleted = false;
+  bool _checkingOobe = true;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _initBackend();
+    _checkOobeAndStart();
   }
 
   @override
@@ -55,10 +62,33 @@ class _AgnAppState extends State<AgnApp> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _checkOobeAndStart() async {
+    final oobeDone = await OobeScreen.isCompleted();
+    if (!mounted) return;
+    setState(() {
+      _oobeCompleted = oobeDone;
+      _checkingOobe = false;
+    });
+    if (oobeDone) {
+      await _initBackend();
+    }
+    // If OOBE not done, wait for it to complete, then _initBackend will be called
+  }
+
+  void _onOobeComplete() {
+    setState(() {
+      _oobeCompleted = true;
+      _status = '正在启动后端...';
+    });
+    _initBackend();
+  }
+
   Future<void> _initBackend() async {
     // Try ping first (maybe already running from a previous launch)
     if (await _backend.ping()) {
-      setState(() { _backendReady = true; });
+      if (mounted) {
+        setState(() { _backendReady = true; });
+      }
       return;
     }
     // Start embedded backend
@@ -66,9 +96,22 @@ class _AgnAppState extends State<AgnApp> with WidgetsBindingObserver {
     if (mounted) {
       setState(() {
         _backendReady = ok;
-        _status = ok ? '' : '后端启动失败，请检查权限';
+        _backendFailed = !ok;
+        _backendError = ok ? '' : (_backend.lastError.isEmpty
+            ? '后端启动失败，请检查存储权限或重启应用'
+            : _backend.lastError);
+        _status = ok ? '' : '后端启动失败';
       });
     }
+  }
+
+  void _retryBackend() {
+    setState(() {
+      _backendFailed = false;
+      _backendReady = false;
+      _status = '正在重试后端启动...';
+    });
+    _initBackend();
   }
 
   @override
@@ -78,13 +121,40 @@ class _AgnAppState extends State<AgnApp> with WidgetsBindingObserver {
       title: 'AGN Studios',
       debugShowCheckedModeBanner: false,
       theme: AgnTheme.dark(),
-      home: _backendReady
-          ? MainScreen(api: api)
-          : _buildSplash(),
+      home: _buildHome(api),
     );
   }
 
-  Widget _buildSplash() {
+  Widget _buildHome(AgnApi api) {
+    // Phase 1: Checking OOBE status
+    if (_checkingOobe) {
+      return _buildSplash('正在检查...');
+    }
+
+    // Phase 2: OOBE not completed — show wizard
+    if (!_oobeCompleted) {
+      return OobeScreen(onComplete: _onOobeComplete);
+    }
+
+    // Phase 3: Backend ready — go to main screen
+    if (_backendReady) {
+      return MainScreen(api: api);
+    }
+
+    // Phase 4: Backend failed — still enter main screen with error banner
+    if (_backendFailed) {
+      return MainScreen(
+        api: api,
+        backendError: _backendError,
+        onRetryBackend: _retryBackend,
+      );
+    }
+
+    // Phase 5: Still loading
+    return _buildSplash(_status);
+  }
+
+  Widget _buildSplash(String status) {
     return Scaffold(
       backgroundColor: Colors.black,
       body: Center(
@@ -102,7 +172,7 @@ class _AgnAppState extends State<AgnApp> with WidgetsBindingObserver {
             const SizedBox(width: 24, height: 24,
               child: CircularProgressIndicator(strokeWidth: 2)),
             const SizedBox(height: 12),
-            Text(_status, style: TextStyle(fontSize: 12, color: Colors.grey[500])),
+            Text(status, style: TextStyle(fontSize: 12, color: Colors.grey[500])),
           ],
         ),
       ),

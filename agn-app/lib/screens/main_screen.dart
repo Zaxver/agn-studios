@@ -18,7 +18,9 @@ import 'key_status_screen.dart';
 
 class MainScreen extends StatefulWidget {
   final AgnApi api;
-  const MainScreen({super.key, required this.api});
+  final String? backendError;
+  final VoidCallback? onRetryBackend;
+  const MainScreen({super.key, required this.api, this.backendError, this.onRetryBackend});
 
   @override
   State<MainScreen> createState() => _MainScreenState();
@@ -261,12 +263,49 @@ class _MainScreenState extends State<MainScreen> {
         bottom: false,
         child: Column(
           children: [
+            // Backend error banner — shown when backend fails to start
+            if (widget.backendError != null && widget.backendError!.isNotEmpty)
+              _buildBackendErrorBanner(),
             _buildTopBar(),
-            if (!_backendOnline) _buildOfflineBanner(),
+            if (!_backendOnline && widget.backendError == null) _buildOfflineBanner(),
             Expanded(child: _buildMessageList()),
             _buildChatInput(),
           ],
         ),
+      ),
+    );
+  }
+
+  // === Backend Error Banner ===
+  Widget _buildBackendErrorBanner() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      color: const Color(0xFFD32F2F),
+      child: Row(
+        children: [
+          const Icon(Icons.error_outline, color: Colors.white, size: 20),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              widget.backendError!,
+              style: const TextStyle(color: Colors.white, fontSize: 12),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (widget.onRetryBackend != null) ...[
+            const SizedBox(width: 8),
+            TextButton(
+              onPressed: widget.onRetryBackend,
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+              child: const Text('重试', style: TextStyle(fontSize: 13)),
+            ),
+          ],
+        ],
       ),
     );
   }

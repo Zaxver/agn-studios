@@ -110,7 +110,7 @@ impl AgentRunner {
         }).collect();
 
         // Auto-compress if needed
-        self.maybe_compress(conversation);
+        self.maybe_compress(conversation).await;
 
         for _step in 0..max_steps {
             // Build messages array
@@ -462,7 +462,7 @@ impl AgentRunner {
     }
 
     /// Auto-compress context if it exceeds the threshold.
-    fn maybe_compress(&self, conversation: &mut Conversation) {
+    async fn maybe_compress(&self, conversation: &mut Conversation) {
         let settings = &self.settings.auto_compress;
         if !settings.enabled {
             return;
@@ -473,7 +473,7 @@ impl AgentRunner {
         let est_tokens = (total_chars / 4) as u32;
 
         if est_tokens > settings.threshold {
-            info!("Auto-compressing context (est. {} tokens)", est_tokens);
+            info!("Auto-compressing context (est. {} tokens, threshold {})", est_tokens, settings.threshold);
             let keep = settings.keep_recent as usize;
             if conversation.messages.len() > keep {
                 // Keep system messages + last N messages
@@ -485,7 +485,9 @@ impl AgentRunner {
 
                 if drain_end > split_at {
                     let drained: Vec<ChatMessage> = conversation.messages.drain(split_at..drain_end).collect();
-                    let summary = summarize_messages(&drained);
+                    // Use LLM to summarize the drained messages
+                    let model = self.settings.selected_model.clone();
+                    let summary = summarize_messages_llm(&drained, &self.gateway_url, &model).await;
                     let summary_msg = ChatMessage {
                         id: agn_core::new_id(),
                         role: MessageRole::System,
@@ -504,8 +506,95 @@ impl AgentRunner {
     }
 }
 
-/// Summarize a set of messages (simple implementation — just concatenates and truncates).
-fn summarize_messages(messages: &[ChatMessage]) -> String {
+/// Summarize a set of messages by sending them to the LLM for compression.
+/// Falls back to truncated concatenation if the LLM call fails.
+async fn summarize_messages_llm(
+    messages: &[ChatMessage],
+    gateway_url: &str,
+    model: &str,
+) -> String {
+    // Build a compact representation of the messages
+    let mut conversation_text = String::new();
+    for msg in messages {
+        let role = match msg.role {
+            MessageRole::System => "System",
+            MessageRole::User => "User",
+            MessageRole::Assistant => "Assistant",
+            MessageRole::Tool => "Tool",
+        };
+        // Truncate individual messages to keep the summary request small
+        let truncated = if msg.content.len() > 2000 {
+            format!("{}...[truncated]", &msg.content[..2000])
+        } else {
+            msg.content.clone()
+        };
+        conversation_text.push_str(&format!("{}: {}\n", role, truncated));
+    }
+
+    // Build summarization request
+    let req = serde_json::json!({
+        "model": model,
+        "messages": [
+            {
+                "role": "system",
+                "content": "You are a conversation summarizer. Summarize the following conversation concisely, preserving key facts, decisions, tool results, and context. Write in the same language as the conversation. Keep it under 1000 words."
+            },
+            {
+                "role": "user",
+                "content": format!("Please summarize this conversation:\n\n{}", conversation_text)
+            }
+        ],
+        "stream": false,
+        "max_tokens": 1500,
+    });
+
+    let client = reqwest::Client::new();
+    let url = format!("{}/v1/chat/completions", gateway_url.trim_end_matches('/'));
+
+    match client
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .json(&req)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => {
+            match r.json::<serde_json::Value>().await {
+                Ok(json) => {
+                    if let Some(content) = json
+                        .get("choices")
+                        .and_then(|c| c.get(0))
+                        .and_then(|c| c.get("message"))
+                        .and_then(|m| m.get("content"))
+                        .and_then(|c| c.as_str())
+                    {
+                        info!("LLM summary generated ({} chars)", content.len());
+                        return content.to_string();
+                    }
+                    warn!("LLM response missing content field, falling back to truncation");
+                }
+                Err(e) => {
+                    warn!("Failed to parse LLM summary response: {}, falling back to truncation", e);
+                }
+            }
+        }
+        Ok(r) => {
+            let status = r.status();
+            let body = r.text().await.unwrap_or_default();
+            warn!("LLM summary request failed ({}: {}), falling back to truncation", status, body);
+        }
+        Err(e) => {
+            warn!("LLM summary network error: {}, falling back to truncation", e);
+        }
+    }
+
+    // Fallback: truncated concatenation
+    info!("Falling back to truncated concatenation for summary");
+    summarize_messages_simple(messages)
+}
+
+/// Simple fallback: concatenate and truncate messages.
+fn summarize_messages_simple(messages: &[ChatMessage]) -> String {
     let mut summary = String::new();
     for msg in messages {
         let role = match msg.role {

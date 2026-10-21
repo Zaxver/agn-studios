@@ -18,6 +18,10 @@ class BackendService {
   bool _isRunning = false;
   String _binaryPath = '';
   String _dataDir = '';
+  String _lastError = '';
+
+  /// Last captured error message from the backend.
+  String get lastError => _lastError;
 
   /// Get the app's private data directory (writable + executable).
   Future<String> _getAppDir() async {
@@ -109,7 +113,12 @@ class BackendService {
         debugPrint('AGN: ${String.fromCharCodes(data)}');
       });
       _process!.stderr.listen((data) {
-        debugPrint('AGN ERR: ${String.fromCharCodes(data)}');
+        final stderrStr = String.fromCharCodes(data);
+        debugPrint('AGN ERR: $stderrStr');
+        // Capture error messages
+        if (stderrStr.contains('error') || stderrStr.contains('Error') || stderrStr.contains('panic')) {
+          _lastError = stderrStr.trim();
+        }
       });
 
       // Wait for server to start
@@ -120,10 +129,18 @@ class BackendService {
           debugPrint('AGN backend started, PID: ${_process!.pid}');
           return true;
         }
+        // Check if process died
+        if (_process?.exitCode != null) {
+          _lastError = '后端进程异常退出 (exit code: ${_process!.exitCode})';
+          debugPrint('AGN backend process exited prematurely: ${_process!.exitCode}');
+          _isRunning = false;
+          return false;
+        }
         retries++;
       }
       debugPrint('AGN backend started but ping failed after $retries retries');
-      return true; // Still return true, process is running
+      _lastError = '后端启动超时 — ping 检测失败 (端口 $apiPort)';
+      return false; // FIX: was returning true even when ping failed
     } catch (e) {
       debugPrint('Failed to start AGN backend: $e');
       return false;
