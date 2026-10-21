@@ -4,28 +4,16 @@
 /// 1. Welcome page
 /// 2. Storage permission request (Android 13 compatible)
 /// 3. Notification permission request (Android 13+)
-/// 4. Complete → mark as done in SharedPreferences
+/// 4. Complete → mark as done via file flag
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:path_provider/path_provider.dart';
 
 class OobeScreen extends StatefulWidget {
   final VoidCallback onComplete;
   const OobeScreen({super.key, required this.onComplete});
-
-  static const _prefKey = 'oobe_completed';
-
-  static Future<bool> isCompleted() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(_prefKey) ?? false;
-  }
-
-  static Future<void> markCompleted() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_prefKey, true);
-  }
 
   @override
   State<OobeScreen> createState() => _OobeScreenState();
@@ -35,6 +23,27 @@ class _OobeScreenState extends State<OobeScreen> {
   int _step = 0;
   final _pageCtrl = PageController();
   bool _requesting = false;
+
+  static Future<String> _getFlagPath() async {
+    final docsDir = await getApplicationDocumentsDirectory();
+    return '${docsDir.path}/oobe_done.flag';
+  }
+
+  static Future<bool> isCompleted() async {
+    try {
+      final path = await _getFlagPath();
+      return File(path).existsSync();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> markCompleted() async {
+    try {
+      final path = await _getFlagPath();
+      File(path).writeAsStringSync('done');
+    } catch (_) {}
+  }
 
   void _next() {
     if (_step < 3) {

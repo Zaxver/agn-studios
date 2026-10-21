@@ -1,7 +1,13 @@
 /// BackendService — manages the embedded Rust AGN server binary.
 ///
-/// On first launch or version change, extracts the binary from assets
-/// to the app's private directory and starts it as a process.
+/// On Android, the Rust binary is packaged as libagn.so in the APK's
+/// native library directory. Android automatically extracts it to
+/// /data/data/<pkg>/lib/ (or lib/arm64/) with correct SELinux context
+/// and executable permissions. This avoids the "Permission denied" error
+/// that occurs when trying to execute from the app's files directory.
+///
+/// On first launch, copies the binary from the native lib directory
+/// to the app's files directory and starts it as a process.
 /// The binary listens on 127.0.0.1:11828 (API) and 11829 (WebUI).
 import 'dart:io';
 import 'package:flutter/services.dart';
@@ -37,13 +43,95 @@ class BackendService {
     return binDir;
   }
 
-  /// Extract the embedded binary to the app's private directory.
+  /// Find the native library directory where Android extracts .so files.
+  /// On modern Android, this is typically /data/app/.../lib/arm64/
+  /// Accessible via the app's nativeLibraryDir property.
+  Future<String?> _findNativeLibDir() async {
+    try {
+      // Try path_provider's applicationDocumentsDirectory parent chain
+      final docsDir = await getApplicationDocumentsDirectory();
+      final appDir = docsDir.parent.path; // /data/data/<pkg>
+      debugPrint('[AGN] appDir: $appDir');
+
+      // On Android, native libs are in /data/app/.../lib/arm64/
+      // But we can also check the /data/data/<pkg>/lib/ symlink
+      final libLink = '$appDir/lib';
+      if (Directory(libLink).existsSync()) {
+        // Try to list contents
+        try {
+          final entries = Directory(libLink).listSync();
+          for (final entry in entries) {
+            debugPrint('[AGN] lib entry: ${entry.path}');
+          }
+        } catch (_) {}
+      }
+
+      // The most reliable way: use android.os.Process.getExePath or
+      // /proc/self/maps. But simplest: try common paths.
+      // On Android 14, /data/data/<pkg>/lib/ is a symlink to the actual dir
+      final nativeDir = '$appDir/lib';
+      if (Directory(nativeDir).existsSync()) {
+        return nativeDir;
+      }
+
+      // Fallback: scan /data/app for our package
+      final pkgName = 'com.zaxver.agn_app';
+      final appRoot = Directory('/data/app');
+      if (appRoot.existsSync()) {
+        for (final entry in appRoot.listSync()) {
+          final libPath = '${entry.path}/lib/arm64';
+          if (entry.path.contains(pkgName) && Directory(libPath).existsSync()) {
+            debugPrint('[AGN] Found native lib dir: $libPath');
+            return libPath;
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('[AGN] _findNativeLibDir error: $e');
+    }
+    return null;
+  }
+
+  /// Resolve the binary path. Prefer native lib dir (libagn.so), fallback to
+  /// assets extraction.
   Future<String> _ensureBinary() async {
+    // Strategy 1: Try to find libagn.so in the native lib directory
+    final nativeDir = await _findNativeLibDir();
+    if (nativeDir != null) {
+      final soPath = '$nativeDir/libagn.so';
+      if (File(soPath).existsSync()) {
+        debugPrint('[AGN] Using native lib: $soPath');
+        // Copy to files/bin/agn to ensure it's executable
+        final binDir = await _getAppDir();
+        final targetPath = '$binDir/$_binaryName';
+        try {
+          final srcBytes = File(soPath).readAsBytesSync();
+          File(targetPath).writeAsBytesSync(srcBytes);
+          // Set executable permissions
+          final result = Process.runSync('chmod', ['755', targetPath]);
+          if (result.exitCode != 0) {
+            debugPrint('[AGN] chmod result: ${result.exitCode} stderr: ${result.stderr}');
+          }
+          // Verify
+          final stat = FileStat.statSync(targetPath);
+          debugPrint('[AGN] Copied binary stat: size=${stat.size}, mode=${stat.modeString()}');
+          if (stat.size > 0) {
+            return targetPath;
+          }
+        } catch (e) {
+          debugPrint('[AGN] Failed to copy from native lib: $e');
+        }
+      } else {
+        debugPrint('[AGN] libagn.so not found at $soPath');
+      }
+    }
+
+    // Strategy 2: Fall back to assets extraction (may fail on Android 14)
+    debugPrint('[AGN] Falling back to assets extraction');
     final binDir = await _getAppDir();
     final targetPath = '$binDir/$_binaryName';
     final versionPath = '$binDir/$_versionFile';
 
-    // Check if we need to re-extract
     final currentVersion = '0.1.0';
     bool needsExtract = true;
     if (File(targetPath).existsSync() && File(versionPath).existsSync()) {
@@ -54,20 +142,19 @@ class BackendService {
     }
 
     if (needsExtract) {
-      debugPrint('Extracting AGN binary from assets...');
+      debugPrint('[AGN] Extracting AGN binary from assets...');
       try {
         final assetData = await rootBundle.load(_assetPath);
         final bytes = assetData.buffer.asUint8List();
         File(targetPath).writeAsBytesSync(bytes);
-        // Make executable
         final result = Process.runSync('chmod', ['755', targetPath]);
         if (result.exitCode != 0) {
-          debugPrint('chmod failed: ${result.stderr}');
+          debugPrint('[AGN] chmod failed: ${result.stderr}');
         }
         File(versionPath).writeAsStringSync(currentVersion);
-        debugPrint('AGN binary extracted to $targetPath (${bytes.length} bytes)');
+        debugPrint('[AGN] Binary extracted to $targetPath (${bytes.length} bytes)');
       } catch (e) {
-        debugPrint('Failed to extract binary: $e');
+        debugPrint('[AGN] Failed to extract binary: $e');
         return '';
       }
     }

@@ -11,22 +11,30 @@ variables:
 build_apk:
   stage: build
   before_script:
+    # Install Rust
     - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
     - source "$CARGO_HOME/env"
     - rustup target add aarch64-linux-android
-    - sdkmanager "ndk;27.2.12479018" || true
+    # Install Android NDK
+    - sdkmanager "ndk;27.2.12479018" >/dev/null 2>&1 || true
     - export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
     - export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
     - export AR_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
     - export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
     - export CXX_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++"
   script:
-    - cd $CI_PROJECT_DIR
+    # Cross-compile Rust backend for Android ARM64
+    - cd crates
     - cargo build --release --target aarch64-linux-android -p agn-cli
-    - ls -la target/aarch64-linux-android/release/agn
-    - install -m 755 target/aarch64-linux-android/release/agn agn-app/assets/bin/agn
-    - ls -la agn-app/assets/bin/agn
-    - cd agn-app
+    - cp target/aarch64-linux-android/release/agn-cli ../agn-app/assets/bin/agn
+    - chmod +x ../agn-app/assets/bin/agn
+    # Also place as libagn.so in jniLibs/arm64-v8a so Android extracts it
+    # to /data/data/<pkg>/lib/ with correct SELinux context
+    - mkdir -p ../agn-app/android/app/src/main/jniLibs/arm64-v8a
+    - cp target/aarch64-linux-android/release/agn-cli ../agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so
+    - chmod +x ../agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so
+    # Build Flutter APK
+    - cd ../agn-app
     - flutter pub get
     - flutter build apk --release --target-platform android-arm64
   artifacts:
@@ -38,4 +46,4 @@ build_apk:
     paths:
       - .cargo/registry/
       - .cargo/git/
-      - target/
+      - crates/target/
