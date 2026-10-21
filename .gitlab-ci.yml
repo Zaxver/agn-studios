@@ -28,11 +28,9 @@ build_apk:
     - cargo build --release --target aarch64-linux-android -p agn-cli
     - cp target/aarch64-linux-android/release/agn-cli ../agn-app/assets/bin/agn
     - chmod +x ../agn-app/assets/bin/agn
-    # Also place as libagn.so in jniLibs/arm64-v8a so Android extracts it
-    # to /data/data/<pkg>/lib/ with correct SELinux context
-    - mkdir -p ../agn-app/android/app/src/main/jniLibs/arm64-v8a
-    - cp target/aarch64-linux-android/release/agn-cli ../agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so
-    - chmod +x ../agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so
+    # Also place as libagn.so in jniLibs so Android extracts it with correct
+    # SELinux context to /data/data/<pkg>/lib/
+    - mkdir -p ../agn-app/android/app/src/main/jniLibs/arm64-v8a && cp target/aarch64-linux-android/release/agn-cli ../agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so && chmod 755 ../agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so && ls -la ../agn-app/android/app/src/main/jniLibs/arm64-v8a/
     # Build Flutter APK
     - cd ../agn-app
     - flutter pub get
