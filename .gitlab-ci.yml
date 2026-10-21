@@ -26,16 +26,13 @@ build_apk:
     # Cross-compile Rust backend for Android ARM64
     - cd crates
     - cargo build --release --target aarch64-linux-android -p agn-cli
-    - ls -la target/aarch64-linux-android/release/agn-cli
-    - cd ..
-    # Copy binary to assets (existing approach)
-    - cp crates/target/aarch64-linux-android/release/agn-cli agn-app/assets/bin/agn
-    - chmod 755 agn-app/assets/bin/agn
-    # Also place as libagn.so in jniLibs so Android extracts it with correct
-    # SELinux context to /data/data/<pkg>/lib/
+    # Find the compiled binary (workspace target dir may vary)
+    - export AGN_BIN=$(find /builds/tshe3806/agn-studios -path '*/aarch64-linux-android/release/agn-cli' -type f | head -1) && echo "Found binary: $AGN_BIN" && test -n "$AGN_BIN" && ls -la "$AGN_BIN"
+    # Copy binary to assets and jniLibs
+    - cd /builds/tshe3806/agn-studios
+    - cp "$AGN_BIN" agn-app/assets/bin/agn && chmod 755 agn-app/assets/bin/agn
     - mkdir -p agn-app/android/app/src/main/jniLibs/arm64-v8a
-    - cp crates/target/aarch64-linux-android/release/agn-cli agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so
-    - chmod 755 agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so
+    - cp "$AGN_BIN" agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so && chmod 755 agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so
     - ls -la agn-app/assets/bin/agn agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so
     # Build Flutter APK
     - cd agn-app
