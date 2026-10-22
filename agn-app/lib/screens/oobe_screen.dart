@@ -17,12 +17,6 @@ class OobeScreen extends StatefulWidget {
 
   @override
   State<OobeScreen> createState() => _OobeScreenState();
-}
-
-class _OobeScreenState extends State<OobeScreen> {
-  int _step = 0;
-  final _pageCtrl = PageController();
-  bool _requesting = false;
 
   static Future<String> _getFlagPath() async {
     final docsDir = await getApplicationDocumentsDirectory();
@@ -44,6 +38,12 @@ class _OobeScreenState extends State<OobeScreen> {
       File(path).writeAsStringSync('done');
     } catch (_) {}
   }
+}
+
+class _OobeScreenState extends State<OobeScreen> {
+  int _step = 0;
+  final _pageCtrl = PageController();
+  bool _requesting = false;
 
   void _next() {
     if (_step < 3) {
