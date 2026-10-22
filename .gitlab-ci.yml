@@ -24,8 +24,8 @@ build_apk:
     - cd "$CI_PROJECT_DIR/crates"
     - cargo build --release --target aarch64-linux-android -p agn-cli
     - cd "$CI_PROJECT_DIR"
-    - find . -name 'agn-cli' -type f -path '*/aarch64-linux-android/*' 2>/dev/null | head -5
-    - AGN_BIN=$(find . -name 'agn-cli' -type f -path '*/aarch64-linux-android/release/*' 2>/dev/null | head -1)
+    - find . -name 'agn' -type f -path '*/aarch64-linux-android/*' 2>/dev/null | head -5
+    - AGN_BIN=$(find . -name 'agn' -type f -path '*/aarch64-linux-android/release/*' 2>/dev/null | head -1)
     - echo "AGN_BIN=$AGN_BIN"
     - test -n "$AGN_BIN"
     - cp "$AGN_BIN" agn-app/assets/bin/agn
