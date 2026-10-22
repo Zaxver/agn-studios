@@ -23,7 +23,7 @@ build_apk:
   script:
     - cd "$CI_PROJECT_DIR/crates"
     - cargo build --release --target aarch64-linux-android -p agn-cli
-    - AGN_BIN="$CI_PROJECT_DIR/crates/target/aarch64-linux-android/release/agn-cli"
+    - AGN_BIN="$CI_PROJECT_DIR/target/aarch64-linux-android/release/agn-cli"
     - ls -la "$AGN_BIN"
     - cd "$CI_PROJECT_DIR"
     - cp "$AGN_BIN" agn-app/assets/bin/agn
@@ -45,4 +45,4 @@ build_apk:
     paths:
       - .cargo/registry/
       - .cargo/git/
-      - crates/target/
+      - target/
