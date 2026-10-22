@@ -23,16 +23,13 @@ build_apk:
   script:
     - cd "$CI_PROJECT_DIR/crates"
     - cargo build --release --target aarch64-linux-android -p agn-cli
-    - >
-      AGN_BIN=$(find "$CI_PROJECT_DIR" -path '*/aarch64-linux-android/release/agn-cli' -type f | head -1)
-    - echo "Found binary: ${AGN_BIN}"
-    - test -n "${AGN_BIN}"
-    - ls -la "${AGN_BIN}"
+    - AGN_BIN="$CI_PROJECT_DIR/crates/target/aarch64-linux-android/release/agn-cli"
+    - ls -la "$AGN_BIN"
     - cd "$CI_PROJECT_DIR"
-    - cp "${AGN_BIN}" agn-app/assets/bin/agn
+    - cp "$AGN_BIN" agn-app/assets/bin/agn
     - chmod 755 agn-app/assets/bin/agn
     - mkdir -p agn-app/android/app/src/main/jniLibs/arm64-v8a
-    - cp "${AGN_BIN}" agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so
+    - cp "$AGN_BIN" agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so
     - chmod 755 agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so
     - ls -la agn-app/assets/bin/agn
     - ls -la agn-app/android/app/src/main/jniLibs/arm64-v8a/libagn.so
