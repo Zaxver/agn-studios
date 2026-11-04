@@ -1,6 +1,0 @@
-[target.aarch64-linux-android]
-linker = "/data/data/com.termux/files/usr/bin/aarch64-linux-android-clang"
-ar = "/data/data/com.termux/files/usr/bin/aarch64-linux-android-ar"
-
-[build]
-# Default to the host target (Termux aarch64)

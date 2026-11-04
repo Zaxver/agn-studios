@@ -1,0 +1,294 @@
+/// AGN Server —— 真实执行层
+/// 终端：Process.run 真实执行（工作目录沙箱 = data/workspace，带超时）
+/// 文件：工作区文件真实读写（防目录穿越）
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:archive/archive.dart';
+import 'package:shelf/shelf.dart';
+import 'package:shelf_router/shelf_router.dart';
+
+import 'store.dart';
+
+class ExecService {
+  ExecService(this.store, this._defaultRoot);
+
+  final Store store;
+  final String _defaultRoot;
+
+  /// v1.4.0：有效工作区根 = 用户绑定的目录（config.workspace.bind_path，
+  /// 外部存储）或默认 app 内部 workspace。目录不存在时回退默认。
+  String get workspaceRoot {
+    final bp =
+        ((store.config['workspace'] ?? const {})['bind_path'] ?? '') as String;
+    if (bp.isNotEmpty && Directory(bp).existsSync()) return bp;
+    return _defaultRoot;
+  }
+
+  Router get router {
+    final r = Router();
+
+    // 技能门控（调试器权限页真实生效）
+    bool skillOn(String name) {
+      final sk = store.skills.where((s) => s['name'] == name).firstOrNull;
+      return sk == null || sk['enabled'] == true;
+    }
+
+    Response? deny(String skill) => skillOn(skill)
+        ? null
+        : _json({'error': '技能 $skill 已被禁用（权限管理）', 'exit': 126}, 403);
+
+    // ---- 真实终端（前端 terminal_screen / AgnApi.execCommand）----
+    r.post('/terminal', (Request req) async {
+      final denied = deny('terminal');
+      if (denied != null) return denied;
+      final body = await _body(req);
+      final cmd = ((body['cmd'] ?? '') as String).trim();
+      if (cmd.isEmpty) return _json({'output': '', 'exit': 0});
+      if (cmd == 'clear' || cmd == 'cls') {
+        return _json({'output': '\u0000CLEAR', 'exit': 0});
+      }
+      try {
+        // Android 无 bash：依次尝试 bash → sh（toybox/mksh）
+        final shell = await _pickShell();
+        // 工作目录：终端设置里的 cwd（限定在 workspace 沙箱内，非法值回退根目录）
+        var cwd = workspaceRoot;
+        final rawCwd = ((body['cwd'] ?? '') as String).trim();
+        if (rawCwd.isNotEmpty) {
+          final resolved = _resolve(rawCwd.replaceFirst(RegExp(r'^~/'), ''));
+          if (resolved != null &&
+              resolved is Directory &&
+              resolved.existsSync() &&
+              resolved.path.startsWith(Directory(workspaceRoot).path)) {
+            cwd = resolved.path;
+          } else {
+            store.log('warn', 'terminal', 'cwd「$rawCwd」不在工作区内，已回退根目录');
+          }
+        }
+        final result = await Process.run(
+          shell,
+          ['-c', cmd],
+          workingDirectory: cwd,
+          environment: {
+            ...Platform.environment,
+            'TERM': 'dumb',
+            'AGN': '1',
+          },
+          stdoutEncoding: utf8,
+          stderrEncoding: utf8,
+        ).timeout(const Duration(seconds: 15));
+        final out = (result.stdout as String) + (result.stderr as String);
+        store.log('info', 'terminal', '执行: $cmd (exit=${result.exitCode})');
+        return _json({
+          'output': out.trim().isEmpty ? '(无输出)' : out,
+          'exit': result.exitCode,
+        });
+      } on TimeoutException {
+        return _json({'output': '(超时：命令执行超过 15 秒已终止)', 'exit': 124});
+      } catch (e) {
+        return _json({'output': '执行失败: $e', 'exit': 1});
+      }
+    });
+
+    // ---- 工作区文件列表（前端 workspace_screen）----
+    r.get('/files', (Request req) async {
+      final rel = req.url.queryParameters['path'] ?? '.';
+      final dir = _resolve(rel);
+      if (dir == null) return _json({'error': '非法路径'}, 400);      if (!dir.existsSync()) {
+        Directory(workspaceRoot).createSync(recursive: true);
+        return _json({'entries': []});
+      }
+      final entries = <Map<String, dynamic>>[];
+      for (final e in Directory(dir.path).listSync()) {
+        final name = e.path.split(Platform.pathSeparator).last;
+        if (name.startsWith('.')) continue;
+        final st = e.statSync();
+        String mod(String iso) => iso.length >= 16 ? iso.substring(0, 16).replaceFirst('T', ' ') : iso;
+        entries.add({
+          'name': name,
+          'isDir': e is Directory,
+          'size': e is Directory ? 0 : st.size,
+          'modified': mod(st.modified.toIso8601String()),
+        });
+      }
+      entries.sort((a, b) {
+        if (a['isDir'] != b['isDir']) return (a['isDir'] as bool) ? -1 : 1;
+        return (a['name'] as String).compareTo(b['name'] as String);
+      });
+      return _json({'entries': entries, 'path': rel});
+    });
+
+    // ---- 附件上传（聊天附件真实上传；保存到 uploads/）----
+    r.post('/files/upload', (Request req) async {
+      final name = req.url.queryParameters['name'] ?? '';
+      if (name.isEmpty || name.contains('..')) {
+        return _json({'error': '非法文件名'}, 400);
+      }
+      final bytes = await req
+          .read()
+          .fold<List<int>>(<int>[], (a, b) => a..addAll(b));
+      if (bytes.isEmpty) return _json({'error': '空文件'}, 400);
+      final dir = Directory('$workspaceRoot/uploads');
+      await dir.create(recursive: true);
+      final f = File('$workspaceRoot/uploads/$name');
+      await f.writeAsBytes(bytes);
+      store.log('info', 'upload', '附件 $name（${bytes.length} 字节）');
+      return _json({'path': 'uploads/$name', 'size': bytes.length}, 201);
+    });
+
+    // ---- 读文件 ----
+    r.get('/files/read', (Request req) async {
+      final rel = req.url.queryParameters['path'] ?? '';
+      final f = _resolve(rel);
+      if (f == null || !f.existsSync() || f is! File) {
+        return _json({'error': '文件不存在'}, 404);
+      }
+      final bytes = await f.readAsBytes();
+      if (bytes.length > 512 * 1024) {
+        return _json({'error': '文件过大（>512KB），仅支持预览前 512KB'}, 413);
+      }
+      return _json({'path': rel, 'content': utf8.decode(bytes, allowMalformed: true)});
+    });
+
+    // ---- 写文件（新建/覆盖）----
+    r.post('/files/write', (Request req) async {
+      final denied = deny('file-io');
+      if (denied != null) return denied;
+      final body = await _body(req);
+      final rel = (body['path'] ?? '') as String;
+      final content = (body['content'] ?? '') as String;
+      final f = _resolve(rel);
+      if (f == null || rel.trim().isEmpty) return _json({'error': '非法路径'}, 400);
+      final file = File(f.path);
+      await file.parent.create(recursive: true);
+      await file.writeAsString(content);
+      store.log('info', 'files', '写入 $rel（${content.length} 字）');
+      return _json({'ok': true}, 201);
+    });
+
+    // ---- 新建文件夹 ----
+    r.post('/files/mkdir', (Request req) async {
+      final denied = deny('file-io');
+      if (denied != null) return denied;
+      final body = await _body(req);
+      final rel = (body['path'] ?? '') as String;
+      final d = _resolve(rel);
+      if (d == null || rel.trim().isEmpty) return _json({'error': '非法路径'}, 400);
+      if (d.existsSync()) return _json({'error': '已存在同名条目'}, 409);
+      await Directory(d.path).create(recursive: true);
+      store.log('info', 'files', '新建目录 $rel');
+      return _json({'ok': true}, 201);
+    });
+
+    // ---- 重命名 / 移动 ----
+    r.post('/files/rename', (Request req) async {
+      final denied = deny('file-io');
+      if (denied != null) return denied;
+      final body = await _body(req);
+      final from = (body['from'] ?? '') as String;
+      final to = (body['to'] ?? '') as String;
+      final src = _resolve(from);
+      final dst = _resolve(to);
+      if (src == null || dst == null || from.trim().isEmpty || to.trim().isEmpty) {
+        return _json({'error': '非法路径'}, 400);
+      }
+      if (!src.existsSync()) return _json({'error': '不存在'}, 404);
+      if (dst.existsSync()) return _json({'error': '目标已存在'}, 409);
+      await File(src.path).parent.create(recursive: true);
+      await src.rename(dst.path);
+      store.log('info', 'files', '重命名 $from → $to');
+      return _json({'ok': true});
+    });
+
+    // ---- 导出整个工作区为 zip ----
+    r.get('/files/export', (Request req) async {
+      final bytes = _zipWorkspace();
+      if (bytes == null) return _json({'error': '导出失败'}, 500);
+      store.log('info', 'files', '导出工作区 zip（${bytes.length} 字节）');
+      return Response.ok(bytes, headers: {
+        'content-type': 'application/zip',
+        'content-disposition':
+            'attachment; filename="agn-workspace-${DateTime.now().millisecondsSinceEpoch}.zip"',
+      });
+    });
+
+    // ---- 删除 ----
+    r.delete('/files', (Request req) async {
+      final denied = deny('file-io');
+      if (denied != null) return denied;
+      final rel = req.url.queryParameters['path'] ?? '';
+      final t = _resolve(rel);
+      if (t == null || rel.trim().isEmpty || t.path == workspaceRoot) {
+        return _json({'error': '非法路径'}, 400);
+      }
+      if (!t.existsSync()) return _json({'error': '不存在'}, 404);
+      await t.delete(recursive: true);
+      store.log('warn', 'files', '删除 $rel');
+      return _json({'ok': true});
+    });
+
+    return r;
+  }
+
+  static String? _shell;
+
+  static Future<String> _pickShell() async {
+    if (_shell != null) return _shell!;
+    for (final c in const ['/bin/bash', '/system/bin/sh', '/bin/sh']) {
+      try {
+        final r = await Process.run(c, ['-c', 'true']);
+        if (r.exitCode == 0) return _shell = c;
+      } catch (_) {}
+    }
+    return _shell = '/bin/sh';
+  }
+
+  /// 路径解析：限定在 workspaceRoot 内（防 ../ 穿越）
+  FileSystemEntity? _resolve(String rel) {
+    final clean = rel.trim();
+    if (clean.isEmpty || clean.contains('..')) return null;
+    // 去掉开头的 /（避免拼成 workspaceRoot//path 后绕过前缀判断）
+    final norm = clean.startsWith('/') ? clean.substring(1) : clean;
+    final abs = '$workspaceRoot/$norm';
+    return File(abs).existsSync()
+        ? File(abs)
+        : (Directory(abs).existsSync() ? Directory(abs) : Directory(abs));
+  }
+
+  /// 打包整个工作区为 zip 字节（真实导出；archive 4.x API）
+  List<int>? _zipWorkspace() {
+    try {
+      final root = Directory(workspaceRoot);
+      if (!root.existsSync()) return null;
+      final archive = Archive();
+      for (final e in root.listSync(recursive: true)) {
+        if (e is! File) continue;
+        final rel = e.path.substring(root.path.length + 1).replaceAll('\\', '/');
+        final bytes = e.readAsBytesSync();
+        archive.addFile(ArchiveFile(rel, bytes.length, bytes));
+      }
+      return ZipEncoder().encode(archive);
+    } catch (e) {
+      store.log('error', 'files', '导出 zip 失败: $e');
+      return null;
+    }
+  }
+
+  Future<Map<String, dynamic>> _body(Request req) async {
+    try {
+      final txt = await req.readAsString();
+      if (txt.isEmpty) return {};
+      final j = jsonDecode(txt);
+      return j is Map<String, dynamic> ? j : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Response _json(Object? obj, [int status = 200]) => Response(status,
+      body: jsonEncode(obj),
+      headers: {'content-type': 'application/json; charset=utf-8'});
+}

@@ -1,0 +1,552 @@
+/// AGN Server —— 数据存储层
+/// 与前端 `lib/services/agn_api.dart` 的 Mock 内存存储一一对应，
+/// 增加 JSON 文件持久化（data/agn_data.json）。
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+class Store {
+  Store(this.dataDir);
+
+  final String dataDir;
+  File get _file => File('$dataDir/agn_data.json');
+
+  // ================= 内存数据（与前端 Mock 同构） =================
+  Map<String, dynamic> config = {};
+  List<Map<String, dynamic>> conversations = []; // {id,title,createdAt,updatedAt,group,messages:[...]}
+  List<Map<String, dynamic>> keys = []; // ApiKeyInfo 同构
+  List<Map<String, dynamic>> providers = [];
+  List<Map<String, dynamic>> models = [];
+  List<Map<String, dynamic>> personas = [];
+  List<Map<String, dynamic>> memories = [];
+  List<Map<String, dynamic>> skills = [];
+  int recycled = 0;
+  Map<String, dynamic> stats = {
+    'total_prompt_tokens': 0,
+    'total_completion_tokens': 0,
+    'total_tokens': 0,
+    'total_requests': 0,
+    'successful_requests': 0,
+    'failed_requests': 0,
+  };
+  /// 用量流水（stats.granularity 按日/按周统计用；{t: 'YYYY-MM-DD HH:mm', p, c}）
+  final List<Map<String, dynamic>> usageLog = [];
+  final List<Map<String, dynamic>> debugLogs = [];
+  /// v1.4.0：手动注入提示词分类（{id, name, content, enabled}）
+  List<Map<String, dynamic>> injects = [];
+  /// v1.4.0：IP 限流状态（prov → 解除时间戳 ms）。检测到按 IP 限流时，
+  /// 该提供商所有 Key 自动冷却到解除时间，期间不发请求。
+  final Map<String, int> ipLimitedUntil = {};
+
+  Timer? _flushTimer;
+
+  // ================= 种子数据（与前端 _seed* 一致） =================
+  /// 默认配置（恢复默认设置 / 首次种子共用一份，避免两份漂移）
+  static Map<String, dynamic> defaultConfig() => {
+        'general': <String, dynamic>{
+          'language': '中文（简体）',
+          'theme_mode': 'dark',
+          'theme_color': '淡蓝紫',
+          'pure_black': true,
+          'font_scale': '标准',
+          'bubble_style': '圆角',
+          'show_timestamp': true,
+          'msg_animation': true,
+          'waifu': false,
+          'enter_to_send': true,
+          'stream': true,
+        },
+        'waifu': <String, dynamic>{
+          'appearance_desc': '',
+          'custom_prompt': '',
+          'emoticons': true,
+          'selfie': false,
+          'typing_speed': 60,
+          'strip_punctuation': false,
+        },
+        'server': <String, dynamic>{
+          'start_local': true,
+          'remote_addr': '',
+          'remote_port': 11828,
+          'broadcast_lan': false,
+          'auto_connect': true,
+          'timeout': 10,
+          'heartbeat': 15,
+          'webui_enabled': true,
+          'webui_port': 11828,
+        },
+        'agent': <String, dynamic>{
+          'selected_model': '',
+          'temperature': 0.7,
+          'top_p': 0.9,
+          'max_tokens': 8192,
+          'summary_model': 'auto',
+          'title_model': 'auto',
+          'system_prompt': '',
+          // v1.4.0：上下文长度每模型自配（models[].ctx），不再有全局选项；
+          // 自动压缩阈值改百分比 50-95
+          'auto_compress': <String, dynamic>{'enabled': true, 'threshold_pct': 80, 'keep_recent': 6},
+          'summary': <String, dynamic>{'enabled': false, 'by_count': false, 'count_threshold': 30},
+          'image_history_turns': 5,
+          'media_history_turns': 3,
+          'summary_title': '对话总结',
+          'summary_rules': '',
+          // v1.4.0：对话自动保存记忆（模型自己决定何时保存——经 save_memory 工具）
+          'auto_memory': true,
+        },
+        // v1.4.0：提示词注入链开关（组装顺序 = UA → 工具 → 系统 → 角色卡 → 人设 → 手动注入）
+        'prompts': <String, dynamic>{
+          'ua_enabled': true,
+          'ua_text': 'AGN2.0/mobile',
+          'tools_enabled': true,
+          'system_enabled': true,
+          'persona_enabled': true,
+          'user_profile_enabled': false,
+          'user_profile_text': '',
+          'inject_enabled': true,
+        },
+        'terminal': <String, dynamic>{
+          'builtin': true,
+          'termux_path': '',
+          'font_size': 13,
+          'cursor_blink': true,
+          'scrollback': 2000,
+          'cwd': '~/workspace',
+        },
+        // v1.4.0：工作区绑定（bind_path 空 = app 内部 workspace；
+        // 外部绑定时为用户选择的绝对路径，bound_name 为显示名）
+        'workspace': <String, dynamic>{
+          'bind_path': '',
+          'bound_name': '',
+        },
+        'stats': <String, dynamic>{'granularity': 'all', 'reset_on_new_chat': false, 'warn_threshold': 0},
+        'gateway': <String, dynamic>{
+          'cooldown': 30,
+          'max_retry': 3,
+          'hold': 120,
+          'route_mode': 'main',
+          'auth_enabled': false,
+          'auth_token': '',
+          // v1.4.0：IP 限流自动检测（一个 key 触发 rpm 且其他好 key 也立即 rpm → 按 IP 限）
+          'ip_detect': true,
+        },
+      };
+
+  void seed() {
+    if (_file.existsSync()) {
+      try {
+        load();
+        return;
+      } catch (_) {
+        // 损坏则重新种子
+      }
+    }
+    config = defaultConfig();
+
+    // —— 提供商（v1.4.0：不内置，全部由用户自行添加）——
+
+    // —— 模型（v1.4.0：不内置，全部由用户自行添加）——
+
+    // —— Key 池（默认为空，用户自行添加真实 Key）——
+
+    // —— 角色卡（v1.4.0：默认仅一个，无头像，名为 default）——
+    personas.add({
+      'id': 'p-default', 'name': 'default', 'emoji': '', 'color': 0xFFA5B4FC,
+      'desc': '', 'prompt': '',
+      'character_setting': '', 'opening_statement': '',
+      'other_content_chat': '', 'other_content_voice': '',
+      'advanced_custom_prompt': '', 'marks': '',
+      'tags': <String>[],
+    });
+
+    // —— 手动注入提示词分类（默认空，用户自建）——
+
+    // —— 记忆库（默认为空）——
+
+    // —— 对话（默认为空）——
+
+    log('info', 'seed', '存储已初始化（无内置提供商/模型，角色卡 default）');
+    flush();
+  }
+
+  // ================= 持久化 =================
+  void load() {
+    final j = jsonDecode(_file.readAsStringSync()) as Map<String, dynamic>;
+    config = (j['config'] ?? {}) as Map<String, dynamic>;
+    conversations = (j['conversations'] as List).cast<Map<String, dynamic>>();
+    keys = (j['keys'] as List).cast<Map<String, dynamic>>();
+    providers = (j['providers'] as List).cast<Map<String, dynamic>>();
+    models = (j['models'] as List).cast<Map<String, dynamic>>();
+    personas = (j['personas'] as List).cast<Map<String, dynamic>>();
+    memories = (j['memories'] as List).cast<Map<String, dynamic>>();
+    skills = (j['skills'] as List).cast<Map<String, dynamic>>();
+    injects = ((j['injects'] as List?) ?? const []).cast<Map<String, dynamic>>();
+    recycled = (j['recycled'] ?? 0) as int;
+    stats = (j['stats'] ?? stats) as Map<String, dynamic>;
+    usageLog
+      ..clear()
+      ..addAll(((j['usage_log'] as List?) ?? const [])
+          .cast<Map<String, dynamic>>());
+    log('info', 'load', '已从 ${_file.path} 恢复');
+  }
+
+  void markDirty() {
+    _flushTimer ??= Timer(const Duration(milliseconds: 800), flush);
+  }
+
+  /// 显式落盘：总是写（v1.4.7 修复——旧实现 `!_dirty && 文件存在` 时直接
+  /// return，导致 seed 后从未 markDirty 的内存改动在手动 flush 时被跳过，
+  /// 表现为"设置改了不保存"）。
+  void flush() {
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    try {
+      Directory(dataDir).createSync(recursive: true);
+      _file.writeAsStringSync(jsonEncode({
+        'config': config,
+        'conversations': conversations,
+        'keys': keys,
+        'providers': providers,
+        'models': models,
+        'personas': personas,
+        'memories': memories,
+        'skills': skills,
+        'injects': injects,
+        'recycled': recycled,
+        'stats': stats,
+        'usage_log': usageLog,
+      }));
+    } catch (e) {
+      log('error', 'flush', '持久化失败: $e');
+    }
+  }
+
+  void log(String level, String tag, String message) {
+    debugLogs.add({
+      'level': level,
+      'tag': tag,
+      'message': message,
+      'time': _now(),
+    });
+    if (debugLogs.length > 200) debugLogs.removeRange(0, debugLogs.length - 200);
+  }
+
+  // ================= 会话操作（与前端 AgnApi 同名方法对应） =================
+  Map<String, dynamic>? convById(String id) {
+    for (final c in conversations) {
+      if (c['id'] == id) return c;
+    }
+    return null;
+  }
+
+  Map<String, dynamic> createConversation(String title) {
+    final now = _now();
+    final conv = {
+      'id': 'conv-${DateTime.now().millisecondsSinceEpoch}',
+      'title': title.isEmpty ? '新会话 ${conversations.length + 1}' : title,
+      'createdAt': now,
+      'updatedAt': now,
+      'group': '最近',
+      'messages': <Map<String, dynamic>>[],
+    };
+    conversations.insert(0, conv);
+    markDirty();
+    return conv;
+  }
+
+  /// v1.4.2：请求开始即落库用户消息（幂等）——修复「停止生成/失败后整条
+  /// 对话被吞」：旧实现用户消息与回复一起在 _finish 落库，取消时若 partial
+  /// 为空则什么都不落，前端重取后连用户消息一起消失（实测 P0）。
+  void appendUserTurn(String convId, String userText,
+      {List<String> attachments = const []}) {
+    var c = convById(convId);
+    if (c == null) {
+      c = createConversation('');
+      if (convId.isNotEmpty) c['id'] = convId;
+    }
+    // 幂等：最后一条已是相同用户消息（重试/重复触发）不重复落
+    final msgs = c['messages'] as List;
+    if (msgs.isNotEmpty) {
+      final last = msgs.last as Map<String, dynamic>;
+      if (last['role'] == 'user' && last['content'] == userText) {
+        return;
+      }
+    }
+    msgs.add({
+      'id': 'm${DateTime.now().millisecondsSinceEpoch}',
+      'role': 'user',
+      'content': userText,
+      'timestamp': _now(),
+      if (attachments.isNotEmpty) 'attachments': attachments,
+    });
+    c['updatedAt'] = _now();
+    // 首条消息自动生成标题
+    if ((c['title'] as String).startsWith('新会话') && userText.isNotEmpty) {
+      c['title'] =
+          userText.length > 12 ? '${userText.substring(0, 12)}…' : userText;
+    }
+    markDirty();
+  }
+
+  /// v1.4.2：回复完成/取消时只落库助手消息（用户消息已在请求开始落库）
+  void appendAssistantTurn(String convId, String assistantText,
+      {Map<String, dynamic>? usage,
+      String? thinking,
+      int? thinkingMs,
+      List<Map<String, dynamic>>? toolCalls,
+      // v1.4.12：有序内容块（thinking/text/tool 按时间序）——历史消息按序渲染
+      List<Map<String, dynamic>>? parts}) {
+    final c = convById(convId);
+    if (c == null) return;
+    (c['messages'] as List).add({
+      'id': 'm${DateTime.now().millisecondsSinceEpoch + 1}',
+      'role': 'assistant',
+      'content': assistantText,
+      if (thinking != null) 'thinking': thinking,
+      if (thinkingMs != null) 'thinking_ms': thinkingMs,
+      if (usage != null) 'usage': usage,
+      if (toolCalls != null && toolCalls.isNotEmpty) 'tool_calls': toolCalls,
+      if (parts != null && parts.isNotEmpty) 'parts': parts,
+      'timestamp': _now(),
+    });
+    c['updatedAt'] = _now();
+    markDirty();
+  }
+
+  void appendExchange(String convId, String userText, String assistantText,
+      {Map<String, dynamic>? usage,
+      String? thinking,
+      int? thinkingMs,
+      List<String> attachments = const [],
+      List<Map<String, dynamic>>? toolCalls}) {
+    var c = convById(convId);
+    if (c == null) {
+      // WS 直连用自定义 convId 时自动建会话，保证消息不丢
+      c = createConversation('');
+      // v1.2.5：前端首条消息 conversation_id 为空——此前无条件把自动生成的
+      // id 覆盖成 ''，导致会话 id 永久为空：GET /api/conversations/<空> 恒
+      // 404，前端 done 后重取失败（消息不刷新/工具卡片被吞）。
+      if (convId.isNotEmpty) c['id'] = convId;
+    }
+    final now = _now();
+    (c['messages'] as List).add({
+      'id': 'm${DateTime.now().millisecondsSinceEpoch}',
+      'role': 'user',
+      'content': userText,
+      'timestamp': now,
+      if (attachments.isNotEmpty) 'attachments': attachments,
+    });
+    (c['messages'] as List).add({
+      'id': 'm${DateTime.now().millisecondsSinceEpoch + 1}',
+      'role': 'assistant',
+      'content': assistantText,
+      if (thinking != null) 'thinking': thinking,
+      if (thinkingMs != null) 'thinking_ms': thinkingMs,
+      if (usage != null) 'usage': usage,
+      if (toolCalls != null && toolCalls.isNotEmpty) 'tool_calls': toolCalls,
+      'timestamp': now,
+    });
+    c['updatedAt'] = now;
+    // 首条消息自动生成标题
+    if ((c['title'] as String).startsWith('新会话') && userText.isNotEmpty) {
+      c['title'] =
+          userText.length > 12 ? '${userText.substring(0, 12)}…' : userText;
+    }
+    markDirty();
+  }
+
+  // ================= 统计 =================
+  void addUsage(int prompt, int completion) {
+    stats['total_prompt_tokens'] = (stats['total_prompt_tokens'] as int) + prompt;
+    stats['total_completion_tokens'] =
+        (stats['total_completion_tokens'] as int) + completion;
+    stats['total_tokens'] = (stats['total_tokens'] as int) + prompt + completion;
+    stats['total_requests'] = (stats['total_requests'] as int) + 1;
+    stats['successful_requests'] = (stats['successful_requests'] as int) + 1;
+    // v1.4.2：小时桶统计（小时桶统计，24 滑动桶）
+    _hourlyBucket(true, completion);
+    usageLog.add({'t': _now(), 'p': prompt, 'c': completion});
+    if (usageLog.length > 5000) {
+      usageLog.removeRange(0, usageLog.length - 5000);
+    }
+    markDirty();
+  }
+
+  /// v1.4.2：按提供商的换 Key 轮换统计（换 Key 轮换统计）——
+  /// 客户端无感的上游失败换 Key 次数
+  void addRotation(String prov) {
+    final r = stats.putIfAbsent('rotations', () => <String, dynamic>{});
+    if (r is Map) {
+      r[prov] = (((r[prov] ?? 0) as num).toInt()) + 1;
+    }
+    _hourlyBucket(false, 0);
+    addFailure();
+  }
+
+  /// v1.4.2：小时桶（s=成功 f=失败 t=tokens；保留最近 24 桶）
+  void _hourlyBucket(bool success, int tokens) {
+    final hourKey =
+        '${(DateTime.now().millisecondsSinceEpoch ~/ 3600000) * 3600}';
+    final hourly = stats.putIfAbsent('hourly', () => <String, dynamic>{});
+    if (hourly is! Map) return;
+    final b = hourly.putIfAbsent(
+        hourKey, () => <String, dynamic>{'s': 0, 'f': 0, 't': 0});
+    if (b is! Map) return;
+    b[success ? 's' : 'f'] =
+        (((b[success ? 's' : 'f'] ?? 0) as num).toInt()) + 1;
+    if (tokens > 0) b['t'] = (((b['t'] ?? 0) as num).toInt()) + tokens;
+    // prune：只留最近 24 桶
+    final ks = hourly.keys.toList()..sort();
+    while (ks.length > 24) {
+      hourly.remove(ks.removeAt(0));
+    }
+  }
+
+  void addFailure() {
+    stats['failed_requests'] = (stats['failed_requests'] as int) + 1;
+    markDirty();
+  }
+
+  /// 清零全部统计（含用量流水，供 /api/stats/reset 与设置页「清零统计」）
+  void resetStats() {
+    for (final k in stats.keys) {
+      stats[k] = 0;
+    }
+    usageLog.clear();
+    markDirty();
+    log('info', 'stats', '统计已清零');
+  }
+
+  // ================= 批量操作（数据页 / 恢复默认） =================
+  /// 恢复默认设置（不动对话/Key/记忆等业务数据）
+  void resetConfig() {
+    config = defaultConfig();
+    markDirty();
+    log('info', 'config', '已恢复默认设置');
+  }
+
+  /// 清空所有对话
+  int clearConversations() {
+    final n = conversations.length;
+    conversations.clear();
+    markDirty();
+    log('warn', 'data', '已清空所有对话（$n 个）');
+    return n;
+  }
+
+  /// 清空记忆库
+  int clearMemories() {
+    final n = memories.length;
+    memories.clear();
+    markDirty();
+    log('warn', 'data', '已清空记忆库（$n 条）');
+    return n;
+  }
+
+  /// 清空调试日志
+  void clearLogs() {
+    debugLogs.clear();
+    log('info', 'logs', '日志已清空');
+  }
+
+  // ================= 查找辅助 =================
+  Map<String, dynamic>? keyById(String kid) {
+    for (final k in keys) {
+      if (k['kid'] == kid) return k;
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? modelById(String id) {
+    for (final m in models) {
+      if (m['id'] == id) return m;
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? personaById(String id) {
+    for (final p in personas) {
+      if (p['id'] == id) return p;
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? providerByName(String name) {
+    for (final p in providers) {
+      if (p['name'] == name) return p;
+    }
+    return null;
+  }
+
+  /// 网关配置段（cooldown / max_retry / route_mode / auth_*）
+  Map<String, dynamic> get gatewayConfig {
+    final g = config['gateway'];
+    if (g is! Map<String, dynamic>) {
+      config['gateway'] =
+          g is Map ? Map<String, dynamic>.from(g) : <String, dynamic>{};
+    }
+    return config['gateway'] as Map<String, dynamic>;
+  }
+
+  /// Key 冷却懒恢复：cdUntil 已过的 cooling Key 自动回到 available。
+  /// 返回是否有状态变化（需要落盘）。
+  bool recoverCooledKeys() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    var changed = false;
+    for (final k in keys) {
+      if (k['status'] != 'cooling') continue;
+      final until = (k['cdUntil'] as num?)?.toInt() ?? 0;
+      if (until > 0 && now >= until) {
+        k['status'] = 'available';
+        k['cdUntil'] = null;
+        k['lastErr'] = '';
+        changed = true;
+        log('info', 'key', 'Key ${k['dname'] ?? k['kid']} 冷却结束，恢复可用');
+      }
+    }
+    // v1.4.0：IP 限流到期自动解除
+    ipLimitedUntil.removeWhere((prov, until) {
+      if (now >= until) {
+        log('info', 'gateway', '提供商「$prov」IP 限流解除');
+        return true;
+      }
+      return false;
+    });
+    if (changed) markDirty();
+    return changed;
+  }
+
+  // ================= v1.4.0：IP 限流检测 =================
+  /// 判断某提供商是否处于 IP 限流冷却中（该提供商所有 Key 都不发请求）
+  bool isIpLimited(String prov) {
+    final until = ipLimitedUntil[prov] ?? 0;
+    return until > DateTime.now().millisecondsSinceEpoch;
+  }
+
+  /// 标记提供商按 IP 限流：全部 Key 冷却 [seconds] 秒
+  void markIpLimited(String prov, int seconds) {
+    final until =
+        DateTime.now().millisecondsSinceEpoch + seconds * 1000;
+    ipLimitedUntil[prov] = until;
+    final cd = gatewayConfig['cooldown'] as int? ?? 30;
+    final eff = seconds > 0 ? seconds : cd;
+    for (final k in keys) {
+      if (k['prov'] != prov) continue;
+      k['status'] = 'cooling';
+      k['cdUntil'] = until;
+      k['lastErr'] = '检测到按 IP 限流（同源 Key 同步触发），全提供商冷却 ${eff}s';
+    }
+    log('warn', 'gateway',
+        '检测到「$prov」按 IP 限流：多个 Key 同步触发 rpm，全部冷却 ${eff}s');
+    markDirty();
+  }
+
+  static String _now() {
+    final t = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${t.year}-${two(t.month)}-${two(t.day)} '
+        '${two(t.hour)}:${two(t.minute)}';
+  }
+}

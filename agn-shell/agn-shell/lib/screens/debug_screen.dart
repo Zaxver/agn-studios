@@ -1,0 +1,852 @@
+/// 调试器页面 —— 权限 / 调试 / 电池优化 / 终端 四个 tab。
+///
+/// - 权限：存储/悬浮窗/位置/相机/麦克风/通知的检测与申请（permission_handler
+///   + 原生悬浮窗通道）
+/// - 调试：调试器等级（Normal / Shizuku / Dhizuku/Owner / ROOT）状态与授权
+/// - 电池优化：自启动（厂商适配跳转）/ 无限制电池用量
+/// - 终端：Termux（RUN_COMMAND 协议连接）/ 内置 Ubuntu 终端（rootfs 下载安装）
+///
+/// 状态持久化在 api.config（debugger.level / terminal.kind），对话工具调用
+/// 按等级提权（root → su -c）。
+library;
+
+import 'package:flutter/material.dart';
+import 'package:permission_handler/permission_handler.dart' as pm;
+
+import '../services/agn_api.dart';
+import '../services/agn_theme.dart';
+import '../services/brand.dart';
+import '../services/system_channel.dart';
+import '../widgets/top_toast.dart';
+
+class DebugScreen extends StatefulWidget {
+  final AgnApi api;
+  const DebugScreen({super.key, required this.api});
+
+  @override
+  State<DebugScreen> createState() => _DebugScreenState();
+}
+
+class _DebugScreenState extends State<DebugScreen>
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  late final TabController _tab =
+      TabController(length: 4, vsync: this);
+
+  // —— 调试 tab 状态 ——
+  String _level = 'normal'; // normal / shizuku / dhizuku / root
+  bool _shizukuInstalled = false;
+  bool _shizukuRunning = false; // server binder 存活
+  bool _shizukuGranted = false; // v1.4.6：已授权（与"服务运行"分开判定）
+  bool _dhizukuInstalled = false;
+  bool _dhizukuRunning = false;
+  bool _dhizukuGranted = false;
+  bool _deviceOwner = false;
+  String? _rootManager; // magisk / kernelsu / apatch / null
+  bool _hasRoot = false;
+  bool _checkingDebug = true;
+
+  // —— 电池 tab 状态 ——
+  bool _batteryIgnore = false;
+
+  // —— 终端 tab 状态 ——
+  String _termKind = 'termux'; // termux / builtin
+  bool _termuxInstalled = false;
+  bool _builtinInstalled = false;
+  bool _installingRootfs = false;
+  double? _rootfsProgress; // null = 未知进度
+  String? _rootfsError; // v1.4.2：安装失败完整原因（持久显示，可复制）
+
+  @override
+  void initState() {
+    super.initState();
+    // v1.4.6：页面生命周期监听——从 Shizuku/Dhizuku 授权弹窗（或对方应用）
+    // 返回本页时立即重新检测，不再需要手动刷新。
+    WidgetsBinding.instance.addObserver(this);
+    final cfg = widget.api.configSnapshot;
+    final dbg = Map<String, dynamic>.from(
+        (cfg['debugger'] ?? <String, dynamic>{}) as Map);
+    _level = (dbg['level'] ?? 'normal').toString();
+    final term = Map<String, dynamic>.from(
+        (cfg['terminal'] ?? <String, dynamic>{}) as Map);
+    _termKind = (term['kind'] ?? 'termux').toString();
+    _builtinInstalled = term['builtin_installed'] == true;
+    _refreshAll();
+  }
+
+  Future<void> _saveCfg(String section, String key, Object value) async {
+    await widget.api.patchConfig({
+      section: {key: value},
+    });
+  }
+
+  Future<void> _refreshAll() async {
+    await _refreshDebug();
+    await _refreshBattery();
+    await _refreshTerminal();
+  }
+
+  Future<void> _refreshDebug() async {
+    _shizukuInstalled =
+        await SystemChannel.isAppInstalled('moe.shizuku.privileged.api');
+    _shizukuRunning =
+        _shizukuInstalled && await SystemChannel.shizukuServerRunning();
+    // v1.4.6：授权状态独立检测（官方 checkSelfPermission）——旧实现 Dhizuku
+    // 还误用了 Shizuku 的探测器，且两者都因反射 hidden API 恒为 false。
+    _shizukuGranted = _shizukuRunning &&
+        await SystemChannel.shizukuPermissionGranted();
+    _dhizukuInstalled = await SystemChannel.isAppInstalled('com.rosan.dhizuku');
+    _dhizukuRunning =
+        _dhizukuInstalled && await SystemChannel.dhizukuServerRunning();
+    _dhizukuGranted =
+        _dhizukuRunning && await SystemChannel.dhizukuPermissionGranted();
+    _deviceOwner = await SystemChannel.isDeviceOwner();
+    _rootManager = await SystemChannel.rootManagerType();
+    _hasRoot = await SystemChannel.hasRoot();
+    if (mounted) setState(() => _checkingDebug = false);
+  }
+
+  Future<void> _refreshBattery() async {
+    _batteryIgnore = await SystemChannel.isIgnoringBatteryOptimizations();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _refreshTerminal() async {
+    _termuxInstalled = await SystemChannel.isAppInstalled('com.termux');
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // v1.4.6：授权弹窗点击后回到本页 → 立即重检授权状态
+    if (state == AppLifecycleState.resumed) {
+      _refreshDebug();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _tab.dispose();
+    super.dispose();
+  }
+
+  // ================================================================
+  // 通用小组件
+  // ================================================================
+
+  Widget _statusLine(String text,
+      {required _St st, String? detail}) {
+    final (icon, color) = switch (st) {
+      _St.ok => ('✓', StatusColors.green),
+      _St.warn => ('⚠️', StatusColors.yellow),
+      _St.err => ('✕', StatusColors.red),
+      _St.info => ('·', Colors.grey),
+    };
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(icon, style: TextStyle(fontSize: 13, color: color)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text.rich(TextSpan(children: [
+              TextSpan(text: text,
+                  style: TextStyle(fontSize: 13, color: color)),
+              if (detail != null)
+                TextSpan(text: '  $detail',
+                    style: TextStyle(fontSize: 11, color: Colors.grey[600])),
+            ])),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _actionBtn(String label, VoidCallback onTap, {Color? color}) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: OutlinedButton(
+        onPressed: onTap,
+        style: OutlinedButton.styleFrom(
+          foregroundColor: color ?? Brand.primary,
+          side: BorderSide(color: color ?? Brand.primary.withOpacity(0.5)),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          minimumSize: Size.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        child: Text(label, style: const TextStyle(fontSize: 12)),
+      ),
+    );
+  }
+
+  Widget _card(String title, List<Widget> children) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1B1B1B),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFF2A2A2E), width: 0.7),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title,
+              style: const TextStyle(
+                  fontSize: 13, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          ...children,
+        ],
+      ),
+    );
+  }
+
+  // ================================================================
+  // Tab 1：权限
+  // ================================================================
+
+  Future<pm.PermissionStatus> _permStatus(pm.Permission p) =>
+      p.status;
+
+  Widget _permRow(String title, pm.Permission perm,
+      {bool isOverlay = false}) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF222226),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(title, style: const TextStyle(fontSize: 13)),
+          ),
+          FutureBuilder<pm.PermissionStatus>(
+            future: isOverlay
+                ? SystemChannel.canDrawOverlays()
+                    .then((ok) => ok
+                        ? pm.PermissionStatus.granted
+                        : pm.PermissionStatus.denied)
+                : _permStatus(perm),
+            builder: (ctx, snap) {
+              final s = snap.data;
+              final ok = s == pm.PermissionStatus.granted ||
+                  s == pm.PermissionStatus.limited;
+              return Text(ok ? '✓' : '✕',
+                  style: TextStyle(
+                      fontSize: 15,
+                      color: ok ? StatusColors.green : StatusColors.red));
+            },
+          ),
+          const SizedBox(width: 10),
+          GestureDetector(
+            onTap: () => _requestPerm(perm, isOverlay: isOverlay),
+            child: Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: Brand.primary.withOpacity(0.14),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text('申请',
+                  style:
+                      TextStyle(fontSize: 11.5, color: Brand.primary)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _requestPerm(pm.Permission perm, {bool isOverlay = false}) async {
+    if (isOverlay) {
+      await SystemChannel.requestOverlayPermission();
+      if (mounted) {
+        TopToast.show(context, '已跳转悬浮窗设置，授权后返回本页刷新状态');
+      }
+      return;
+    }
+    var r = await perm.request();
+    // 「所有文件访问」等永久拒绝 → 引导到应用详情
+    if (r.isPermanentlyDenied || r.isRestricted) {
+      await pm.openAppSettings();
+      if (mounted) TopToast.show(context, '权限被拒绝，请在应用设置中手动开启');
+    } else if (mounted) {
+      TopToast.show(context, r.isGranted ? '已授权' : '未授权（${r.name}）');
+    }
+    if (mounted) setState(() {});
+  }
+
+  Widget _buildPermTab() {
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        _card('应用权限', [
+          _permRow('存储权限（所有文件）', pm.Permission.manageExternalStorage),
+          _permRow('悬浮窗权限', pm.Permission.unknown, isOverlay: true),
+          _permRow('位置权限', pm.Permission.locationWhenInUse),
+          _permRow('相机权限', pm.Permission.camera),
+          _permRow('麦克风权限', pm.Permission.microphone),
+          _permRow('通知权限', pm.Permission.notification),
+        ]),
+        // v1.4.1：补电池优化白名单 + 自启动（验收：权限页需覆盖后台运行项）
+        _card('后台运行', [
+          _batteryIgnore
+              ? _statusLine('电池优化白名单', st: _St.ok)
+              : _statusLine('未加入电池优化白名单', st: _St.err,
+                  detail: '后台可能被杀（后端掉线常见原因）'),
+          _actionBtn('申请加入电池优化白名单', () async {
+            await SystemChannel.requestIgnoreBatteryOptimizations();
+            await Future.delayed(const Duration(milliseconds: 600));
+            await _refreshBattery();
+            if (mounted) {
+              TopToast.show(context, _batteryIgnore ? '已加入白名单' : '请在弹窗中允许');
+            }
+          }, color: _batteryIgnore ? StatusColors.green : StatusColors.red),
+          _actionBtn('自启动设置（厂商适配跳转）', () async {
+            final ok = await SystemChannel.openAutostartSettings();
+            if (mounted) {
+              TopToast.show(context, ok ? '已跳转自启动设置' : '未找到自启动设置，已打开应用详情');
+            }
+          }),
+        ]),
+        Text('存储权限用于终端/工作区读写；悬浮窗用于调试浮层；'
+            '电池白名单/自启动保证后端后台存活。',
+            style: TextStyle(fontSize: 11, color: Colors.grey[600])),
+      ],
+    );
+  }
+
+  // ================================================================
+  // Tab 2：调试
+  // ================================================================
+
+  Widget _levelDropdown() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      decoration: BoxDecoration(
+        color: const Color(0xFF222226),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: _level,
+          isExpanded: true,
+          dropdownColor: const Color(0xFF26262A),
+          style: const TextStyle(fontSize: 13, color: Colors.white),
+          items: const [
+            DropdownMenuItem(value: 'normal', child: Text('Normal')),
+            DropdownMenuItem(value: 'shizuku', child: Text('Shizuku')),
+            DropdownMenuItem(
+                value: 'dhizuku', child: Text('Dhizuku / Owner')),
+            DropdownMenuItem(value: 'root', child: Text('ROOT')),
+          ],
+          onChanged: (v) {
+            if (v == null) return;
+            setState(() => _level = v);
+            _saveCfg('debugger', 'level', v);
+            if (v != 'normal') _refreshDebug();
+          },
+        ),
+      ),
+    );
+  }
+
+  /// Shizuku/Dhizuku 四态行 + 授权/安装按钮
+  /// v1.4.6：授权状态与服务运行状态分开判定——旧版"服务在跑"即显示已连接、
+  /// 否则一律"未授权"，授权成功后检测仍是 false（反射 hidden API 被拦），
+  /// 文字永远停在"未授权"。现在：未安装 / 服务未运行 / 已运行未授权 / 已授权。
+  List<Widget> _shizukuBlock(String name, String pkg, bool installed,
+      bool running, bool granted) {
+    final w = <Widget>[];
+    if (!installed) {
+      w.add(_statusLine('未安装 $name', st: _St.err,
+          detail: '安装后可用于免 root 提权执行'));
+      w.add(_actionBtn('安装（打开官网/商店指引）', () async {
+        // Shizuku：GitHub releases；Dhizuku：GitHub releases
+        final url = pkg == 'moe.shizuku.privileged.api'
+            ? 'https://shizuku.rikka.app/download/'
+            : 'https://github.com/RikkaApps/Dhizuku/releases';
+        await SystemChannel.openApp('com.android.vending'); // 先试商店
+        if (mounted) {
+          TopToast.show(context, '请从官网安装 $name：$url');
+        }
+      }, color: StatusColors.red));
+    } else if (running && granted) {
+      w.add(_statusLine('已连接并授权 $name', st: _St.ok));
+      w.add(_actionBtn('重新授权 / 检查', () => _requestPrivileged(name, pkg),
+          color: StatusColors.green));
+    } else if (running) {
+      w.add(_statusLine('$name 服务运行中，尚未授权', st: _St.warn,
+          detail: '点「授权」由 $name 弹出授权窗口'));
+      w.add(_actionBtn('授权（弹出授权窗口）', () => _requestPrivileged(name, pkg),
+          color: StatusColors.yellow));
+    } else {
+      w.add(_statusLine('$name 服务未运行', st: _St.warn,
+          detail: '在 $name 应用内启动服务（无线调试或 Root 方式）'));
+      w.add(_actionBtn('打开 $name', () async {
+        final ok = await SystemChannel.openApp(pkg);
+        if (mounted) {
+          TopToast.show(context,
+              ok ? '已打开 $name：请先点「启动」运行服务，回来后再点授权'
+                 : '打开 $name 失败，请手动启动');
+        }
+      }, color: StatusColors.yellow));
+    }
+    return w;
+  }
+
+  /// 调起 Shizuku/Dhizuku 官方授权弹窗；server 未运行时自动打开对应
+  /// 应用引导启动服务（这一步只能用户在对方应用里完成）
+  Future<void> _requestPrivileged(String name, String pkg) async {
+    final r = pkg == 'moe.shizuku.privileged.api'
+        ? await SystemChannel.requestShizukuPermission()
+        : await SystemChannel.requestDhizukuPermission();
+    if (!mounted) return;
+    switch (r) {
+      case 'granted':
+        TopToast.show(context, '✓ $name 授权成功');
+        await _refreshDebug();
+        return;
+      case 'denied':
+        TopToast.show(context, '已在弹窗中拒绝，可重新点「授权」', error: true);
+        return;
+      case 'server_not_running':
+        await SystemChannel.openApp(pkg);
+        if (mounted) {
+          TopToast.show(context,
+              '$name 服务未运行，授权弹窗弹不出来：已打开 $name，'
+              '请点「启动」（无线调试或 Root 方式）后回来重试',
+              error: true);
+        }
+        return;
+      default:
+        await SystemChannel.openApp(pkg);
+        if (mounted) {
+          TopToast.show(context,
+              '无法调起 $name 授权弹窗（$r）：已打开 $name，确认其运行中后重试',
+              error: true);
+        }
+    }
+  }
+
+  /// v1.4.0：Device Owner 申请（参考 Dhizuku 委托思路）——
+  /// 优先用 Root/Shizuku 权限直接执行 dpm set-device-owner（原生通道
+  /// activateDeviceOwner），成功即完成授权；失败再退回 adb 指引。
+  Future<void> _activateOwner() async {
+    final err = await SystemChannel.activateDeviceOwner();
+    if (!mounted) return;
+    if (err == null) {
+      TopToast.show(context, 'Device Owner 激活成功');
+      await _refreshDebug();
+      return;
+    }
+    // 失败 → adb 指引对话框
+    showDialog(context: context, builder: (ctx) {
+      final cmd = 'adb shell dpm set-device-owner '
+          'com.zaxver.agn_app/.DebugDeviceAdmin';
+      return AlertDialog(
+        backgroundColor: AppC.card,
+        title: const Text('无法自动激活', style: TextStyle(fontSize: 15)),
+        content: Column(mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('自动激活失败（$err）。可通过 adb 手动设置（设备无账户时）：',
+              style: const TextStyle(fontSize: 12.5, height: 1.5)),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+                color: AppC.card2,
+                borderRadius: BorderRadius.circular(6)),
+            child: SelectableText(cmd,
+                style: const TextStyle(fontSize: 11.5, color: Colors.white70)),
+          ),
+        ]),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('知道了')),
+        ],
+      );
+    });
+  }
+
+  void _showOwnerDialog() {
+    showDialog(context: context, builder: (ctx) {
+      final cmd = 'adb shell dpm set-device-owner '
+          'com.zaxver.agn_app/.DebugDeviceAdmin';
+      return AlertDialog(
+        backgroundColor: AppC.card,
+        title: const Text('申请为所有者', style: TextStyle(fontSize: 15)),
+        content: Column(mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('点击「尝试直接申请」将用 Root/Shizuku 权限执行 dpm 指令'
+              '（参考 Dhizuku 委托）；无 Root 时需 adb：',
+              style: TextStyle(fontSize: 12.5, height: 1.5)),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+                color: AppC.card2,
+                borderRadius: BorderRadius.circular(6)),
+            child: SelectableText(cmd,
+                style: const TextStyle(fontSize: 11.5, color: Colors.white70)),
+          ),
+          const SizedBox(height: 8),
+          Text('执行后返回本页刷新状态。若提示 Not allowed to set the device owner '
+              'because there are already some accounts on the device，'
+              '请先移除设备上的全部账户。',
+              style: TextStyle(fontSize: 11, color: Colors.grey[600])),
+        ]),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('知道了')),
+          TextButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                _activateOwner();
+              },
+              child: const Text('尝试直接申请')),
+        ],
+      );
+    });
+  }
+
+  Widget _buildDebugTab() {
+    Widget body;
+    switch (_level) {
+      case 'shizuku':
+        body = _card('Shizuku', [
+          ..._shizukuBlock('Shizuku', 'moe.shizuku.privileged.api',
+              _shizukuInstalled, _shizukuRunning, _shizukuGranted),
+        ]);
+      case 'dhizuku':
+        // Dhizuku 与 Owner 互斥显示：任一完全授权就隐藏另一个的提示
+        final dhizukuOk = _dhizukuRunning && _dhizukuGranted;
+        final ownerOk = _deviceOwner;
+        body = Column(children: [
+          if (!ownerOk)
+            _card('Dhizuku', [
+              ..._shizukuBlock('Dhizuku', 'com.rosan.dhizuku',
+                  _dhizukuInstalled, _dhizukuRunning, _dhizukuGranted),
+            ]),
+          if (!dhizukuOk)
+            _card('Device Owner', [
+              if (ownerOk)
+                _statusLine('Device Owner', st: _St.ok)
+              else if (_dhizukuInstalled)
+                _statusLine('Device Manager', st: _St.warn,
+                    detail: '已安装 Dhizuku，可委托激活')
+              else
+                _statusLine('不是所有者', st: _St.err),
+              _actionBtn('申请为所有者', _showOwnerDialog,
+                  color: ownerOk ? StatusColors.green : StatusColors.red),
+            ]),
+          if (dhizukuOk || ownerOk)
+            _statusLine('调试器就绪（${ownerOk ? "Device Owner" : "Dhizuku"}）',
+                st: _St.ok),
+        ]);
+      case 'root':
+        final managerLabel = switch (_rootManager) {
+          'magisk' => 'Magisk类',
+          'kernelsu' => 'KernelSU类',
+          'apatch' => 'APatch类',
+          _ => null,
+        };
+        body = _card('ROOT', [
+          if (_hasRoot && managerLabel != null)
+            _statusLine('$managerLabel 已授权', st: _St.ok)
+          else if (managerLabel != null)
+            _statusLine('$managerLabel 未授权', st: _St.warn,
+                detail: '在管理器中授予本应用超级用户权限')
+          else
+            _statusLine('没有检测到 ROOT', st: _St.err,
+                detail: '未安装 Magisk / KernelSU / APatch'),
+          if (managerLabel != null && !_hasRoot)
+            _actionBtn('授权', () async {
+              final out = await SystemChannel.runSuCommand('id');
+              if (!mounted) return;
+              if (out != null && out.contains('uid=0')) {
+                TopToast.show(context, 'ROOT 授权成功');
+              } else {
+                TopToast.show(context, '授权弹窗已发出，请在管理器中允许本应用');
+              }
+              await _refreshDebug();
+            }, color: StatusColors.yellow),
+        ]);
+      default:
+        body = _card('Normal', [
+          _statusLine('当前无需操作', st: _St.ok,
+              detail: '工具调用以普通应用权限执行'),
+        ]);
+    }
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        _card('调试器等级', [
+          _levelDropdown(),
+          const SizedBox(height: 10),
+          Text('等级决定对话中工具调用的执行方式：'
+              'Normal=应用权限；Shizuku/Dhizuku=免 root 提权；ROOT=su 执行。',
+              style: TextStyle(fontSize: 11, color: Colors.grey[600])),
+        ]),
+        _checkingDebug
+            ? const Padding(
+                padding: EdgeInsets.all(20),
+                child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
+            : body,
+      ],
+    );
+  }
+
+  // ================================================================
+  // Tab 3：电池优化
+  // ================================================================
+
+  Widget _buildBatteryTab() {
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        _card('自启动', [
+          _statusLine('自启动', st: _St.warn,
+              detail: '系统不提供查询接口，请在厂商设置中确认'),
+          _actionBtn('授予自启动权限按钮（厂商适配）', () async {
+            final ok = await SystemChannel.openAutostartSettings();
+            if (mounted) {
+              TopToast.show(context, ok ? '已跳转自启动设置' : '未找到自启动设置，已打开应用详情');
+            }
+          }),
+        ]),
+        _card('无限制电池用量', [
+          _batteryIgnore
+              ? _statusLine('无限制电池用量', st: _St.ok)
+              : _statusLine('未豁免电池优化', st: _St.err,
+                  detail: '后台可能被杀（后端掉线的常见原因）'),
+          _actionBtn('授予无限制电池用量权限', () async {
+            await SystemChannel.requestIgnoreBatteryOptimizations();
+            await Future.delayed(const Duration(milliseconds: 600));
+            await _refreshBattery();
+            if (mounted) {
+              TopToast.show(context, _batteryIgnore ? '已授予' : '请在弹窗中允许');
+            }
+          }, color: _batteryIgnore ? StatusColors.green : StatusColors.red),
+        ]),
+        Text('后端在后台持续运行；若被系统杀掉会表现为「后端未连接」。'
+            '建议同时开启自启动与无限制电池用量（小米/华为等厂商尤其需要）。',
+            style: TextStyle(fontSize: 11, color: Colors.grey[600])),
+      ],
+    );
+  }
+
+  // ================================================================
+  // Tab 4：终端
+  // ================================================================
+
+  Widget _termKindDropdown() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      decoration: BoxDecoration(
+        color: const Color(0xFF222226),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: _termKind,
+          isExpanded: true,
+          dropdownColor: const Color(0xFF26262A),
+          style: const TextStyle(fontSize: 13, color: Colors.white),
+          items: const [
+            DropdownMenuItem(value: 'termux', child: Text('Termux')),
+            DropdownMenuItem(value: 'builtin', child: Text('内置 Ubuntu 终端')),
+          ],
+          onChanged: (v) {
+            if (v == null) return;
+            setState(() => _termKind = v);
+            _saveCfg('terminal', 'kind', v);
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTermTab() {
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        _card('终端选项', [_termKindDropdown()]),
+        if (_termKind == 'termux')
+          _card('Termux', [
+            _termuxInstalled
+                ? _statusLine('已连接 Termux', st: _St.ok)
+                : _statusLine('未安装 Termux', st: _St.err),
+            if (_termuxInstalled) _statusLine('保活', st: _St.ok),
+            _actionBtn(_termuxInstalled ? '连接 Termux' : '安装后重试', () async {
+              if (!_termuxInstalled) {
+                final ok = await SystemChannel.openApp('com.android.vending');
+                if (mounted) {
+                  TopToast.show(context, ok
+                      ? '请从商店/F-Droid 安装 Termux（推荐 F-Droid 版）'
+                      : '请从 F-Droid 安装 Termux：https://f-droid.org/packages/com.termux/');
+                }
+                return;
+              }
+              final ok = await SystemChannel.sendTermuxCommand(
+                  'echo AGN 已连接 Termux && date');
+              if (mounted) {
+                TopToast.show(context, ok ? '已向 Termux 发送连接测试命令' : '连接失败（需 Termux:API 与存储授权）');
+              }
+            }),
+            Text('说明：通过 Termux 官方 RUN_COMMAND 协议通信；'
+                '首次使用需在 Termux 内执行 termux-setup-storage 并允许自启动。',
+                style: TextStyle(fontSize: 11, color: Colors.grey[600])),
+          ])
+        else
+          _card('内置 Ubuntu 终端', [
+            _builtinInstalled
+                ? _statusLine('已安装', st: _St.ok)
+                : _statusLine('未安装', st: _St.err),
+            if (_installingRootfs) ...[
+              const SizedBox(height: 8),
+              LinearProgressIndicator(
+                  value: _rootfsProgress,
+                  color: Brand.primary,
+                  backgroundColor: const Color(0xFF2A2A2E)),
+              const SizedBox(height: 4),
+              Text(_rootfsProgress == null
+                      ? '下载中…'
+                      : '下载中 ${(_rootfsProgress! * 100).toStringAsFixed(0)}%',
+                  style: TextStyle(fontSize: 11, color: Colors.grey[500])),
+            ],
+            // v1.4.2：安装失败原因持久显示（验收：toast 太短根本看不见原因）
+            if (_rootfsError != null) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.red.withOpacity(0.08),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.red.withOpacity(0.35)),
+                ),
+                child: SelectableText('安装失败：$_rootfsError',
+                    style: const TextStyle(
+                        fontSize: 11.5, color: Colors.redAccent, height: 1.5)),
+              ),
+            ],
+            _actionBtn(
+                _builtinInstalled ? '重新下载安装' : '下载并安装终端',
+                _installingRootfs ? () {} : _installRootfs,
+                color: _builtinInstalled ? StatusColors.green : null),
+            Text('安装后终端页可切换到 Ubuntu 环境（rootfs 约 30MB，存于应用目录）。\n'
+                    'v1.4.2：下载自动在 清华/中科大/阿里/官方 镜像间回退。',
+                style: TextStyle(fontSize: 11, color: Colors.grey[600])),
+          ]),
+      ],
+    );
+  }
+
+  /// 下载 Ubuntu base rootfs 并解压（后端 /api/tools/install-rootfs 一条龙；
+  /// v1.4.2：不传 url → 后端按 清华→中科大→阿里→官方 多镜像自动回退）
+  Future<void> _installRootfs() async {
+    setState(() {
+      _installingRootfs = true;
+      _rootfsProgress = null;
+      _rootfsError = null; // 新一轮安装清掉上次失败详情
+    });
+    try {
+      // 1. 触发后端安装任务（多镜像由后端默认候选提供）
+      await widget.api.httpRaw('POST', '/api/tools/install-rootfs', {});
+      // 2. 轮询进度
+      while (mounted) {
+        await Future.delayed(const Duration(milliseconds: 800));
+        final st = await widget.api.httpRaw('GET',
+            '/api/tools/install-rootfs', null) as Map<String, dynamic>?;
+        final status = (st?['status'] ?? '') as String;
+        final prog = (st?['progress'] as num?)?.toDouble();
+        if (mounted) {
+          setState(() {
+            _rootfsProgress = prog;
+            // 下载中实时显示当前镜像回退信息（某源失败时能看见在切源）
+            final err = (st?['error'] ?? '') as String;
+            if (status == 'downloading' && err.isNotEmpty) {
+              _rootfsError = '正在切换镜像…（$err）';
+            }
+          });
+        }
+        if (status == 'done') {
+          _builtinInstalled = true;
+          await _saveCfg('terminal', 'builtin_installed', true);
+          if (mounted) {
+            setState(() => _rootfsError = null);
+            TopToast.show(context, '内置 Ubuntu 终端安装完成');
+          }
+          break;
+        }
+        if (status == 'error') {
+          // v1.4.2：错误详情存 state 持久显示（SelectableText 可长按复制），
+          // toast 只做即时提醒
+          if (mounted) {
+            setState(() => _rootfsError = (st?['error'] ?? '未知错误') as String);
+            TopToast.show(context, '安装失败（详情见下方红框）', error: true);
+          }
+          break;
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _rootfsError = '$e');
+        TopToast.show(context, '安装失败（详情见下方红框）', error: true);
+      }
+    } finally {
+      if (mounted) setState(() => _installingRootfs = false);
+    }
+  }
+
+  // ================================================================
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppC.card2,
+      appBar: AppBar(
+        backgroundColor: AppC.card2,
+        title: const Text('调试器', style: TextStyle(fontSize: 16)),
+        bottom: TabBar(
+          controller: _tab,
+          indicatorColor: Brand.primary,
+          labelColor: Colors.white,
+          unselectedLabelColor: Colors.grey,
+          labelStyle: const TextStyle(fontSize: 13),
+          tabs: const [
+            Tab(text: '权限'),
+            Tab(text: '调试'),
+            Tab(text: '电池优化'),
+            Tab(text: '终端'),
+          ],
+        ),
+      ),
+      body: TabBarView(
+        controller: _tab,
+        children: [
+          _buildPermTab(),
+          _buildDebugTab(),
+          _buildBatteryTab(),
+          _buildTermTab(),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'debugRefresh',
+        backgroundColor: Brand.primary,
+        onPressed: _refreshAll,
+        icon: const Icon(Icons.refresh, size: 18),
+        label: const Text('刷新', style: TextStyle(fontSize: 12)),
+      ),
+    );
+  }
+}
+
+enum _St { ok, warn, err, info }

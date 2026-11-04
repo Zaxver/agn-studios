@@ -1,0 +1,579 @@
+/// 记忆库 + 调试器 —— UI 参考成熟实现（SettingsSection 卡片风格）。
+/// 所有增删改真实走 AgnApi（远程落库服务端 / 本地内存）。
+library;
+
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import '../services/agn_api.dart';
+import '../services/brand.dart';
+import '../services/agn_theme.dart';
+import '../widgets/top_toast.dart';
+
+// ================================================================
+// 记忆库（经典记忆库风格）
+// ================================================================
+class MemoryScreen extends StatefulWidget {
+  final AgnApi api;
+  const MemoryScreen({super.key, required this.api});
+
+  @override
+  State<MemoryScreen> createState() => _MemoryScreenState();
+}
+
+class _MemoryScreenState extends State<MemoryScreen> {
+  IconData _sourceIcon(String source) {
+    switch (source) {
+      case '手动添加':
+        return Icons.edit_note_outlined;
+      case 'DevLog':
+        return Icons.article_outlined;
+      default:
+        return Icons.auto_awesome_outlined;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final memories = widget.api.memories;
+    return Scaffold(
+      appBar: AppBar(
+        elevation: 0,
+        title: const Text('记忆库', style: TextStyle(fontSize: 16)),
+      ),
+      floatingActionButton: FloatingActionButton(
+        backgroundColor: Brand.primary,
+        foregroundColor: Colors.black,
+        onPressed: () => _addMemory(context),
+        child: const Icon(Icons.add),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Row(
+            children: [
+              Icon(Icons.auto_awesome_outlined, size: 18, color: cs.primary),
+              const SizedBox(width: 6),
+              Text('长期记忆',
+                  style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: cs.primary)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (memories.isEmpty)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 60),
+                child: Text('暂无记忆，点击 + 添加',
+                    style: TextStyle(fontSize: 13, color: Colors.grey[600])),
+              ),
+            )
+          else
+            Card(
+              color: cs.surfaceContainerLow.withOpacity(0.55),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(color: cs.outlineVariant, width: 0.5),
+              ),
+              child: Column(
+                children: [
+                  for (var i = 0; i < memories.length; i++)
+                    ListTile(
+                      dense: true,
+                      leading: Icon(
+                        _sourceIcon(memories[i]['source'] as String),
+                        size: 18,
+                        color: Brand.primary,
+                      ),
+                      title: Text(memories[i]['content'] as String,
+                          style: const TextStyle(fontSize: 13)),
+                      subtitle: Text(
+                          '${memories[i]['time']} · ${memories[i]['source']}',
+                          style: TextStyle(
+                              fontSize: 10, color: Colors.grey[600])),
+                      trailing: IconButton(
+                        icon: const Icon(Icons.delete_outline,
+                            size: 16, color: Colors.grey),
+                        onPressed: () async {
+                          final id = memories[i]['id'] as String;
+                          final ok = await widget.api.deleteMemory(id);
+                          if (!mounted) return;
+                          setState(() {});
+                          TopToast.show(context, ok ? '已删除' : '删除失败');
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _addMemory(BuildContext context) async {
+    final ctrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppC.card,
+        title: const Text('添加记忆', style: TextStyle(fontSize: 15)),
+        content: TextField(
+          controller: ctrl,
+          // v1.4.12：不自动弹键盘
+          maxLines: 3,
+          style: const TextStyle(fontSize: 13),
+          decoration: const InputDecoration(
+              hintText: '要记住的内容…', hintStyle: TextStyle(fontSize: 12)),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('添加', style: TextStyle(color: Brand.primary)),
+          ),
+        ],
+      ),
+    );
+    final t = ctrl.text.trim();
+    ctrl.dispose();
+    if (ok != true || t.isEmpty) return;
+    final done = await widget.api.addMemory(t);
+    if (!mounted) return;
+    setState(() {});
+    TopToast.show(context, done ? '已添加' : '添加失败（后端未连接）');
+  }
+}
+
+
+// ================================================================
+// 角色卡管理（经典风格独立页：卡片列表 + 新建/编辑对话框 + 删除确认）
+// 设置页「角色卡管理」与聊天框角色卡按钮的「管理」都跳转到这里。
+// 所有操作真实走 AgnApi（远程 POST/PATCH/DELETE /api/personas）。
+// ================================================================
+class PersonaManageScreen extends StatefulWidget {
+  final AgnApi api;
+  final Map<String, dynamic>? activePersona; // 当前会话使用的角色卡
+  const PersonaManageScreen({super.key, required this.api, this.activePersona});
+
+  @override
+  State<PersonaManageScreen> createState() => _PersonaManageScreenState();
+}
+
+class _PersonaManageScreenState extends State<PersonaManageScreen> {
+  String? _activeId;
+
+  @override
+  void initState() {
+    super.initState();
+    _activeId = widget.activePersona?['id'] as String?;
+  }
+
+  List<Map<String, dynamic>> get _personas => widget.api.personas;
+
+  /// v1.4.0：全字段编辑（参考成熟实现的角色卡页）——
+  /// 基础（头像/名称/描述）+ 角色内容（设定/开场白/附加信息）+
+  /// 高级（高级自定义提示词/标记/标签）。default 卡无头像。
+  Future<void> _editDialog([Map<String, dynamic>? p]) async {
+    final emojis = ['', '🤖', '👨‍💻', '🌍', '🧩', '🎓', '🎨', '📝', '🐱', '⭐', '🧪'];
+    var emoji = (p?['emoji'] as String?) ?? '';
+    // v1.4.12：头像支持从相册选图（存 avatars/ 文件名；空 = 用 emoji）
+    var avatar = (p?['avatar'] as String?) ?? '';
+    final nameCtrl = TextEditingController(text: p?['name'] as String? ?? '');
+    final descCtrl = TextEditingController(text: p?['desc'] as String? ?? '');
+    final promptCtrl =
+        TextEditingController(text: p?['prompt'] as String? ?? '');
+    final settingCtrl = TextEditingController(
+        text: p?['character_setting'] as String? ?? '');
+    final openingCtrl = TextEditingController(
+        text: p?['opening_statement'] as String? ?? '');
+    final otherCtrl = TextEditingController(
+        text: p?['other_content_chat'] as String? ?? '');
+    final advCtrl = TextEditingController(
+        text: p?['advanced_custom_prompt'] as String? ?? '');
+    final marksCtrl = TextEditingController(text: p?['marks'] as String? ?? '');
+    final tagsCtrl = TextEditingController(
+        text: ((p?['tags'] as List?) ?? const []).join(', '));
+
+    final ok = await showDialog<bool>(
+      context: context,
+      useSafeArea: false,
+      builder: (ctx) => Dialog.fullscreen(
+        child: Scaffold(
+          backgroundColor: AppC.card2,
+          appBar: AppBar(
+            backgroundColor: AppC.card2,
+            title: Text(p == null ? '新建角色卡' : '编辑角色卡',
+                style: const TextStyle(fontSize: 16)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text('保存',
+                    style:
+                        TextStyle(fontSize: 14, color: Brand.primary)),
+              ),
+            ],
+          ),
+            body: ListView(
+            padding: const EdgeInsets.all(14),
+            children: [
+              // —— 头像（v1.4.12：支持相册选图 + emoji 备选）——
+              Text('头像（default 卡留空即无头像）',
+                  style: const TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 8),
+              StatefulBuilder(builder: (ctx2, setAv) => Row(
+                children: [
+                  // 相册头像预览（无则显示 emoji 或占位）
+                  Container(
+                    width: 44,
+                    height: 44,
+                    clipBehavior: Clip.antiAlias,
+                    decoration: BoxDecoration(
+                      color: AppC.field,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppC.border, width: 1),
+                    ),
+                    child: avatar.isNotEmpty &&
+                            widget.api.dataDirPath != null
+                        ? Image.file(
+                            File('${widget.api.dataDirPath}/avatars/$avatar'),
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) => Center(
+                                child: Text(emoji.isEmpty ? '?' : emoji,
+                                    style: const TextStyle(fontSize: 20))),
+                          )
+                        : Center(
+                            child: Text(emoji.isEmpty ? '+' : emoji,
+                                style: TextStyle(
+                                    fontSize: emoji.isEmpty ? 20 : 22,
+                                    color: AppC.fg))),
+                  ),
+                  const SizedBox(width: 10),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      try {
+                        final x = await ImagePicker().pickImage(
+                            source: ImageSource.gallery,
+                            imageQuality: 85);
+                        if (x == null) return;
+                        // 拷贝进应用私有目录（相册临时文件随时可能被清理）
+                        final dir = Directory(
+                            '${widget.api.dataDirPath ?? ''}/avatars');
+                        if (!dir.existsSync()) {
+                          dir.createSync(recursive: true);
+                        }
+                        final ext = x.name.contains('.')
+                            ? x.name.split('.').last.toLowerCase()
+                            : 'jpg';
+                        final fn =
+                            'pa${DateTime.now().millisecondsSinceEpoch}.$ext';
+                        await File(x.path).copy('${dir.path}/$fn');
+                        setAv(() => avatar = fn);
+                      } catch (e) {
+                        if (ctx2.mounted) {
+                          TopToast.show(ctx2, '选择失败: $e', error: true);
+                        }
+                      }
+                    },
+                    icon: const Icon(Icons.photo_outlined, size: 16),
+                    label: const Text('从相册选择',
+                        style: TextStyle(fontSize: 12)),
+                  ),
+                  if (avatar.isNotEmpty) ...[
+                    const SizedBox(width: 6),
+                    TextButton(
+                      onPressed: () => setAv(() => avatar = ''),
+                      child: const Text('清除',
+                          style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                ],
+              )),
+              const SizedBox(height: 6),
+              // —— emoji 备选（avatar 为空时使用）——
+              StatefulBuilder(builder: (ctx2, setEmoji) => Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final e in emojis)
+                    GestureDetector(
+                      onTap: () => setEmoji(() => emoji = e),
+                      child: Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: emoji == e
+                              ? Brand.primary.withOpacity(0.2)
+                              : AppC.field,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                              color: emoji == e
+                                  ? Brand.primary
+                                  : AppC.border,
+                              width: 1.2),
+                        ),
+                        child: Center(
+                            child: Text(e.isEmpty ? '无' : e,
+                                style: TextStyle(
+                                    fontSize: e.isEmpty ? 11 : 17,
+                                    color: AppC.fg))),
+                      ),
+                    ),
+                ],
+              )),
+              const SizedBox(height: 12),
+              _dlgField('名称', nameCtrl),
+              _dlgField('一句话描述', descCtrl),
+              _dlgField('系统提示词（persona prompt）', promptCtrl, maxLines: 4),
+              const SizedBox(height: 6),
+              _dlgField('角色设定', settingCtrl, maxLines: 4),
+              _dlgField('开场白（新对话首条消息）', openingCtrl, maxLines: 3),
+              _dlgField('附加信息（聊天时随提示注入）', otherCtrl, maxLines: 3),
+              _dlgField('高级自定义提示词（优先级最高，覆盖冲突设定）', advCtrl,
+                  maxLines: 3),
+              _dlgField('标记（备注，如：测试中）', marksCtrl),
+              _dlgField('标签（逗号分隔，如：助手,写作）', tagsCtrl),
+              const SizedBox(height: 20),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (ok != true) return;
+    final name = nameCtrl.text.trim();
+    if (name.isEmpty) {
+      if (mounted) TopToast.show(context, '名称不能为空');
+      return;
+    }
+    final tags = tagsCtrl.text
+        .split(RegExp('[,，]'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    final fields = <String, dynamic>{
+      'name': name,
+      'emoji': emoji,
+      // v1.4.12：相册头像（avatars/ 文件名；空 = 用 emoji）
+      'avatar': avatar,
+      'desc': descCtrl.text.trim(),
+      'prompt': promptCtrl.text,
+      'character_setting': settingCtrl.text,
+      'opening_statement': openingCtrl.text,
+      'other_content_chat': otherCtrl.text,
+      'advanced_custom_prompt': advCtrl.text,
+      'marks': marksCtrl.text,
+      'tags': tags,
+    };
+    bool done;
+    if (p == null) {
+      final created = await widget.api.addPersona(
+        name: name,
+        emoji: emoji,
+        desc: descCtrl.text.trim(),
+        prompt: promptCtrl.text,
+        characterSetting: settingCtrl.text,
+        openingStatement: openingCtrl.text,
+        otherContentChat: otherCtrl.text,
+        advancedCustomPrompt: advCtrl.text,
+        marks: marksCtrl.text,
+        tags: tags,
+      );
+      // v1.4.12：新建后补写头像字段（addPersona 无 avatar 参数）
+      if (created != null && avatar.isNotEmpty) {
+        await widget.api.updatePersona(created['id'] as String,
+            {'avatar': avatar});
+      }
+      done = created != null;
+    } else {
+      done = await widget.api.updatePersona(p['id'] as String, fields);
+    }
+    if (!mounted) return;
+    setState(() {});
+    TopToast.show(context,
+        done ? (p == null ? '角色卡已创建' : '已保存') : '保存失败（后端未连接）');
+  }
+
+  Future<void> _confirmDelete(Map<String, dynamic> p) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppC.card,
+        title: Text('删除「${p['name']}」？', style: const TextStyle(fontSize: 15)),
+        content: const Text('删除后无法恢复。',
+            style: TextStyle(fontSize: 13, color: Colors.grey)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('删除',
+                style: TextStyle(color: AppC.err)),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      final done = await widget.api.deletePersona(p['id'] as String);
+      if (!mounted) return;
+      setState(() {
+        if (_activeId == p['id']) _activeId = null;
+      });
+      TopToast.show(context, done ? '已删除' : '删除失败（后端未连接）');
+    }
+  }
+
+  Widget _dlgField(String label, TextEditingController ctrl,
+      {int maxLines = 1}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: TextField(
+        controller: ctrl,
+        maxLines: maxLines,
+        style: const TextStyle(fontSize: 13, height: 1.4),
+        decoration: InputDecoration(
+          labelText: label,
+          labelStyle: TextStyle(fontSize: 12, color: Colors.grey[600]),
+          filled: true,
+          fillColor: AppC.card2,
+          enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: Color(0xFF2A2A2A))),
+          focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: BorderSide(color: Brand.primary)),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        elevation: 0,
+        title: const Text('角色卡管理', style: TextStyle(fontSize: 16)),
+      ),
+      floatingActionButton: FloatingActionButton(
+        backgroundColor: Brand.primary,
+        foregroundColor: Colors.black,
+        tooltip: '新建角色卡',
+        onPressed: () => _editDialog(),
+        child: const Icon(Icons.add),
+      ),
+      body: _personas.isEmpty
+          ? Center(
+              child: Text('暂无角色卡，点右下角 + 新建',
+                  style: TextStyle(fontSize: 13, color: Colors.grey[600])))
+          : ListView.builder(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
+              itemCount: _personas.length,
+              itemBuilder: (ctx, i) {
+                final p = _personas[i];
+                final active = _activeId == p['id'];
+                return Card(
+                  color: active
+                      ? Brand.primary.withOpacity(0.10)
+                      : AppC.card2,
+                  margin: const EdgeInsets.only(bottom: 10),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: BorderSide(
+                        color: active
+                            ? Brand.primary.withOpacity(0.5)
+                            : const Color(0xFF262626),
+                        width: 0.8),
+                  ),
+                  child: ListTile(
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 6),
+                    leading: Container(
+                      width: 44,
+                      height: 44,
+                      // v1.4.12：相册头像优先，回退 emoji
+                      clipBehavior: Clip.antiAlias,
+                      decoration: BoxDecoration(
+                        color: Color((p['color'] as int)).withOpacity(0.16),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: ((p['avatar'] ?? '') as String).isNotEmpty &&
+                              widget.api.dataDirPath != null
+                          ? Image.file(
+                              File(
+                                  '${widget.api.dataDirPath}/avatars/${p['avatar']}'),
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => Center(
+                                  child: Text(p['emoji'] as String,
+                                      style:
+                                          const TextStyle(fontSize: 22))),
+                            )
+                          : Center(
+                              child: Text(p['emoji'] as String,
+                                  style: const TextStyle(fontSize: 22))),
+                    ),
+                    title: Row(
+                      children: [
+                        Flexible(
+                          child: Text(p['name'] as String,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 14)),
+                        ),
+                        if (active) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 1.5),
+                            decoration: BoxDecoration(
+                              color: Brand.primary.withOpacity(0.14),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text('使用中',
+                                style: TextStyle(
+                                    fontSize: 9.5, color: Brand.primary)),
+                          ),
+                        ],
+                      ],
+                    ),
+                    subtitle: Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Text(
+                        p['desc'] as String,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style:
+                            TextStyle(fontSize: 11, color: Colors.grey[600]),
+                      ),
+                    ),
+                    onTap: () => setState(() => _activeId = p['id']),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: '编辑',
+                          icon: const Icon(Icons.edit_outlined,
+                              size: 19, color: Colors.grey),
+                          onPressed: () => _editDialog(p),
+                        ),
+                        IconButton(
+                          tooltip: '删除',
+                          icon: Icon(Icons.delete_outline,
+                              size: 19, color: AppC.err),
+                          onPressed: () => _confirmDelete(p),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+    );
+  }
+}

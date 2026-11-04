@@ -1,21 +1,30 @@
-# Rust
-/target/
-**/target/
+# Flutter / Dart
+.dart_tool/
+**/.dart_tool/
+build/
+**/build/
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub-cache/
+.packages
+coverage/
+**/doc/api/
 
-# Flutter
-agn-app/build/
-agn-app/.dart_tool/
-agn-app/.flutter-plugins
-agn-app/.flutter-plugins-dependencies
-agn-app/android/.gradle/
-agn-app/android/local.properties
+# Android / IDE
+**/android/local.properties
+**/android/.gradle/
+.gradle/
+*.iml
+.idea/
 
-# Cargo
-.cargo/registry/
-.cargo/git/
+# 构建产物（不入库，历史版本见 Releases）
+*.apk
+*.aab
+*.aar
 
-# Sensitive
-gateway*.json
+# 本地数据与敏感信息
+.env
 *.pem
 *.key
-.env
+gateway*.json
+agn_data.json

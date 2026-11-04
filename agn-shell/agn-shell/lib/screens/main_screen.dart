@@ -1,0 +1,4696 @@
+/// AGN main screen — 混合参考实现：
+/// - 聊天气泡：（头像在上、16dp 圆角气泡、nerd line token 统计）
+/// - 底部输入框：经典样式（14dp 描边输入盒 + 圆形 + / 发送按钮 + 设置栏）
+/// - 顶栏：⚡AGN Studios（60% 亮度）+ 三条杠菜单（工作区/终端）+ API Key 按钮
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:gpt_markdown/gpt_markdown.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:photo_manager/photo_manager.dart';
+import '../models/agn_models.dart';
+import '../services/agn_api.dart';
+import '../services/agn_theme.dart';
+import '../services/brand.dart';
+import '../services/system_channel.dart';
+import 'settings_screen.dart';
+import 'gateway_screen.dart';
+import 'workspace_screen.dart';
+import 'terminal_screen.dart';
+import 'debug_screen.dart';
+import 'tools_screens.dart';
+import 'fullscreen_input.dart';
+import '../widgets/top_toast.dart';
+
+/// Key 池整体状态色：有可用 Key = 绿（修复「有可用却显示全红」的判定 bug）；
+/// 无可用但有冷却中 = 黄；全部无效 = 红；空池 = 无颜色（v1.2.1：此前用黄色
+/// fallback，用户会被误导成"冷却中"）
+Color keyPoolColor(List<ApiKeyInfo> keys, [Color? fallback]) {
+  if (keys.isEmpty) return fallback ?? Colors.transparent;
+  if (keys.any((k) => k.valid)) return StatusColors.green;
+  if (keys.any((k) => k.cooling)) return StatusColors.yellow;
+  return StatusColors.red;
+}
+
+class MainScreen extends StatefulWidget {
+  final AgnApi api;
+  final String? backendError;
+  final VoidCallback? onRetryBackend;
+  const MainScreen({
+    super.key,
+    required this.api,
+    this.backendError,
+    this.onRetryBackend,
+  });
+
+  @override
+  State<MainScreen> createState() => _MainScreenState();
+}
+
+class _MainScreenState extends State<MainScreen> {
+  List<Conversation> _conversations = [];
+  String? _currentConvId;
+  Conversation? _currentConv;
+  String? _selectedModel;
+  GenStatus? _genStatus;
+  /// v1.2.1：本轮生成失败原因（null = 无错误）。在消息下方显示红色全宽提示框，
+  /// 点 X 或下次发送时自动清除。
+  String? _genError;
+  /// v1.4.5：编辑重发时挂到新 user 消息的归档分支（done 后 _selectConv
+  /// 拉到服务端生成的消息 id，再挂载并 persistMessage 落库）。
+  /// 重发/重新生成的归档不再走延迟挂载——立即挂到锚点并落库（此前 done
+  /// 前生成失败时归档分支整体丢失，表现为"重发后没有 ‹ › 切换器"）。
+  List<ChatMessage>? _pendingEditBranch;
+  /// 分支查看索引（锚点消息 id → 当前显示第几个视图，0 = 主分支）
+  final Map<String, int> _altViewIdx = {};
+  /// v1.4.0：当前处于分支视图的锚点消息 id（null = 主分支视图）
+  String? _branchAnchorId;
+  String _pendingText = '';
+  String _pendingThinking = '';
+  // v1.4.8：思考时长前端计时（思考块一结束立即显示，不等整条回复完成）
+  DateTime? _thinkingStartAt;
+  int? _pendingThinkingMs;
+  /// v1.2.2：生成中的工具调用（专属圆角卡片渲染，done 后由消息自身携带）
+  final List<ToolCall> _pendingTools = [];
+  // v1.4.12：有序流式内容块（thinking/text/tool 按时间序）——多个思考块、
+  // 工具卡各自独立成块按序渲染，不再互相覆盖、正文不再错位跑上
+  final List<Map<String, dynamic>> _streamParts = [];
+  bool _backendOnline = false;
+  bool _sending = false;
+  // v1.4.11：当前流式回复所属会话（发送时记录）——生成中切到别的会话时，
+  // 旧会话的流式内容/完成事件按会话隔离，不再串到当前界面
+  String? _streamConvId;
+  dynamic _ws;
+  StreamSubscription? _wsSub;
+  bool _wsConnected = false;
+  final _inputCtrl = TextEditingController();
+  final _scrollCtrl = ScrollController();
+  final _drawerKey = GlobalKey<ScaffoldState>();
+
+  // === v1.4.0：工作区 / 终端状态（工具调用可用性联动） ===
+  String? _workspaceName; // 绑定的工作区名（null = 未绑定）
+  bool _terminalReady = false; // 终端是否已配置
+  // v1.4.12：Termux 安装状态缓存（发送时降级判定用；启动时探测）
+  bool _termuxInstalled = false;
+  // v1.4.12：终端模式提示（Termux 未安装/需开启外部应用时显示）
+  String? _termuxHint;
+  // === v1.4.0：环境快照（提示词变量） ===
+  String? _deviceInfo;
+  String? _batteryLevel;
+  String? _systemVersion;
+
+  /// 拉取设备环境信息（原生通道；失败静默）
+  Future<void> _loadEnvInfo() async {
+    final di = await SystemChannel.bridge('device_info', {});
+    if (di['success'] == true) _deviceInfo = di['output'];
+    final bt = await SystemChannel.bridge('battery_status', {});
+    if (bt['success'] == true) _batteryLevel = bt['output'];
+    _systemVersion = Platform.operatingSystemVersion;
+  }
+
+  /// v1.4.0：原生桥接事件（后端 AI 工具调用 → MethodChannel 执行 → 回传）
+  Future<void> _handleBridge(Map<String, dynamic> data) async {
+    final callId = (data['call_id'] ?? '') as String;
+    final tool = (data['tool'] ?? '') as String;
+    final args = data['args'] is Map
+        ? Map<String, dynamic>.from(data['args'] as Map)
+        : <String, dynamic>{};
+    // v1.4.2：工具执行确认门控（工具执行确认门控）——
+    // 后端对写操作类工具先发起 tool_confirm，弹窗 允许/拒绝/本会话总是允许
+    if (tool == 'tool_confirm') {
+      final choice = await _showToolConfirmDialog(
+          (args['tool'] ?? '') as String,
+          args['args'] is Map ? Map<String, dynamic>.from(args['args'] as Map) : {});
+      try {
+        _ws?.sink?.add(jsonEncode({
+          'type': 'bridge_result',
+          'call_id': callId,
+          'output': choice, // 'ok' = 本次允许 / 'always' = 本会话总是允许 / 'deny'
+          'success': choice != 'deny',
+        }));
+      } catch (_) {}
+      return;
+    }
+    final r = await SystemChannel.bridge(tool, args);
+    try {
+      _ws?.sink?.add(jsonEncode({
+        'type': 'bridge_result',
+        'call_id': callId,
+        'output': r['output'],
+        'success': r['success'],
+      }));
+    } catch (_) {}
+  }
+
+  /// v1.4.2：工具执行确认弹窗（生成中浮层，60s 超时默认拒绝）
+  Future<String> _showToolConfirmDialog(
+      String tool, Map<String, dynamic> args) async {
+    final argDesc = args.entries.take(4).map((e) {
+      final v = e.value.toString();
+      return '${e.key}: ${v.length > 60 ? '${v.substring(0, 60)}…' : v}';
+    }).join('\n');
+    return showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppC.card,
+        title: Row(children: [
+          Icon(Icons.touch_app_outlined, size: 18, color: Brand.primary),
+          const SizedBox(width: 8),
+          const Text('AI 请求执行工具', style: TextStyle(fontSize: 15)),
+        ]),
+        content: Column(mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('工具：$tool',
+              style: const TextStyle(
+                  fontSize: 13, fontWeight: FontWeight.w600)),
+          if (argDesc.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: AppC.sheet2,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(argDesc,
+                  style: TextStyle(fontSize: 11, color: AppC.fg2, height: 1.5)),
+            ),
+          ],
+        ]),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, 'deny'),
+              child: Text('拒绝', style: TextStyle(color: AppC.err))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, 'always'),
+              child: Text('本会话总是允许',
+                  style: TextStyle(color: AppC.fg2, fontSize: 12))),
+          FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Brand.primary),
+              onPressed: () => Navigator.pop(ctx, 'ok'),
+              child: const Text('允许', style: TextStyle(color: Colors.black))),
+        ],
+      ),
+    ).then((r) => r ?? 'deny').timeout(const Duration(seconds: 60),
+        onTimeout: () => 'deny');
+  }
+  /// v1.4.0：刷新工作区/终端绑定状态（设置变化后调用）
+  Future<void> _refreshWorkspaceState() async {
+    final cfg = widget.api.configSnapshot;
+    final ws = ((cfg['workspace'] ?? const {}) as Map)['bound_name'];
+    final term = (cfg['terminal'] ?? const {}) as Map;
+    // 终端就绪 = 选了 Termux（已安装）或内置（rootfs 已下载）
+    // v1.4.12：Termux 仅"已安装"不足以执行命令——还须在 Termux 中开启
+    // allow-external-apps；未安装时明确显示"需要下载"而不是"可用"
+    final builtin = term['builtin'] != false;
+    final mode = term['mode'] ?? 'builtin';
+    var ready = false;
+    String? termHint;
+    if (mode == 'termux') {
+      _termuxInstalled = await SystemChannel.isAppInstalled('com.termux');
+      if (_termuxInstalled) {
+        ready = true;
+        termHint = 'Termux 已安装；若执行失败，请在 Termux 中设置 '
+            'allow-external-apps=true 后重试';
+      } else {
+        ready = false;
+        termHint = 'Termux 未安装，请下载安装后使用（当前自动使用内置终端）';
+      }
+    } else {
+      final rootfsDir = Directory(
+          '${widget.api.dataDirPath}/workspace/rootfs/ubuntu');
+      ready = builtin && rootfsDir.existsSync();
+    }
+    if (mounted) {
+      setState(() {
+        _workspaceName = ws is String && ws.isNotEmpty ? ws : null;
+        _terminalReady = ready;
+        _termuxHint = termHint;
+      });
+    }
+  }
+
+  /// v1.4.8：恢复某对话自己的工作区绑定（无记录 → 清空绑定，工作区页会
+  /// 提示新建）。每对话独立记忆——切换对话即切换工作区（验收反馈）。
+  Future<void> _restoreConvWorkspace(String convId) async {
+    final m = await ConvWorkspaceStore.load();
+    final rec = m[convId];
+    final name = rec?['name'] ?? '';
+    final path = rec?['path'] ?? '';
+    if (name == _workspaceName) return; // 与当前一致不重复写
+    await widget.api.patchConfig({
+      'workspace': {'bound_name': name, 'bind_path': path},
+    });
+    if (mounted) setState(() => _workspaceName = name.isEmpty ? null : name);
+  }
+
+  /// v1.4.8：把当前激活的工作区绑定记到当前对话（工作区页返回/切换时）
+  Future<void> _rememberConvWorkspace() async {
+    final convId = _currentConvId;
+    if (convId == null) return;
+    final ws = Map<String, dynamic>.from(
+        (widget.api.configSnapshot['workspace'] ?? const {}) as Map);
+    final name = (ws['bound_name'] ?? '') as String;
+    await ConvWorkspaceStore.save(
+        convId,
+        name.isEmpty
+            ? null
+            : {
+                'name': name,
+                'path': (ws['bind_path'] ?? '') as String,
+              });
+  }
+
+  // === 输入区附加状态 ===
+  final List<_Attachment> _attachments = [];
+  bool _attachmentPanelOpen = false;
+
+  // === 角色卡 / 搜索 / 思考深度 / 待发送队列 ===
+  Map<String, dynamic>? _activePersona; // 当前角色卡
+  bool _searchEnabled = false; // 搜索开关
+  // v1.4.0：思考深度 6 档（off/low/medium/high/xhigh/max）
+  String _effortLevel = 'medium';
+  final List<String> _pendingQueue = []; // 长按发送 → 待发送队列
+  /// v1.4.2：点停止时已提示过（done(cancelled) 到达不再重复提示）
+  bool _stopNotified = false;
+  /// 正在编辑的队列条目原位置（点发送=放回原位；长按发送=插到第 1 位）
+  int? _editingQueueIdx;
+  bool _queuePaused = false; // 断网等原因主对话中断 → 队列暂停
+  final _effortBtnKey = GlobalKey(); // 推理等级面板锚点
+
+  // === 生成计时（真实统计：首 token 延迟 / 总时长 / tok/s） ===
+  DateTime? _genStart;
+  DateTime? _firstChunkAt;
+  int _lastPromptTokens = 0;
+  int _lastCompletionTokens = 0;
+  int _lastTtftMs = 0;
+  int _lastTotalMs = 0;
+  double _lastTps = 0;
+
+  /// 用量提醒阈值（设置页「Token统计 → 用量提醒阈值」）：本次启动已提醒过
+  bool _usageWarnShown = false;
+
+  // === 多选模式 ===
+  bool _multiSelect = false;
+  final Set<String> _selectedMsgIds = <String>{};
+
+  // === 最近图片（真实系统相册） ===
+  List<AssetEntity> _recentImages = const [];
+  bool _recentImagesLoading = false;
+  bool _recentImagesTried = false;
+
+  /// 上下文占用比例（真实：取最近一次请求的 prompt tokens / 配置上限）
+  double get _contextRatio {
+    final cfg = (widget.api.configSnapshot['agent'] ?? const {})
+        as Map<String, dynamic>;
+    final max = ((cfg['max_context_length'] ?? 65536) as num).toDouble();
+    if (_lastPromptTokens > 0) {
+      return (_lastPromptTokens / max).clamp(0.0, 1.0);
+    }
+    // 尚无真实 usage：按当前会话字符数粗估（1 token ≈ 2 字符）
+    final chars = (_currentConv?.messages ?? const [])
+        .fold<int>(0, (s, m) => s + m.content.length);
+    return ((chars / 2 + 800) / max).clamp(0.0, 1.0);
+  }
+
+  // === 外观配置（设置页「主题和外观」真实生效，读实时 configSnapshot） ===
+  Map<String, dynamic> get _generalCfg =>
+      (widget.api.configSnapshot['general'] ?? <String, dynamic>{}) as Map<String, dynamic>;
+
+  /// 聊天气泡样式：圆角 / 直角 / 气泡尾巴
+  String get _bubbleStyle => _generalCfg['bubble_style'] as String? ?? '圆角';
+
+  /// 是否显示消息时间戳
+  bool get _showTimestamp => _generalCfg['show_timestamp'] as bool? ?? true;
+
+  /// 消息发送动画开关
+  bool get _msgAnimation => _generalCfg['msg_animation'] as bool? ?? true;
+
+  /// 回车发送（设置页「模型设置 → 行为」）：true=回车发送，false=回车换行
+  bool get _enterToSend => _generalCfg['enter_to_send'] as bool? ?? true;
+
+  BorderRadius get _userBubbleRadius => switch (_bubbleStyle) {
+        '直角' => BorderRadius.circular(4),
+        '气泡尾巴' => const BorderRadius.only(
+            topLeft: Radius.circular(16),
+            topRight: Radius.circular(16),
+            bottomLeft: Radius.circular(16),
+            bottomRight: Radius.circular(4),
+          ),
+        _ => BorderRadius.circular(16),
+      };
+
+  /// 消息时间戳（HH:mm；无时间不显示）
+  String _msgTime(ChatMessage msg) {
+    final t = msg.timestamp;
+    if (t.isEmpty) return '';
+    // ISO8601 → HH:mm
+    final dt = DateTime.tryParse(t);
+    if (dt == null) return t.length >= 16 ? t.substring(11, 16) : t;
+    final h = dt.hour.toString().padLeft(2, '0');
+    final m = dt.minute.toString().padLeft(2, '0');
+    return '$h:$m';
+  }
+
+  // === 长按 + → 带内容新建会话 ===
+  Future<void> _newChatCarryOver() async {
+    if (_isNewSession) {
+      _snack('当前已是新会话，先发条消息吧');
+      return;
+    }
+    try {
+      final conv = await widget.api.createConversation('新对话');
+      final carry = _inputCtrl.text.trim();
+      // 会话级统计基线：开启「新会话清零当前会话统计」时在此记基线
+      widget.api.noteNewSession();
+      setState(() {
+        _conversations.insert(0, conv);
+        _currentConvId = conv.id;
+        _currentConv = conv;
+        if (carry.isNotEmpty) _inputCtrl.text = carry;
+      });
+      _snack('已新建会话，输入框与附件已带过去');
+      if (Navigator.canPop(context)) Navigator.pop(context); // 关抽屉
+    } catch (e) {
+      if (mounted) _snack('创建失败: $e');
+    }
+  }
+
+  Timer? _reconnectTimer;
+  /// v1.2.4：_initData 串行守卫（boot 通知/心跳/手动重试可能并发触发）
+  bool _initRunning = false;
+  /// v1.2.4：开局快速重连——心跳间隔可能长达数十秒，刚启动等不起
+  Timer? _fastReconnectTimer;
+  int _fastRetries = 0;
+
+  void initState() {
+    super.initState();
+    _inputCtrl.addListener(() {
+      setState(() {});
+      // 输入草稿即时持久化（全屏输入页也写同一份；App 被杀后恢复）
+      widget.api.saveDraft(_inputCtrl.text);
+    });
+    _initData();
+    // v1.4.0：环境快照 + 工作区/终端状态（工具调用可用性）
+    _loadEnvInfo();
+    _refreshWorkspaceState();
+    // v1.2.2：内嵌后端是后台拉起的（不阻塞首帧）——就绪后自动重连，
+    // 用户不必再手动点「重试」
+    widget.api.backendReady.addListener(_onBackendReady);
+    // v1.2.3：boot 完成可能早于本组件挂载——value 已是 true 时 listener
+    // 永远不再触发（ValueNotifier 只在变化时通知），必须挂载后立即补查，
+    // 否则用户看到"重连中"直到下一个心跳周期才自动连上
+    if (widget.api.backendReady.value) _onBackendReady();
+    // 内嵌/远程后端异步就绪：离线期间周期重试，连上后自动恢复在线态
+    // 重试间隔取设置页「后端 → 心跳间隔」的真实配置
+    // v1.2.4：必须用完整 _initData（含 WS 重建）。此前这里只 ping 并置
+    // _backendOnline=true，而横幅要求 backendOnline && wsConnected 同时为
+    // true —— HTTP 通了但 WS 没建时横幅永不消失，只能手动点「重试」。
+    _reconnectTimer =
+        Timer.periodic(Duration(seconds: widget.api.heartbeatSeconds), (_) async {
+      if (!mounted) return;
+      if (_backendOnline && _wsConnected) return;
+      await _initData();
+    });
+    // v1.2.4：开局快速重连（前 30 秒每 2 秒一次）。内嵌后端在部分机型上
+    // 启动慢于首帧，若 boot 通知与首帧 _initData 竞态错过，靠心跳要等几十秒，
+    // 用户就会一直看到「重连中」——这里用短间隔兜底，连上即停。
+    _fastReconnectTimer =
+        Timer.periodic(const Duration(seconds: 2), (_) async {
+      if (!mounted || ++_fastRetries > 15) {
+        _fastReconnectTimer?.cancel();
+        return;
+      }
+      if (_backendOnline && _wsConnected) {
+        _fastReconnectTimer?.cancel();
+        return;
+      }
+      await _initData();
+    });
+    // 上次未发送完的草稿（含全屏输入内容）恢复到输入框
+    widget.api.loadDraft().then((t) {
+      if (mounted && t.isNotEmpty && _inputCtrl.text.isEmpty) {
+        _inputCtrl.text = t;
+      }
+    });
+  }
+
+  void _onBackendReady() {
+    // v1.2.4：条件是"两个都连上"而非"HTTP 在线"——只判 _backendOnline 时，
+    // 心跳可能已先把 HTTP 置为在线，导致 WS 永远没人去建（横幅卡住）
+    if (widget.api.backendReady.value && mounted && !(_backendOnline && _wsConnected)) {
+      _initData();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.api.backendReady.removeListener(_onBackendReady);
+    _reconnectTimer?.cancel();
+    _fastReconnectTimer?.cancel();
+    _inputCtrl.dispose();
+    _scrollCtrl.dispose();
+    // 先取消订阅再关连接：close 触发的 onDone 回调若在 defunct element
+    // 上 setState 会炸断言（unmount 窗口 mounted 仍为 true）
+    _wsSub?.cancel();
+    _wsSub = null;
+    _ws?.sink?.close();
+    super.dispose();
+  }
+
+  Future<void> _initData() async {
+    // v1.2.4：串行守卫——boot 通知、心跳、手动重试可能同时触发，并发执行会
+    // 互相关闭刚建好的 WS（表现为"刚连上又断开"或横幅卡住）
+    if (_initRunning) return;
+    _initRunning = true;
+    try {
+      await _checkBackend();
+      if (_backendOnline) {
+        await _loadData();
+        _connectWs();
+      }
+      // 用量提醒阈值：进入聊天页时检查一次（累计已达阈值则顶部气泡提醒）
+      _checkUsageWarn();
+    } finally {
+      _initRunning = false;
+    }
+  }
+
+  Future<void> _checkBackend() async {
+    final ok = await widget.api.ping();
+    if (mounted) setState(() => _backendOnline = ok);
+  }
+
+  Future<void> _loadData() async {
+    try {
+      final convs = await widget.api.getConversations();
+      final models = await widget.api.getModels();
+      if (mounted) {
+        setState(() {
+          _conversations = convs;
+        });
+        if (_selectedModel == null && models.isNotEmpty) {
+          setState(() => _selectedModel = models.first.id);
+        }
+        if (convs.isNotEmpty && _currentConvId == null) {
+          await _selectConv(convs.first.id);
+        }
+      }
+    } catch (e) {
+      debugPrint('Load error: $e');
+    }
+  }
+
+  void _connectWs() {
+    try {
+      _wsSub?.cancel();
+      _wsSub = null;
+      _ws?.sink?.close();
+      _ws = widget.api.connectWs();
+      setState(() => _wsConnected = true);
+      _wsSub = _ws.stream.listen(
+        (data) {
+          try {
+            final msg = jsonDecode(data.toString());
+            _handleWsMessage(msg);
+          } catch (e) {
+            debugPrint('WS parse error: $e');
+          }
+        },
+        onError: (e) {
+          debugPrint('WS error: $e');
+          _wsDown();
+        },
+        onDone: () {
+          _wsDown();
+        },
+      );
+    } catch (e) {
+      debugPrint('WS connect error: $e');
+      _wsDown();
+    }
+  }
+
+  /// WS 掉线：置连接态并计划重连（dispose 后只重连不 setState）
+  void _wsDown() {
+    if (mounted) setState(() => _wsConnected = false);
+    Future.delayed(const Duration(seconds: 3), _connectWs);
+  }
+
+  /// v1.4.11：事件是否属于"当前未查看的会话"（生成中切走了 → 不渲染，
+  /// 避免旧会话的流式内容串到当前界面）。首条消息（无 id）与旧后端
+  /// （事件不带 conversation_id）不拦。
+  bool _evForHiddenConv(Map<String, dynamic> data) {
+    final evConv = (data['conversation_id'] ?? '').toString();
+    return evConv.isNotEmpty &&
+        _currentConvId != null &&
+        evConv != _currentConvId;
+  }
+
+  void _handleWsMessage(Map<String, dynamic> data) {
+    // v1.4.12：流式内容块追加——同类连续块合并（思考流/正文流），
+    // 异类（思考→正文→工具→正文…）自然分块，保序渲染互不覆盖
+    void appendPart(String kind, String delta) {
+      if (delta.isEmpty) return;
+      final last =
+          _streamParts.isNotEmpty ? _streamParts.last : null;
+      if (last != null && last['kind'] == kind) {
+        last['text'] = ((last['text'] ?? '') as String) + delta;
+      } else {
+        _streamParts.add({'kind': kind, 'text': delta});
+      }
+    }
+    switch (data['type']) {
+      case 'status':
+        setState(() {
+          final st = GenStatus.fromJson(data);
+          // v1.2.1：重试/连接/总结等状态保留转圈；首个 generating 视为"已连接"
+          _genStatus = st.state == 'generating'
+              ? GenStatus(
+                  state: 'generating',
+                  message: '正在接收回复',
+                  retry: st.retry,
+                )
+              : st;
+          if (_genStatus!.state == 'generating' ||
+              _genStatus!.state == 'searching' ||
+              _genStatus!.state == 'connecting') {
+            _genStart ??= DateTime.now();
+          }
+        });
+        break;
+      case 'reasoning':
+        // v1.4.11：会话隔离——事件属于其他会话（生成中切走了）不渲染
+        if (_evForHiddenConv(data)) break;
+        // 真实 LLM 的思考增量（DeepSeek-R1 等 reasoning_content）
+        setState(() {
+          // v1.4.8：思考开始计时——思考块一结束就能定格显示用时
+          // （旧实现只有整条回复落库后重取才有 thinkingMs，验收反馈）
+          _thinkingStartAt ??= DateTime.now();
+          _pendingThinking += data['content'] ?? '';
+          // v1.4.12：思考独立成块（第 2 个思考开新块，不覆盖第 1 个）
+          appendPart('thinking', (data['content'] ?? '') as String);
+        });
+        _scrollToBottom();
+        break;
+      case 'text_chunk':
+        // v1.4.11：会话隔离——事件属于其他会话（生成中切走了）不渲染
+        if (_evForHiddenConv(data)) break;
+        setState(() {
+          _firstChunkAt ??= DateTime.now();
+          // v1.4.8：正文开始 = 思考结束 → 定格思考时长（即时显示）
+          if (_pendingThinking.isNotEmpty && _pendingThinkingMs == null) {
+            _pendingThinkingMs = _thinkingStartAt == null
+                ? null
+                : DateTime.now().difference(_thinkingStartAt!).inMilliseconds;
+          }
+          _pendingText += data['content'] ?? '';
+          // v1.4.12：正文独立成块（工具卡之后的正文开新块，不再错位）
+          appendPart('text', (data['content'] ?? '') as String);
+        });
+        _scrollToBottom();
+        break;
+      case 'tool_call':
+        // v1.4.11：会话隔离
+        if (_evForHiddenConv(data)) break;
+        setState(() {
+          _firstChunkAt ??= DateTime.now();
+          // v1.2.2：工具调用走专属圆角卡片（不再拼纯文本）
+          // v1.4.12：工具卡独立成块（插入当前时序位置，不再依赖 at 索引）
+          final tc = ToolCall(
+            id: (data['id'] ?? 'call-${_pendingTools.length}') as String,
+            name: (data['name'] ?? '') as String,
+            arguments: data['arguments'],
+            at: (data['at'] as num?)?.toInt(),
+          );
+          _pendingTools.add(tc);
+          _streamParts.add({'kind': 'tool', 'call': tc});
+        });
+        _scrollToBottom();
+        break;
+      case 'tool_result':
+        // v1.4.11：会话隔离
+        if (_evForHiddenConv(data)) break;
+        setState(() {
+          final id = data['id'];
+          final i = _pendingTools.indexWhere((t) => t.id == id);
+          if (i >= 0) {
+            _pendingTools[i] = ToolCall(
+              id: _pendingTools[i].id,
+              name: _pendingTools[i].name,
+              arguments: _pendingTools[i].arguments,
+              result: (data['output'] ?? '').toString(),
+              success: data['success'] == true,
+              at: (data['at'] as num?)?.toInt() ?? _pendingTools[i].at,
+            );
+          }
+          // v1.4.12：同步更新时序块里的工具结果
+          for (final p in _streamParts) {
+            if (p['kind'] == 'tool') {
+              final call = p['call'] as ToolCall;
+              if (call.id == id) {
+                p['call'] = ToolCall(
+                  id: call.id,
+                  name: call.name,
+                  arguments: call.arguments,
+                  result: (data['output'] ?? '').toString(),
+                  success: data['success'] == true,
+                  at: (data['at'] as num?)?.toInt() ?? call.at,
+                );
+              }
+            }
+          }
+        });
+        _scrollToBottom();
+        break;
+      case 'bridge':
+        // v1.4.0：原生能力桥接（后端工具请求 → MethodChannel 执行 → 回传）
+        _handleBridge(data);
+        break;
+      case 'terminal_log':
+        // v1.4.8：AI 执行的终端命令 → 终端页回显（此前终端页完全看不到
+        // AI 跑了什么——验收反馈）；终端页未打开时由总线暂存
+        TerminalLogBus.push(
+          (data['cmd'] ?? '') as String,
+          (data['output'] ?? '') as String,
+        );
+        break;
+      case 'switch_persona':
+        // AI 调用 set_active_character_card → 前端同步
+        setState(() {
+          _activePersona = data['persona'] is Map
+              ? Map<String, dynamic>.from(data['persona'] as Map)
+              : null;
+          widget.api.activePersonaName =
+              (_activePersona?['name'] ?? 'default').toString();
+        });
+        break;
+      case 'switch_conv':
+        // AI 调用 switch_chat → 前端切换会话
+        final cid = (data['conversation_id'] ?? '').toString();
+        if (cid.isNotEmpty) _selectConv(cid);
+        break;
+      case 'file_write':
+        // v1.4.11：会话隔离
+        if (_evForHiddenConv(data)) break;
+        setState(() {
+          _pendingText += '📄 ${data['info']}\n';
+          appendPart('text', '📄 ${data['info']}\n');
+        });
+        _scrollToBottom();
+        break;
+      case 'done':
+        {
+          // v1.4.11：会话隔离——完成事件属于其他会话（生成中切走了）→
+          // 静默收尾：清流式状态、刷新会话列表，不跳转、不把内容插入当前视图
+          if (_evForHiddenConv(data)) {
+            setState(() {
+              _sending = false;
+              _genStatus = null;
+              _genStart = null;
+              _firstChunkAt = null;
+              _pendingText = '';
+              _pendingThinking = '';
+              _pendingTools.clear();
+              _streamParts.clear(); // v1.4.12
+              _thinkingStartAt = null;
+              _pendingThinkingMs = null;
+              _streamConvId = null;
+            });
+            _stopNotified = false;
+            // 静默刷新会话列表（原会话 updatedAt 变化），不切换当前查看
+            widget.api.getConversations().then((convs) {
+              if (mounted) setState(() => _conversations = convs);
+            }).catchError((_) {});
+            TopToast.show(context, '原会话回复已完成，回到该会话可查看');
+            return;
+          }
+          // 真实计时：首 token 延迟 / 总时长 / tok/s（来自 usage）
+          final now = DateTime.now();
+          if (_genStart != null) {
+            // 墙钟精度陷阱：极快生成（<1ms，常见于测试环境的 mock 流）
+            // 得到 0ms → _lastTotalMs 保持 0 → tok/s 永远算不出，
+            // 面板「最近生成」读数恒为 '—'。钳到 1ms 保证可算。
+            final totalMs = now.difference(_genStart!).inMilliseconds;
+            _lastTotalMs = totalMs < 1 ? 1 : totalMs;
+            _lastTtftMs = _firstChunkAt == null
+                ? _lastTotalMs
+                : _firstChunkAt!.difference(_genStart!).inMilliseconds;
+          }
+          final usage = data['usage'];
+          if (usage is Map) {
+            _lastPromptTokens = (usage['prompt_tokens'] as num?)?.toInt() ?? 0;
+            _lastCompletionTokens =
+                (usage['completion_tokens'] as num?)?.toInt() ?? 0;
+            if (_lastTotalMs > 0 && _lastCompletionTokens > 0) {
+              _lastTps = _lastCompletionTokens / (_lastTotalMs / 1000);
+            }
+          }
+          final cancelled = data['cancelled'] == true;
+          // v1.2.5：后端回传真实会话 id（首条消息时前端还没有 id）。此前
+          // _currentConvId 为 null 就不重取，导致生成中的工具调用卡片在
+          // done 时被清空却拿不到落库数据 —— 表现为"方框出现后又被吞掉"。
+          final doneConvId = (data['conversation_id'] ?? '').toString();
+          final targetConvId =
+              doneConvId.isNotEmpty ? doneConvId : _currentConvId;
+          // v1.4.8：取消时先**本地落位已生成内容**（乐观插入）——
+          // 旧实现只依赖 _selectConv 重取服务端，一旦重取失败/竞态，
+          // 已生成的 partial 就消失（验收反馈"取消后内容不保留"）
+          final keepPartial = cancelled &&
+              _currentConv != null &&
+              (_pendingText.trim().isNotEmpty ||
+                  _pendingTools.isNotEmpty ||
+                  _pendingThinking.trim().isNotEmpty);
+          // v1.4.12：落库 parts 以服务端 done 携带的为准（与后端落库一致）；
+          // 服务端未带（旧版后端）时退回本地时序块
+          List<Map<String, dynamic>>? keepParts;
+          if (keepPartial) {
+            final raw = data['parts'];
+            if (raw is List && raw.isNotEmpty) {
+              keepParts = [
+                for (final p in raw)
+                  if (p is Map)
+                    {
+                      'kind': (p['kind'] ?? 'text').toString(),
+                      'text': (p['text'] ?? '').toString(),
+                      if (p['call'] is Map)
+                        'call': ToolCall.fromJson(
+                            Map<String, dynamic>.from(p['call'] as Map)),
+                    }
+              ];
+            } else if (_streamParts.isNotEmpty) {
+              keepParts = List.of(_streamParts);
+            }
+          }
+          setState(() {
+            _genStatus = null;
+            _sending = false;
+            _genStart = null;
+            _firstChunkAt = null;
+            if (keepPartial) {
+              // v1.4.9：partial 消息同样带计时统计（时长/速度来自本次实测）
+              _currentConv!.messages.add(ChatMessage(
+                id: 'local${DateTime.now().millisecondsSinceEpoch}',
+                role: 'assistant',
+                content: _pendingText,
+                thinking:
+                    _pendingThinking.trim().isEmpty ? null : _pendingThinking,
+                thinkingMs: _pendingThinkingMs,
+                toolCalls:
+                    _pendingTools.isEmpty ? null : List.of(_pendingTools),
+                parts: keepParts,
+                usage: TokenUsage(
+                  promptTokens: _lastPromptTokens,
+                  completionTokens: _lastCompletionTokens,
+                  totalTokens: _lastPromptTokens + _lastCompletionTokens,
+                  timeToFirstTokenMs: _lastTtftMs,
+                  durationMs: _lastTotalMs > 0 ? _lastTotalMs : null,
+                  tokensPerSecond: _lastTps > 0 ? _lastTps : null,
+                ),
+              ));
+            }
+            _pendingTools.clear();
+            _streamParts.clear(); // v1.4.12：流结束清时序块
+            if (targetConvId != null && targetConvId.isNotEmpty) {
+              _currentConvId ??= targetConvId;
+              _selectConv(targetConvId);
+              _pendingText = '';
+              _pendingThinking = '';
+            }
+            _thinkingStartAt = null;
+            _pendingThinkingMs = null;
+            _streamConvId = null; // v1.4.11：流结束
+          });
+          if (cancelled && !_stopNotified) _snack('已停止生成');
+          _stopNotified = false;
+          // 用量提醒阈值（设置页「Token统计」）：累计超过阈值时顶部气泡提醒一次
+          _checkUsageWarn();
+          // 主对话完成 → 自动补发队列下一条（在线时）
+          _maybeSendNextQueued();
+        }
+        break;
+      case 'error':
+        // v1.4.11：会话隔离——错误属于其他会话（生成中切走了）→ 静默收尾，
+        // 不把错误红框画到当前会话（回原会话可看到落库的部分内容）
+        if (_evForHiddenConv(data)) {
+          setState(() {
+            _sending = false;
+            _genStatus = null;
+            _genStart = null;
+            _firstChunkAt = null;
+            _pendingText = '';
+            _pendingThinking = '';
+            _pendingTools.clear();
+            _streamParts.clear(); // v1.4.12
+            _streamConvId = null;
+          });
+          TopToast.show(context,
+              '原会话生成失败：${(data['message'] ?? '未知错误').toString()}');
+          return;
+        }
+        setState(() {
+          // v1.2.1：错误不再伪装成状态条 —— 记到 _genError，由消息下方红框展示
+          _genError = (data['message'] ?? '未知错误').toString();
+          _genStatus = null;
+          _sending = false;
+          _genStart = null;
+          _firstChunkAt = null;
+          // 主对话中断 → 队列不自动发送，等「继续」
+          if (_pendingQueue.isNotEmpty) _queuePaused = true;
+          _streamConvId = null; // v1.4.11：流结束
+        });
+        // v1.4.5：失败也刷新会话——编辑重发的归档分支落库挂载在这里完成
+        //（此前只有 done 才 _selectConv，失败时分支丢失）
+        final errConvId = _currentConvId;
+        if (errConvId != null && !_sending) _selectConv(errConvId);
+        _scrollToBottom();
+        break;
+    }
+  }
+
+  Future<void> _selectConv(String id) async {
+    try {
+      final conv = await widget.api.getConversation(id);
+      // v1.4.5：编辑重发的归档分支落库——新 user 消息 id 由服务端生成，
+      // 拉取后挂到会话最后一条 user 消息上并 persistMessage（此前仅内存级
+      // 显示，done 后重取会话时分支丢失）
+      if (_pendingEditBranch != null) {
+        final userIdx = conv.messages.lastIndexWhere((m) => m.role == 'user');
+        if (userIdx >= 0) {
+          final anchor = conv.messages[userIdx];
+          anchor.branchSnapshots ??= [];
+          anchor.branchSnapshots!.add(List<ChatMessage>.of(_pendingEditBranch!));
+          unawaited(widget.api.persistMessage(conv.id, anchor.id, {
+            'branch_snapshots': [
+              for (final b in anchor.branchSnapshots!)
+                [for (final m in b) m.toPersistJson()],
+            ],
+          }));
+        }
+        _pendingEditBranch = null;
+      }
+      setState(() {
+        _currentConvId = id;
+        _currentConv = conv;
+        _pendingText = '';
+      });
+      // v1.4.8：恢复该对话自己记住的工作区绑定（每对话独立记忆）
+      unawaited(_restoreConvWorkspace(id));
+      // 打开会话/回复完成后强制回到底部（新内容在视口外时 lazy list 不构建）
+      _scrollToBottom(force: true);
+    } catch (e) {
+      debugPrint('Select error: $e');
+    }
+  }
+
+  /// 分支切换：dir=-1 上一分支 / +1 下一分支（0 = 主分支，1..n = 归档分支）。
+  /// v1.4.0：切到分支视图时记录锚点，消息列表渲染按锚点替换尾部内容。
+  void _switchAlt(ChatMessage msg, int dir) {
+    final total = (msg.branchSnapshots?.length ?? 0) + 1;
+    if (total < 2) return;
+    final cur = ((_altViewIdx[msg.id] ?? 0) + dir).clamp(0, total - 1);
+    setState(() {
+      _altViewIdx[msg.id] = cur;
+      _branchAnchorId = cur == 0 ? null : msg.id;
+    });
+  }
+
+  /// v1.4.0：当前应显示的消息列表（分支视图 = 锚点之前 + 所选分支内容）
+  List<ChatMessage> get _displayMessages {
+    final conv = _currentConv;
+    if (conv == null) return const [];
+    if (_branchAnchorId == null) return conv.messages;
+    final idx = conv.messages.indexWhere((m) => m.id == _branchAnchorId);
+    if (idx < 0) return conv.messages;
+    final anchor = conv.messages[idx];
+    final snaps = anchor.branchSnapshots;
+    if (snaps == null || snaps.isEmpty) return conv.messages;
+    final vi = _altViewIdx[anchor.id] ?? 0;
+    if (vi <= 0) return conv.messages; // 主分支
+    final branch = snaps[(vi - 1).clamp(0, snaps.length - 1)];
+    return [...conv.messages.sublist(0, idx), ...branch];
+  }
+
+  /// 当前是否处于“新会话”（没有任何消息）——新会话时不允许再创建新会话
+  bool get _isNewSession =>
+      _currentConv != null && _currentConv!.messages.isEmpty;
+
+  Future<void> _newChat() async {
+    if (_isNewSession) {
+      _snack('当前已是新会话，先发条消息吧');
+      return;
+    }
+    try {
+      final conv = await widget.api.createConversation('新对话');
+      if (!mounted) return;
+      // 会话级统计基线：开启「新会话清零当前会话统计」时在此记基线
+      widget.api.noteNewSession();
+      setState(() {
+        _conversations.insert(0, conv);
+        _currentConvId = conv.id;
+        _currentConv = conv;
+        _pendingText = '';
+      });
+      if (Navigator.canPop(context)) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) _snack('创建失败: $e');
+    }
+  }
+
+  /// 停止生成：远程模式通知服务端中止 SSE 流。
+  /// v1.4.0：后端 400ms 轮询取消 + done(cancelled) 后自动重取落库内容；
+  /// 这里额外做 1.2s 兜底重取（done 丢失时也能把 partial 刷出来）。
+  void _snackStop() {
+    // v1.4.1：取消必须带当前会话 id（不带 id 时后端走全局取消分支）
+    widget.api.cancelGeneration(conversationId: _currentConvId);
+    _stopNotified = true; // v1.4.2：done(cancelled) 到达时不再重复提示
+    setState(() {
+      _sending = false;
+      _genStatus = null;
+      _lastTotalMs = _genStart == null
+          ? 0
+          : DateTime.now().difference(_genStart!).inMilliseconds;
+      _lastTps = _lastTotalMs > 0 && _pendingText.isNotEmpty
+          ? _pendingText.length / (_lastTotalMs / 1000)
+          : 0;
+    });
+    _snack('已停止生成（已生成内容将保留）');
+    if (_currentConvId != null && widget.api.useRemote) {
+      // 兜底：等后端把 partial 落库后重取（done 事件正常时也会再刷一次）
+      Future.delayed(const Duration(milliseconds: 1200), () {
+        if (mounted && _currentConvId != null && !_sending) {
+          _selectConv(_currentConvId!);
+        }
+      });
+    }
+  }
+
+  Future<void> _sendMessage() async {
+    final text = _inputCtrl.text.trim();
+    if (text.isEmpty) return;
+    // 正在编辑队列条目 → 点发送 = 放回原位置
+    final editIdx = _editingQueueIdx;
+    if (editIdx != null) {
+      setState(() {
+        _editingQueueIdx = null;
+        _pendingQueue.insert(editIdx.clamp(0, _pendingQueue.length), text);
+        _inputCtrl.clear();
+      });
+      _snack('已放回队列第 ${editIdx.clamp(0, _pendingQueue.length) + 1} 位');
+      return;
+    }
+    // 正在回复中 → 加入待发送队列（当前回复完成后自动连发）
+    if (_sending) {
+      // v1.4.11：会话隔离——队列条目会在回复完成后发进"当时的当前会话"，
+      // 跨会话排队会把消息发到别的会话里，直接拦下
+      if (_streamConvId != null && _streamConvId != _currentConvId) {
+        _snack('上一条回复仍在原会话生成中，请完成后再发送');
+        return;
+      }
+      setState(() {
+        _pendingQueue.add(text);
+        _inputCtrl.clear();
+      });
+      _snack('正在回复中，已加入待发送队列（第 ${_pendingQueue.length} 条）');
+      return;
+    }
+    await _sendText(text, clearInput: true);
+  }
+
+  /// 发送核心：[clearInput]=普通点击发送（清空输入框并清草稿）；
+  /// 队列补发走 clearInput: false。
+  /// v1.4.5：[resend]=重发/重新生成——原 user 消息仍在会话里，本地**不再
+  /// 新建一条重复消息**（旧实现会变两条），后端也跳过 appendUserTurn 幂等落库。
+  Future<void> _sendText(String text,
+      {bool clearInput = false, bool resend = false}) async {
+    if (text.isEmpty) return;
+
+    if (!_backendOnline) {
+      // v1.2.0：诚实报错——后端没连接就明确说明，不本地模拟
+      // v1.4.5：聊天页错误改走底部生成失败红框（_genError），不再用 toast
+      final reason = widget.api.embeddedError != null
+          ? '内嵌后端启动失败，正在自动重试'
+          : '后端未连接，请到「设置 → 后端」检查';
+      setState(() => _genError = reason);
+      // 队列有存货但主对话不通 → 暂停，等用户点「继续」
+      if (_pendingQueue.isNotEmpty && mounted) {
+        setState(() => _queuePaused = true);
+      }
+      return;
+    }
+
+    if (_currentConvId == null) {
+      try {
+        final conv = await widget.api.createConversation('新对话');
+        if (!mounted) return;
+        setState(() {
+          _conversations.insert(0, conv);
+          _currentConvId = conv.id;
+          _currentConv = conv;
+        });
+      } catch (e) {
+        if (mounted) setState(() => _genError = '创建对话失败: $e');
+        return;
+      }
+    }
+    if (_currentConvId == null || _ws == null) return;
+
+    // 附件先取快照，再清空（此前的实现先 clear 后读取，导致附件从未真正发出）
+    final attachmentNames = <String>[
+      for (final a in _attachments)
+        if (a.storedName != null) a.storedName!,
+    ];
+    ChatMessage? localUserMsg;
+    setState(() {
+      // v1.4.11：记录本次流式回复所属会话（事件隔离 / 队列补发校验基准）
+      _streamConvId = _currentConvId;
+      if (clearInput) _inputCtrl.clear();
+      _sending = true;
+      _attachments.clear();
+      _attachmentPanelOpen = false;
+      if (!resend && _currentConv != null) {
+        localUserMsg = ChatMessage(
+          id: 'p${DateTime.now().millisecondsSinceEpoch}',
+          role: 'user',
+          content: text,
+        );
+        // v1.4.0：编辑重发的归档分支挂到新 user 消息（内存级显示）。
+        // v1.4.5：_pendingEditBranch 留到 done/error 后由 _selectConv
+        // 挂到服务端生成的消息 id 上并 persistMessage 落库（此前内存级
+        // 重启即丢）
+        if (_pendingEditBranch != null) {
+          localUserMsg!.branchSnapshots =
+              [List<ChatMessage>.of(_pendingEditBranch!)];
+        }
+        _currentConv!.messages.add(localUserMsg!);
+      }
+      // v1.2.1：先显示「正在连接...」，收到上游首个事件后再转为「正在接收回复」
+      _genStatus = GenStatus(state: 'connecting', message: '正在连接...');
+      _genError = null; // 上一次的失败红框随新发送自动隐藏
+      _genStart = DateTime.now();
+      _firstChunkAt = null;
+      _pendingThinking = '';
+      _thinkingStartAt = null; // v1.4.8：思考计时重置
+      _pendingThinkingMs = null;
+      _streamParts.clear(); // v1.4.12：新回复的时序块从零开始
+    });
+
+    _ws.sink.add(jsonEncode({
+      'type': 'chat',
+      'conversation_id': _currentConvId,
+      'content': text,
+      // v1.4.5：重发标记——后端跳过用户消息落库（原消息已在会话中）
+      if (resend) 'resend': true,
+      if (_selectedModel != null) 'model': _selectedModel,
+      // 推理等级：关闭不发；其余档位原样透传（off/low/medium/high/xhigh/max）
+      if (_effortLevel != 'off' &&
+          widget.api.modelSupportsEffort(_selectedModel ?? ''))
+        'effort': _effortLevel,
+      // 联网搜索 / 角色卡（后端注入 system 提示词与搜索结果）
+      'search': _searchEnabled,
+      if (_activePersona != null) 'persona': _activePersona,
+      // 附件（远程模式已真实上传到后端 uploads/，这里传存储名）
+      if (attachmentNames.isNotEmpty) 'attachments': attachmentNames,
+      // v1.3.0：调试器等级 → 工具调用提权（root → su -c）
+      'debug_level':
+          ((widget.api.configSnapshot['debugger'] ??
+                      <String, dynamic>{})['level'] ??
+                  'normal')
+              .toString(),
+      // v1.4.0：环境信息（提示词变量 {{battery_level}} 等）+ 工具可用性
+      'env': _clientEnv(),
+      'workspace_bound': _workspaceName != null,
+      'terminal_ready': _terminalReady,
+      // v1.4.8：终端模式（termux = AI 命令转发 Termux；builtin = 内置执行）
+      // v1.4.12：Termux 未安装时自动降级内置终端——用户即使选了 Termux、
+      // 环境不满足也不会让 AI 命令静默失败
+      'terminal': _effectiveTerminalCfg(),
+    }));
+    if (_effectiveTerminalCfg()['downgraded_reason'] ==
+        'termux_not_installed') {
+      _snack('Termux 未安装，AI 命令已改用内置终端执行');
+    }
+    _scrollToBottom(force: true);
+  }
+
+  /// v1.4.12：实际生效的终端配置——mode=termux 但 Termux 未安装 →
+  /// 降级 builtin（默认即内置；Termux 需要用户自行下载安装并开启
+  /// allow-external-apps 才真正可用）
+  Map<String, dynamic> _effectiveTerminalCfg() {
+    final t = Map<String, dynamic>.from(
+        (widget.api.configSnapshot['terminal'] ?? const {}) as Map);
+    if ((t['mode'] ?? 'builtin') == 'termux') {
+      final installed = _termuxInstalled;
+      if (!installed) {
+        t['mode'] = 'builtin';
+        t['downgraded_reason'] = 'termux_not_installed';
+      }
+    }
+    return t;
+  }
+
+  /// v1.4.0：客户端环境快照（提示词变量取值；电池电量等由原生通道提供）
+  Map<String, dynamic> _clientEnv() {
+    final now = DateTime.now();
+    final tz = now.timeZoneName;
+    return {
+      'locale': Platform.localeName,
+      'timezone': tz,
+      'device_info': _deviceInfo ?? '',
+      'battery_level': _batteryLevel ?? '',
+      'system_version': _systemVersion ?? '',
+      'nickname': 'user',
+      'char': (_activePersona?['name'] ?? 'default').toString(),
+    };
+  }
+
+  // ============ 待发送队列：自动连发 / 暂停 / 编辑 / 清除 ============
+
+  /// 队列调度：空闲且在线 → 立即发送队首；断网/生成中 → 等待或暂停
+  void _maybeSendNextQueued() {
+    if (!mounted || _pendingQueue.isEmpty || _sending) return;
+    // v1.4.11：会话隔离——队列条目属于入队时的会话；用户已切到别的会话
+    // → 暂停补发（回原会话点「继续」手动触发），防止消息发错会话
+    if (_streamConvId != null && _currentConvId != _streamConvId) {
+      setState(() => _queuePaused = true);
+      return;
+    }
+    if (!_backendOnline || !_wsConnected) {
+      setState(() => _queuePaused = true);
+      return;
+    }
+    final text = _pendingQueue.removeAt(0);
+    if (_pendingQueue.isEmpty) _queuePaused = false;
+    _sendText(text);
+  }
+
+  void _resumeQueue() {
+    setState(() => _queuePaused = false);
+    _maybeSendNextQueued();
+  }
+
+  /// 取出到输入框编辑（记住原位置：
+  /// 点发送 → 放回原位；长按发送 → 插到第 1 位）
+  void _queueEdit(int i) {
+    setState(() {
+      _inputCtrl.text = _pendingQueue.removeAt(i);
+      _editingQueueIdx = i;
+      if (_pendingQueue.isEmpty) _queuePaused = false;
+    });
+  }
+
+  void _queueRemove(int i) {
+    setState(() {
+      _pendingQueue.removeAt(i);
+      if (_pendingQueue.isEmpty) _queuePaused = false;
+    });
+  }
+
+  /// 滚动到底部。[force]=用户刚发送消息，强制滚；
+  /// 流式输出期间只在本来就在底部附近时跟随，避免把正在翻历史的用户拽走。
+  void _scrollToBottom({bool force = false}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scrollCtrl.hasClients) return;
+      final pos = _scrollCtrl.position;
+      if (!force && pos.maxScrollExtent - pos.pixels > 120) return;
+      _scrollCtrl.jumpTo(pos.maxScrollExtent);
+    });
+  }
+
+  void _snack(String msg) => TopToast.show(context, msg);
+
+  /// 累计用量达到设置页「Token统计 → 用量提醒阈值」时，顶部气泡提醒（每次启动一次）
+  Future<void> _checkUsageWarn() async {
+    if (_usageWarnShown) return;
+    final cfgStats = (widget.api.configSnapshot['stats'] ?? const {}) as Map;
+    final threshold = (cfgStats['warn_threshold'] as num?)?.toInt() ?? 0;
+    if (threshold <= 0) return;
+    final st = await widget.api.getStats();
+    if (!mounted) return;
+    final total = (st['total_tokens'] as num?)?.toInt() ?? 0;
+    if (total >= threshold) {
+      _usageWarnShown = true;
+      _snack('用量提醒：累计已用 $total tokens（阈值 $threshold）');
+    }
+  }
+
+  bool get _isInputEmpty => _inputCtrl.text.trim().isEmpty;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      key: _drawerKey,
+      drawer: _buildDrawer(),
+      // 点输入框以外的任何空白 → 输入框失焦（防止返回键先弹输入法）
+      // v1.2.1：behavior 改 deferToChild —— translucent 会吞掉边缘手势，
+      // 导致抽屉「用滑的滑不出来」
+      body: GestureDetector(
+        onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+        behavior: HitTestBehavior.deferToChild,
+        child: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            if (widget.backendError != null && widget.backendError!.isNotEmpty)
+              _buildBackendErrorBanner(),
+            _buildTopBar(),
+            if (widget.backendError == null && (!_backendOnline || !_wsConnected))
+              _buildOfflineBanner(),
+            Expanded(
+              child: Stack(
+                children: [
+                  Positioned.fill(child: _buildMessageList()),
+                  // 附件面板打开时：点击消息区任意位置关闭面板
+                  if (_attachmentPanelOpen)
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () =>
+                            setState(() => _attachmentPanelOpen = false),
+                        child: Container(color: Colors.black38),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (_multiSelect) _buildMultiSelectBar(),
+            _buildChatInput(),
+          ],
+        ),
+        ),
+      ),
+    );
+  }
+
+  // === Backend Error Banner ===
+  Widget _buildBackendErrorBanner() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      color: const Color(0xFFD32F2F),
+      child: Row(
+        children: [
+          const Icon(Icons.error_outline, color: Colors.white, size: 20),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              widget.backendError!,
+              style: const TextStyle(color: Colors.white, fontSize: 12),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (widget.onRetryBackend != null) ...[
+            const SizedBox(width: 8),
+            TextButton(
+              onPressed: widget.onRetryBackend,
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+              child: const Text('重试', style: TextStyle(fontSize: 13)),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  // ================================================================
+  // Top Bar — 当前聊天名 + 模型/角色卡副标题 + 操作按钮组
+  // ================================================================
+  Widget _buildTopBar() {
+    // 小字：模型 / 角色卡名（如 "GLM-5.3 / 角色卡名字123"）
+    final subtitle = [
+      if (_selectedModel != null) _selectedModel!,
+      if (_activePersona != null) _activePersona!['name'] as String,
+    ].join(' / ');
+
+    return Container(
+      height: 56,
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Row(
+        children: [
+          IconButton(
+            icon: const Icon(Icons.menu, size: 22),
+            visualDensity: VisualDensity.compact,
+            // v1.2.1：先收起输入法再开抽屉（否则点击会重新弹出键盘）
+            onPressed: () {
+              FocusManager.instance.primaryFocus?.unfocus();
+              _drawerKey.currentState?.openDrawer();
+            },
+            tooltip: '对话列表',
+          ),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _currentConv?.title ?? '新对话',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+                if (subtitle.isNotEmpty)
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 10, color: Colors.grey[500]),
+                  ),
+              ],
+            ),
+          ),
+          // 新对话（新会话时禁用；长按=带内容新建会话）
+          GestureDetector(
+            onLongPress: _isNewSession ? null : _newChatCarryOver,
+            child: IconButton(
+              icon: Icon(Icons.add, size: 22,
+                  color: _isNewSession ? Colors.grey[700] : null),
+              visualDensity: VisualDensity.compact,
+              onPressed: _newChat,
+              tooltip: _isNewSession ? '当前已是新会话' : '新对话（长按带内容新建）',
+            ),
+          ),
+          // 工作区（从三条杠释放）
+          IconButton(
+            icon: const Icon(Icons.folder_outlined, size: 20),
+            visualDensity: VisualDensity.compact,
+            onPressed: () async {
+              await Navigator.push(context, MaterialPageRoute(
+                  builder: (_) => WorkspaceScreen(api: widget.api)));
+              // v1.4.8：返回后把该对话的工作区绑定**记到当前对话**，
+              // 下次切回自动恢复（每对话独立记忆）
+              await _rememberConvWorkspace();
+              unawaited(_refreshWorkspaceState());
+            },
+            tooltip: '工作区',
+          ),
+          // 终端（从三条杠释放）
+          IconButton(
+            icon: const Icon(Icons.terminal_outlined, size: 20),
+            visualDensity: VisualDensity.compact,
+            onPressed: () => Navigator.push(context, MaterialPageRoute(
+                builder: (_) => TerminalScreen(api: widget.api))),
+            tooltip: '终端',
+          ),
+          // API Key 管理（Key 池状态已移至模型按钮边缘色）
+          IconButton(
+            icon: const Icon(Icons.key_outlined, size: 20),
+            visualDensity: VisualDensity.compact,
+            // v1.4.2：直达完整网关控制台（旧 push 旧 API Keys 独立页，
+            // 还要再点一次才能进带底部导航的完整页——验收反馈）
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                  builder: (_) => GatewayScreen(api: widget.api)),
+            ),
+            tooltip: '网关',
+          ),
+          IconButton(
+            icon: const Icon(Icons.settings_outlined, size: 20),
+            visualDensity: VisualDensity.compact,
+            onPressed: () => Navigator.push(context,
+              MaterialPageRoute(builder: (_) => SettingsScreen(api: widget.api))),
+            tooltip: '设置',
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Key 池状态色（挂在模型按钮边缘）：有可用=绿；仅冷却=黄；全异常=红
+  Color get _keyPoolColor => keyPoolColor(widget.api.apiKeys);
+
+  Widget _buildOfflineBanner() {
+    // v1.2.0：横幅真实反映后端状态——内嵌启动失败显示红色原因，否则黄色重连中
+    final embedErr = widget.api.embeddedError;
+    final red = embedErr != null;
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 16),
+      color: (red ? StatusColors.red : StatusColors.yellow).withOpacity(0.12),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          SizedBox(
+            width: 12, height: 12,
+            child: red
+                ? Icon(Icons.error_outline, size: 14, color: StatusColors.red)
+                : CircularProgressIndicator(
+                    strokeWidth: 2, color: StatusColors.yellow),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              red
+                  ? '后端未连接（内嵌启动失败：$embedErr）'
+                  : '连接后端中 / 重连中…',
+              style: TextStyle(
+                  fontSize: 12,
+                  color: red ? StatusColors.red : StatusColors.yellow),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          TextButton(
+            onPressed: _initData,
+            style: TextButton.styleFrom(
+              minimumSize: Size.zero,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text('重试', style: TextStyle(fontSize: 12)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // === Message List ===
+  Widget _buildMessageList() {
+    // v1.2.1：状态条已移到输入框上方；这里在消息下方挂失败红框
+    if (_genError != null) {
+      return Column(children: [
+        Expanded(child: _buildMessageListView()),
+        _buildGenError(),
+      ]);
+    }
+    return _buildMessageListView();
+  }
+
+  Widget _buildMessageListView() {
+    if (_currentConv == null) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.chat_bubble_outline, size: 56, color: Colors.grey[700]),
+            const SizedBox(height: 12),
+            Text('选择一个对话或创建新对话',
+              style: TextStyle(fontSize: 13, color: Colors.grey[600])),
+          ],
+        ),
+      );
+    }
+
+    // v1.4.0：分支视图（锚点之后的消息可切换为归档分支内容）
+    final msgs = _displayMessages;
+    // v1.2.1：发送后（即使在「正在连接」、还没有首块内容时）也要立刻显示
+    // 助手头像 + 名字的待回复气泡
+    final hasPending = _pendingText.isNotEmpty ||
+        (_sending &&
+            _genStatus != null &&
+            _genStatus!.state != 'error' &&
+            _genStatus!.state != 'idle');
+    return ListView.builder(
+      controller: _scrollCtrl,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      itemCount: msgs.length + (hasPending ? 1 : 0),
+      itemBuilder: (ctx, i) {
+        if (i < msgs.length) return _buildMessageItem(msgs[i]);
+        return _buildPendingItem();
+      },
+    );
+  }
+
+  // ================================================================
+  // 消息渲染 — v0.7.0：
+  // - 用户消息：右对齐气泡（超长折叠，双击展开）+ 复制/重发/编辑 快捷按钮
+  // - AI 消息：撑满屏宽；🤖 模型名 → 思考卡片（可折叠）→ 正文 →
+  //   工具调用卡片 → 复制/重新生成 图标行（重新生成需二次确认）
+  // - 长按 → 右键菜单；左滑 → 引用（阈值 80px，上下滑不触发）
+  // ================================================================
+  static const _collapseChars = 300;
+  final Set<String> _expandedMsg = {};
+  double _msgDragDx = 0;
+
+  Widget _buildMessageItem(ChatMessage msg) {
+    final isUser = msg.role == 'user';
+    final selected = _selectedMsgIds.contains(msg.id);
+    return GestureDetector(
+      onLongPressStart: _multiSelect ? null : (d) => _showMsgMenu(msg, d.globalPosition),
+      onTap: _multiSelect
+          ? () => setState(() {
+                if (!_selectedMsgIds.add(msg.id)) {
+                  _selectedMsgIds.remove(msg.id);
+                }
+              })
+          : null,
+      onHorizontalDragUpdate: _multiSelect ? null : (d) => _msgDragDx += d.delta.dx,
+      onHorizontalDragEnd: _multiSelect
+          ? null
+          : (_) {
+              // 左滑引用（类似 QQ）：向左拖超过 80px；上下滑动由列表滚动接管，不会误触
+              if (_msgDragDx < -80) _quoteMessage(msg);
+              _msgDragDx = 0;
+            },
+      child: Row(
+        children: [
+          if (_multiSelect)
+            Padding(
+              padding: const EdgeInsets.only(left: 4, right: 6),
+              child: Icon(
+                selected
+                    ? Icons.check_circle
+                    : Icons.radio_button_unchecked,
+                size: 18,
+                color: selected ? Brand.primary : Colors.grey[600],
+              ),
+            ),
+          Expanded(
+            child: _msgAnimation
+                ? TweenAnimationBuilder<double>(
+                    tween: Tween(begin: 0, end: 1),
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOut,
+                    builder: (ctx, t, child) => Opacity(
+                      opacity: t.clamp(0.0, 1.0),
+                      child: Transform.translate(
+                        offset: Offset(0, 8 * (1 - t)),
+                        child: child,
+                      ),
+                    ),
+                    child:
+                        isUser ? _buildUserMessage(msg) : _buildAiMessage(msg),
+                  )
+                : (isUser ? _buildUserMessage(msg) : _buildAiMessage(msg)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  bool _isCollapsed(ChatMessage msg) =>
+      msg.content.length > _collapseChars && !_expandedMsg.contains(msg.id);
+
+  void _toggleExpand(ChatMessage msg) {
+    setState(() {
+      if (!_expandedMsg.add(msg.id)) _expandedMsg.remove(msg.id);
+    });
+  }
+
+  // ---------- 用户消息 ----------
+  Widget _buildUserMessage(ChatMessage msg) {
+    final collapsed = _isCollapsed(msg);
+    final time = _msgTime(msg);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              // 气泡尾巴样式：左下角小三角
+              if (_bubbleStyle == '气泡尾巴')
+                Padding(
+                  padding: const EdgeInsets.only(right: 2, bottom: 0),
+                  child: CustomPaint(
+                    size: const Size(8, 10),
+                    painter: _BubbleTailPainter(
+                        color: Brand.primary.withOpacity(0.14),
+                        flip: false),
+                  ),
+                ),
+              Flexible(
+                child: GestureDetector(
+                  onDoubleTap: msg.content.length > _collapseChars
+                      ? () => _toggleExpand(msg)
+                      : null,
+                  child: Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Brand.primary.withOpacity(0.14),
+                      borderRadius: _userBubbleRadius,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          msg.content,
+                          maxLines: collapsed ? 8 : null,
+                          overflow: collapsed ? TextOverflow.fade : null,
+                          style: TextStyle(
+                              fontSize: 14, height: 1.5, color: AppC.fg),
+                        ),
+                        if (collapsed)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text('双击展开',
+                                style: TextStyle(
+                                    fontSize: 10, color: Colors.grey[600])),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          // 时间戳（设置页开关真实生效）
+          if (_showTimestamp && time.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 3, right: 2),
+              child: Text(time,
+                  style:
+                      TextStyle(fontSize: 9.5, color: Colors.grey[600])),
+            ),
+          // 快捷操作：复制 / 重发 / 编辑（v1.4.0：重发产生分支，锚点消息带切换器）
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            _miniAction(Icons.copy_all_outlined, '复制', () {
+              Clipboard.setData(ClipboardData(text: msg.content));
+              _snack('已复制');
+            }),
+            _miniAction(Icons.replay_outlined, '重发（分支）',
+                () => _resendMessage(msg)),
+            _miniAction(Icons.edit_outlined, '编辑',
+                () => _editMessage(msg)),
+            _buildBranchSwitch(msg),
+          ]),
+        ],
+      ),
+    );
+  }
+
+  // ---------- AI 消息（撑满屏宽）----------
+  Widget _buildAiMessage(ChatMessage msg) {
+    // v1.4.8：AI 回复不折叠（折叠只针对用户超长消息，验收反馈）
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // 模型名行（🤖 商汤/gpt-5.2）+ 分支切换
+          Row(
+            children: [
+              _buildAvatar(false),
+              const SizedBox(width: 8),
+              Text(
+                _selectedModel != null
+                    ? widget.api.modelLabel(_selectedModel!)
+                    : 'AGN',
+                style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: AppC.fg2),
+              ),
+              const Spacer(),
+              _buildBranchSwitch(msg),
+            ],
+          ),
+          const SizedBox(height: 8),
+          // v1.4.12：新格式消息（带有序内容块）按序渲染——思考/正文/工具
+          // 严格按生成顺序排列，多块不覆盖；旧格式消息走原渲染路径
+          if ((msg.parts ?? const []).isNotEmpty)
+            ..._streamPartWidgets(msg.parts!)
+          else ...[
+            // 思考卡片（可折叠）
+            if ((msg.thinking ?? '').isNotEmpty) ...[
+              _ThinkingCard(text: msg.thinking!, thinkingMs: msg.thinkingMs),
+              const SizedBox(height: 8),
+            ],
+            // 正文（v1.4.0：工具卡片按调用位置插入正文流中，而不是全部堆在末尾）
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              child: _buildContentWithTools(msg, false),
+            ),
+          ],
+          // 底部操作：复制 / 重新生成（二次确认）
+          const SizedBox(height: 2),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _miniAction(Icons.copy_all_outlined, '复制', () {
+                Clipboard.setData(ClipboardData(text: msg.content));
+                _snack('已复制');
+              }),
+              _miniAction(Icons.refresh, '重新生成',
+                  () => _confirmRegenerate(msg)),
+            ],
+          ),
+          if (msg.usage != null) _buildNerdLine(msg.usage!),
+          // 时间戳（设置页开关真实生效）
+          if (_showTimestamp && _msgTime(msg).isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(_msgTime(msg),
+                  style:
+                      TextStyle(fontSize: 9.5, color: Colors.grey[600])),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// v1.4.0：分支切换器（‹ i/n ›）——锚点消息有归档分支时显示。
+  /// v1.4.5：显示"版本"字样（消息多版本语义：重发/编辑产生的
+  /// 每个分支 = 消息的一个版本，‹ › 逐版本切换查看）
+  Widget _buildBranchSwitch(ChatMessage msg) {
+    final total = (msg.branchSnapshots?.length ?? 0) + 1;
+    if (total < 2) return const SizedBox.shrink();
+    final cur = (_altViewIdx[msg.id] ?? 0) + 1;
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      Text('版本 $cur/$total',
+          style: TextStyle(fontSize: 10.5, color: Colors.grey[500])),
+      GestureDetector(
+        onTap: () => _switchAlt(msg, -1),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child:
+              Icon(Icons.chevron_left, size: 16, color: Colors.grey[500]),
+        ),
+      ),
+      GestureDetector(
+        onTap: () => _switchAlt(msg, 1),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child:
+              Icon(Icons.chevron_right, size: 16, color: Colors.grey[500]),
+        ),
+      ),
+    ]);
+  }
+
+  /// v1.4.8：AI 正文 Markdown 渲染（标题/表格/代码块/列表，验收反馈）。
+  Widget _md(String text) {
+    if (text.trim().isEmpty) return const SizedBox.shrink();
+    return GptMarkdown(
+      text,
+      style: TextStyle(fontSize: 14, height: 1.55, color: AppC.fg),
+    );
+  }
+
+  /// v1.4.0：正文 + 工具卡片按 at 位置穿插渲染。
+  /// v1.4.8：同一插入位置（同一轮）的多个工具调用**合并为一张卡**；
+  /// 正文走 Markdown 渲染。
+  Widget _buildContentWithTools(ChatMessage msg, bool collapsed) {
+    final tools = msg.toolCalls ?? const <ToolCall>[];
+    if (tools.isEmpty) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _md(msg.content),
+          if (collapsed)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text('双击展开全部',
+                  style:
+                      TextStyle(fontSize: 10, color: Colors.grey[600])),
+            ),
+        ],
+      );
+    }
+    // 按 at 排序并**按插入位置分组合并**：content[0:at1] 卡1(×n) content[at1:at2] 卡2 ...
+    final sorted = [...tools]
+      ..sort((a, b) => (a.at ?? 0).compareTo(b.at ?? 0));
+    final groups = <List<ToolCall>>[];
+    for (final t in sorted) {
+      final at = t.at ?? msg.content.length;
+      if (groups.isNotEmpty &&
+          (groups.last.last.at ?? msg.content.length) == at) {
+        groups.last.add(t);
+      } else {
+        groups.add([t]);
+      }
+    }
+    final parts = <Widget>[];
+    var cursor = 0;
+    for (final g in groups) {
+      final at = (g.first.at ?? msg.content.length).clamp(0, msg.content.length);
+      if (at > cursor) {
+        parts.add(_md(msg.content.substring(cursor, at)));
+      }
+      parts.add(_ToolCallsCard(calls: g));
+      cursor = at;
+    }
+    if (cursor < msg.content.length) {
+      parts.add(_md(msg.content.substring(cursor)));
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final p in parts) ...[p, const SizedBox(height: 8)],
+        if (collapsed)
+          Text('双击展开全部',
+              style: TextStyle(fontSize: 10, color: Colors.grey[600])),
+      ],
+    );
+  }
+
+  Widget _buildNerdLine(TokenUsage usage) {
+    final color = Brand.secondary.withOpacity(0.55);
+    // v1.4.9：用时 + token 速度（服务端实测 duration_ms/tokens_per_second）
+    final String timePart;
+    if (usage.durationMs != null && usage.durationMs! > 0) {
+      final s = usage.durationMs! / 1000;
+      timePart = s >= 100 ? '${s.round()}s' : '${s.toStringAsFixed(1)}s';
+    } else {
+      timePart = '—';
+    }
+    final String speedPart;
+    if (usage.tokensPerSecond != null && usage.tokensPerSecond! > 0) {
+      final tps = usage.tokensPerSecond!;
+      speedPart = tps >= 100 ? '${tps.round()}' : tps.toStringAsFixed(1);
+    } else {
+      speedPart = '—';
+    }
+    return Padding(
+      padding: const EdgeInsets.only(left: 4, top: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.arrow_upward, size: 12, color: color),
+          const SizedBox(width: 3),
+          Text('${usage.promptTokens} tokens',
+              style: TextStyle(fontSize: 11, color: color)),
+          const SizedBox(width: 10),
+          Icon(Icons.arrow_downward, size: 12, color: color),
+          const SizedBox(width: 3),
+          Text('${usage.completionTokens} tokens',
+              style: TextStyle(fontSize: 11, color: color)),
+          const SizedBox(width: 10),
+          Icon(Icons.av_timer_outlined, size: 12, color: color),
+          const SizedBox(width: 3),
+          Text(timePart, style: TextStyle(fontSize: 11, color: color)),
+          const SizedBox(width: 10),
+          Icon(Icons.speed_outlined, size: 12, color: color),
+          const SizedBox(width: 3),
+          Text('$speedPart tok/s',
+              style: TextStyle(fontSize: 11, color: color)),
+        ],
+      ),
+    );
+  }
+
+  Widget _miniAction(IconData icon, String tip, VoidCallback onTap) {
+    return IconButton(
+      icon: Icon(icon, size: 15),
+      color: Colors.grey[500],
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 34, minHeight: 30),
+      tooltip: tip,
+      onPressed: onTap,
+    );
+  }
+
+  Widget _buildAvatar(bool isUser) {
+    if (isUser) {
+      return Container(
+        width: 28, height: 28,
+        decoration: BoxDecoration(
+          color: Brand.primary.withOpacity(0.2),
+          shape: BoxShape.circle,
+        ),
+        child: Icon(Icons.person, size: 16, color: Brand.primary),
+      );
+    }
+    // AI 头像：v1.4.12 优先当前角色卡的相册头像 → emoji → 默认渐变方块
+    final pa = (_activePersona?['avatar'] ?? '') as String;
+    if (pa.isNotEmpty && widget.api.dataDirPath != null) {
+      final f = File('${widget.api.dataDirPath}/avatars/$pa');
+      if (f.existsSync()) {
+        return Container(
+          width: 28,
+          height: 28,
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(borderRadius: BorderRadius.circular(8)),
+          child: Image.file(f, fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => _defaultAiAvatar()),
+        );
+      }
+    }
+    final pe = (_activePersona?['emoji'] ?? '') as String;
+    if (pe.isNotEmpty) {
+      return Container(
+        width: 28,
+        height: 28,
+        decoration: BoxDecoration(
+          color: Brand.primary.withOpacity(0.16),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Center(child: Text(pe, style: const TextStyle(fontSize: 15))),
+      );
+    }
+    return _defaultAiAvatar();
+  }
+
+  Widget _defaultAiAvatar() {
+    return Container(
+      width: 28, height: 28,
+      decoration: BoxDecoration(
+        gradient: Brand.logoGradient,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: const Icon(Icons.smart_toy, size: 15, color: Colors.white),
+    );
+  }
+
+  Widget _buildPendingItem() {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _buildAvatar(false),
+              const SizedBox(width: 8),
+              Text(_selectedModel != null
+                      ? widget.api.modelLabel(_selectedModel!)
+                      : 'AGN',
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: AppC.fg2)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          // v1.4.12：流式内容全部走时序块渲染（思考/正文/工具各自独立成块、
+          // 按到达顺序排列——多个思考块、工具卡不再互相覆盖）
+          ..._streamPartWidgets(_streamParts,
+              live: true, lastThinkingMs: _pendingThinkingMs),
+        ],
+      ),
+    );
+  }
+
+  /// v1.4.12：把有序内容块（thinking/text/tool）渲染为 Widget 列表。
+  /// 相邻 tool 块合并为一张卡（同轮多调用）；思考卡只有"最后一块且仍在
+  /// 思考中"才实时计时，历史块显示定格时长。
+  /// [items] 元素：{'kind','text'} 或 {'kind':'tool','call':ToolCall}
+  /// （服务端 JSON 的 call 是 Map，[convertCalls] 时先转好）。
+  List<Widget> _streamPartWidgets(List<Map<String, dynamic>> items,
+      {bool live = false, int? lastThinkingMs}) {
+    final widgets = <Widget>[];
+    // 思考块的实时计时：最后一块是 thinking 且 live 时显示
+    var pendingThinkingIdx = -1;
+    if (live && items.isNotEmpty && items.last['kind'] == 'thinking') {
+      pendingThinkingIdx = items.length - 1;
+    }
+    var i = 0;
+    while (i < items.length) {
+      final p = items[i];
+      final kind = (p['kind'] ?? 'text').toString();
+      if (kind == 'tool') {
+        // 相邻工具合并一张卡
+        final group = <ToolCall>[];
+        while (i < items.length && items[i]['kind'] == 'tool') {
+          final c = items[i]['call'];
+          if (c is ToolCall) group.add(c);
+          i++;
+        }
+        if (group.isNotEmpty) {
+          widgets.add(_ToolCallsCard(calls: group));
+          widgets.add(const SizedBox(height: 8));
+        }
+        continue;
+      }
+      final text = ((p['text'] ?? '') as String).trim();
+      if (kind == 'thinking') {
+        if (text.isNotEmpty) {
+          widgets.add(_ThinkingCard(
+            text: text,
+            thinkingMs: i == pendingThinkingIdx ? lastThinkingMs : null,
+            live: i == pendingThinkingIdx,
+          ));
+          widgets.add(const SizedBox(height: 8));
+        }
+      } else {
+        // text 块：live 用气泡样式（含 loading 指示），历史直接 Markdown
+        if (live) {
+          widgets.add(_pendingTextChunk(((p['text'] ?? '') as String)));
+        } else if (text.isNotEmpty) {
+          widgets.add(_md(text));
+        }
+        widgets.add(const SizedBox(height: 8));
+      }
+      i++;
+    }
+    if (widgets.isEmpty && live) {
+      // 尚无任何内容：显示 loading 占位
+      widgets.add(_pendingTextChunk(''));
+    }
+    return widgets;
+  }
+
+  /// 服务端 parts（JSON）→ 本地渲染格式（tool.call 转 ToolCall）
+  List<Map<String, dynamic>> _convertServerParts(List<dynamic> raw) => [
+        for (final p in raw)
+          if (p is Map)
+            {
+              'kind': (p['kind'] ?? 'text').toString(),
+              'text': (p['text'] ?? '').toString(),
+              if (p['call'] is Map)
+                'call': ToolCall.fromJson(
+                    Map<String, dynamic>.from(p['call'] as Map)),
+            }
+      ];
+
+  Widget _pendingTextChunk(String text) {
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: AppC.card,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: text.isEmpty
+          ? const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2))
+          : _md(text),
+    );
+  }
+
+  // ============ 消息操作 ============
+  /// v1.4.0：重发 = 真分支。
+  /// 该消息保留、其后所有消息归档为分支 → 重新发送该消息生成新回复；
+  /// 该消息出现 ‹ i/n › 切换器（新回复为主分支，归档内容为分支 2..n）。
+  /// v1.4.5 修复：
+  /// 1. 归档**立即挂载到锚点并 persistMessage 落库**——旧实现延迟到 done 后
+  ///    _selectConv 挂载，生成失败（error 而非 done）时归档丢失，
+  ///    表现为"重发后没有 ‹ › 切换器"；
+  /// 2. 重发走 resend 模式——本地不再新建一条重复的 user 消息（旧实现
+  ///    重发后消息变两条），后端也跳过用户消息落库。
+  Future<void> _resendMessage(ChatMessage msg) async {
+    if (_sending) {
+      setState(() => _pendingQueue.add(msg.content));
+      _snack('已加入待发送队列');
+      return;
+    }
+    final conv = _currentConv;
+    if (conv == null) return;
+    final idx = conv.messages.indexWhere((m) => m.id == msg.id);
+    if (idx < 0) return;
+    // 该消息之后的所有消息归档（含跨分支内容）
+    final archived = conv.messages.sublist(idx + 1).toList();
+    for (final m in archived) {
+      await widget.api.deleteMessage(conv.id, m.id);
+    }
+    setState(() {
+      conv.messages.removeRange(idx + 1, conv.messages.length);
+      if (archived.isNotEmpty) {
+        msg.branchSnapshots ??= [];
+        msg.branchSnapshots!.add([...archived]);
+        _altViewIdx[msg.id] = 0; // 显示主分支（新回复占位）
+        // 立即落库：服务端保存分支，失败也不影响本会话内切换
+        unawaited(widget.api.persistMessage(conv.id, msg.id, {
+          'branch_snapshots': [
+            for (final b in msg.branchSnapshots!)
+              [for (final m in b) m.toPersistJson()],
+          ],
+        }));
+      }
+    });
+    await _sendText(msg.content, resend: true);
+    _snack('已从该消息重新生成（旧内容归档为分支，可用 ‹ › 切换查看）');
+  }
+
+  /// v1.4.0：编辑 = 弹窗修改文字 → 该消息及其后全部归档为分支 → 重发修正后
+  /// 的文字（原附件随消息重传，文件已在服务端 uploads/ 无需重新选择）。
+  /// 编辑后的新消息挂归档分支（新消息 id 由服务端生成，分支为内存级显示）。
+  Future<void> _editMessage(ChatMessage msg) async {
+    if (_sending) {
+      _snack('正在生成中，请先停止或稍候');
+      return;
+    }
+    final ctrl = TextEditingController(text: msg.content);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Theme.of(ctx).colorScheme.surfaceContainer,
+        title: const Text('编辑消息', style: TextStyle(fontSize: 15)),
+        content: TextField(
+          controller: ctrl,
+          maxLines: null,
+          autofocus: true,
+          style: const TextStyle(fontSize: 13),
+          decoration: const InputDecoration(
+              hintText: '修改后保存，此消息及之后的内容会被替换（旧内容保留为分支）',
+              isDense: true),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text('保存并重发',
+                  style: TextStyle(color: Brand.primary))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final newText = ctrl.text.trim();
+    if (newText.isEmpty) {
+      _snack('内容为空，未修改');
+      return;
+    }
+    // v1.4.5：去掉"内容未变化"检测（验收：编辑并重发不检测内容有没有变化，
+    // 内容相同也允许重发）
+    final conv = _currentConv;
+    if (conv == null) return;
+    final idx = conv.messages.indexWhere((m) => m.id == msg.id);
+    if (idx < 0) return;
+    // 该消息及其后所有消息归档为分支（含原消息旧内容）
+    final archived = conv.messages.sublist(idx).toList();
+    for (final m in archived) {
+      await widget.api.deleteMessage(conv.id, m.id);
+    }
+    setState(() {
+      conv.messages.removeRange(idx, conv.messages.length);
+      _pendingEditBranch = archived;
+    });
+    // 原附件随消息重传（存储名不变，文件已在服务端 uploads/）
+    final atts = msg.attachments ?? const <String>[];
+    setState(() {
+      _attachments
+        ..clear()
+        ..addAll([
+          for (final a in atts)
+            _Attachment(
+                name: a,
+                icon: Icons.insert_drive_file_outlined,
+                storedName: a),
+        ]);
+    });
+    await _sendText(newText);
+  }
+
+  void _quoteMessage(ChatMessage msg) {
+    final c = msg.content.replaceAll('\n', ' ');
+    final quote = c.length > 60 ? '${c.substring(0, 60)}…' : c;
+    final quoted = '「$quote」\n';
+    _inputCtrl.text = '$quoted${_inputCtrl.text}';
+    _inputCtrl.selection = TextSelection.collapsed(offset: quoted.length);
+    _snack('已引用该消息');
+  }
+
+  /// v1.4.0：重新生成 = 真分支。旧回复及其后消息归档为分支，
+  /// 重新发送触发该回复的用户消息；锚点 user 消息出现 ‹ i/n ›。
+  /// v1.4.5：归档立即挂载+落库（同 _resendMessage），且走 resend 模式
+  /// （不再新建重复的 user 消息）。
+  Future<void> _confirmRegenerate(ChatMessage msg) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Theme.of(ctx).colorScheme.surfaceContainer,
+        title: const Text('重新生成这条回复？', style: TextStyle(fontSize: 15)),
+        content: const Text('该回复及其后的内容会归档为分支，并基于原问题重新生成（可用 ‹ › 切换查看）。',
+            style: TextStyle(fontSize: 12, color: Colors.grey)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('重新生成',
+                style: TextStyle(color: Brand.primary)),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final conv = _currentConv;
+    if (conv == null) return;
+    final idx = conv.messages.indexWhere((m) => m.id == msg.id);
+    if (idx < 0) return;
+    // 找到触发该回复的用户消息（向前找最近一条 user）
+    int? userIdx;
+    for (var i = idx - 1; i >= 0; i--) {
+      if (conv.messages[i].role == 'user') {
+        userIdx = i;
+        break;
+      }
+    }
+    if (userIdx == null) {
+      _snack('找不到对应的提问，无法重新生成');
+      return;
+    }
+    final userText = conv.messages[userIdx].content;
+    // 该回复及其后所有消息归档为分支（锚点 = 触发它的 user 消息）
+    final archived = conv.messages.sublist(idx).toList();
+    for (final m in archived) {
+      await widget.api.deleteMessage(conv.id, m.id);
+    }
+    setState(() {
+      conv.messages.removeRange(idx, conv.messages.length);
+      final anchor = conv.messages[userIdx!];
+      anchor.branchSnapshots ??= [];
+      anchor.branchSnapshots!.add([...archived]);
+      _altViewIdx[anchor.id] = 0;
+      unawaited(widget.api.persistMessage(conv.id, anchor.id, {
+        'branch_snapshots': [
+          for (final b in anchor.branchSnapshots!)
+            [for (final m in b) m.toPersistJson()],
+        ],
+      }));
+    });
+    await _sendText(userText, resend: true);
+    _snack('已重新生成（旧回复归档为分支，可用 ‹ › 切换）');
+  }
+
+  /// 长按消息 → 右键菜单（经典风格）
+  void _showMsgMenu(ChatMessage msg, Offset pos) {
+    final isUser = msg.role == 'user';
+    final items = <(String, String)>[
+      ('copy', '复制'),
+      if (isUser) ('resend', '重发') else ('regen', '重新生成'),
+      ('edit', '编辑'),
+      ('rollback', isUser ? '回滚到此处' : '回滚到此'),
+      ('delete', '删除'),
+      ('branch', '创建分支'),
+      ('summary', '生成总结'),
+      ('multiselect', '多选'),
+      if (!isUser) ('quote', '引用'),
+    ];
+    showMenu(
+      context: context,
+      position: RelativeRect.fromLTRB(
+          pos.dx, pos.dy, MediaQuery.of(context).size.width - pos.dx,
+          MediaQuery.of(context).size.height - pos.dy),
+      color: AppC.sheet,
+      items: [
+        for (final it in items)
+          PopupMenuItem(
+            value: it.$1,
+            height: 40,
+            child: Text(
+              it.$2,
+              style: TextStyle(
+                  fontSize: 13,
+                  color: it.$1 == 'delete'
+                      ? AppC.err
+                      : AppC.fg),
+            ),
+          ),
+      ],
+    ).then((action) {
+      if (!mounted || action == null) return;
+      switch (action) {
+        case 'copy':
+          Clipboard.setData(ClipboardData(text: msg.content));
+          _snack('已复制');
+        case 'resend':
+          _resendMessage(msg);
+        case 'regen':
+          _confirmRegenerate(msg);
+        case 'edit':
+          _editMessage(msg);
+        case 'quote':
+          _quoteMessage(msg);
+        case 'rollback':
+          _rollbackTo(msg);
+        case 'delete':
+          _deleteMessage(msg);
+        case 'branch':
+          _branchFromMessage(msg);
+        case 'summary':
+          _summarizeConversation(msg);
+        case 'multiselect':
+          setState(() {
+            _multiSelect = true;
+            _selectedMsgIds.clear();
+          });
+      }
+    });
+  }
+
+  /// 回滚到某条消息：删除该消息之后的全部消息（本地 + 服务端同步）
+  Future<void> _rollbackTo(ChatMessage msg) async {
+    final conv = _currentConv;
+    if (conv == null) return;
+    final idx = conv.messages.indexWhere((m) => m.id == msg.id);
+    if (idx < 0) return;
+    final after = conv.messages.sublist(idx + 1);
+    for (final m in after) {
+      await widget.api.deleteMessage(conv.id, m.id);
+    }
+    setState(() => conv.messages.removeRange(idx + 1, conv.messages.length));
+    _snack('已回滚，此消息之后的内容已删除');
+  }
+
+  /// 创建分支：从该消息处分叉，复制前序消息到新会话并打开
+  Future<void> _branchFromMessage(ChatMessage msg) async {
+    final conv = _currentConv;
+    if (conv == null) return;
+    final idx = conv.messages.indexWhere((m) => m.id == msg.id);
+    if (idx < 0) return;
+    try {
+      final branch =
+          await widget.api.createConversation('分支：${conv.title}');
+      for (final m in conv.messages.sublist(0, idx + 1)) {
+        await widget.api.appendMessage(branch.id, m);
+      }
+      if (!mounted) return;
+      setState(() {
+        _conversations.insert(0, branch);
+        _currentConvId = branch.id;
+        _currentConv = branch;
+        _pendingText = '';
+      });
+      _snack('已创建分支（含前 ${idx + 1} 条消息）');
+    } catch (e) {
+      if (mounted) _snack('创建分支失败: $e');
+    }
+  }
+
+  /// 生成总结：提取本会话要点写入记忆库（真实落库）
+  Future<void> _summarizeConversation(ChatMessage msg) async {
+    final conv = _currentConv;
+    if (conv == null || conv.messages.isEmpty) {
+      _snack('会话为空，无法总结');
+      return;
+    }
+    final points = <String>[];
+    for (final m in conv.messages) {
+      if (m.role != 'user') continue;
+      final c = m.content.trim();
+      if (c.isEmpty) continue;
+      points.add(c.length > 40 ? '${c.substring(0, 40)}…' : c);
+      if (points.length >= 6) break;
+    }
+    final content = '【对话总结】会话「${conv.title}」'
+        '（共 ${conv.messages.length} 条）：\n${points.join('\n')}';
+    final ok = await widget.api.addMemory(content, source: '对话总结');
+    _snack(ok ? '已生成总结并存入记忆库' : '总结保存失败（后端未连接）');
+  }
+
+  /// 多选模式：批量复制 / 删除所选消息
+  Widget _buildMultiSelectBar() {
+    final n = _selectedMsgIds.length;
+    return Container(
+      color: AppC.card2,
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      child: Row(
+        children: [
+          Text('已选 $n 条',
+              style: TextStyle(fontSize: 12, color: AppC.fgSoft)),
+          const Spacer(),
+          TextButton(
+            onPressed: n == 0
+                ? null
+                : () {
+                    final conv = _currentConv;
+                    if (conv == null) return;
+                    final picked = conv.messages
+                        .where((m) => _selectedMsgIds.contains(m.id))
+                        .toList();
+                    if (picked.isEmpty) return;
+                    Clipboard.setData(ClipboardData(
+                        text: picked.map((m) => m.content).join('\n\n———\n\n')));
+                    _snack('已复制 $n 条消息');
+                  },
+            child: const Text('复制所选', style: TextStyle(fontSize: 12)),
+          ),
+          TextButton(
+            onPressed: n == 0 ? null : () => _deleteSelectedMessages(),
+            child: Text('删除所选',
+                style: TextStyle(fontSize: 12, color: AppC.err)),
+          ),
+          TextButton(
+            onPressed: () => setState(() {
+              _multiSelect = false;
+              _selectedMsgIds.clear();
+            }),
+            child: const Text('取消', style: TextStyle(fontSize: 12)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _deleteSelectedMessages() async {
+    final conv = _currentConv;
+    if (conv == null) return;
+    final ids = _selectedMsgIds.toList();
+    for (final id in ids) {
+      await widget.api.deleteMessage(conv.id, id);
+    }
+    setState(() {
+      conv.messages.removeWhere((m) => ids.contains(m.id));
+      _selectedMsgIds.clear();
+      if (_selectedMsgIds.isEmpty) _multiSelect = false;
+    });
+    _snack('已删除 ${ids.length} 条消息');
+  }
+
+  void _deleteMessage(ChatMessage msg) {
+    if (_currentConvId == null) return;
+    widget.api.deleteMessage(_currentConvId!, msg.id);
+    setState(() => _currentConv!.messages.removeWhere((m) => m.id == msg.id));
+    _snack('已删除');
+  }
+
+  // ================================================================
+  /// v1.2.1：生成状态条（输入框上方那一小块）。
+  /// 文案：正在连接... → 正在接收回复 → 正在生成总结...；
+  /// Key 冷却重试 = 黄色「重试中…[i/n]（已试 x/y 个 Key）」；
+  /// 网络重试 = 红色「重试中[i/5]」。转圈持续到会话结束或出错。
+  Widget _buildGenStatusBar() {
+    final s = _genStatus;
+    if (s == null || s.state == 'error' || s.state == 'idle') {
+      return const SizedBox.shrink();
+    }
+    final retrying = s.state == 'retrying' || s.state == 'network';
+    final isNet = s.retryKind == 'net';
+    final color = retrying
+        ? (isNet ? AppC.errStrong : Color(0xFFFFC107))
+        : Colors.grey[400]!;
+    final text = switch (s.state) {
+      'connecting' => '正在连接...',
+      'summary' => '正在生成总结...',
+      'searching' => '正在联网搜索…',
+      _ => s.message ?? '正在接收回复',
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 12,
+            height: 12,
+            child: CircularProgressIndicator(strokeWidth: 2, color: color),
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11.5, color: color),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// v1.2.1：生成失败红框（消息下方，挤满屏幕宽度）
+  Widget _buildGenError() {
+    final err = _genError;
+    if (err == null) return const SizedBox.shrink();
+    return Container(
+      width: double.infinity,
+      color: const Color(0xFFB3261E),
+      padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.error_outline, size: 16, color: Colors.white),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('消息生成失败',
+                    style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white)),
+                const SizedBox(height: 2),
+                Text(err,
+                    style: const TextStyle(
+                        fontSize: 11.5, color: Color(0xFFFFE0E0), height: 1.4)),
+              ],
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.close, size: 16, color: Colors.white),
+            tooltip: '关闭',
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            onPressed: () => setState(() => _genError = null),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildChatInput() {
+    final showStop = _sending && _isInputEmpty;
+
+    return SafeArea(
+      top: false,
+      child: Container(
+        color: Colors.black,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // —— v1.2.1：生成状态条（输入框上方，转圈 + 文案/重试进度）——
+            _buildGenStatusBar(),
+            // —— 待发送队列面板（编辑 / 清除 / 暂停+继续）——
+            if (_pendingQueue.isNotEmpty) _buildQueuePanel(),
+            // —— 附件面板（DeepSeek 风格：顶起占输入法位 + 全宽按钮）——
+            if (_attachmentPanelOpen) _buildAttachmentPanel(),
+            // —— 附件 chips ——
+            if (_attachments.isNotEmpty) _buildAttachmentChips(),
+            // —— 输入盒（= 屏宽）——
+            Container(
+              margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              padding: const EdgeInsets.fromLTRB(6, 2, 4, 4),
+              decoration: BoxDecoration(
+                color: AppC.card2,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: _isInputEmpty
+                      ? const Color(0xFF3A3A3A)
+                      : Brand.primary.withOpacity(0.45),
+                  width: 1,
+                ),
+              ),
+              child: Column(
+                children: [
+                  // —— 第 1 行：输入消息… + 全屏（最右）——
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _inputCtrl,
+                          maxLines: 5,
+                          minLines: 1,
+                          textInputAction: _enterToSend
+                              ? TextInputAction.send
+                              : TextInputAction.newline,
+                          onSubmitted: _enterToSend
+                              ? (_) {
+                                  if (!_isInputEmpty) _sendMessage();
+                                }
+                              : null,
+                          style: TextStyle(
+                              fontSize: 14, color: AppC.fg),
+                          decoration: InputDecoration(
+                            hintText: _attachmentPanelOpen
+                                ? '输入消息，可附带附件…'
+                                : '输入消息…',
+                            hintStyle: TextStyle(
+                                color: Colors.grey[600], fontSize: 14),
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 8),
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                          ),
+                        ),
+                      ),
+                      // 全屏按钮（文本行最右，与文字同顶对齐，不再留白）
+                      SizedBox(
+                        height: 36,
+                        width: 36,
+                        child: IconButton(
+                          icon: Icon(Icons.open_in_full,
+                              size: 17, color: AppC.fg2),
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          tooltip: '全屏输入',
+                          onPressed: _openFullscreenInput,
+                        ),
+                      ),
+                    ],
+                  ),
+                  // —— 第 2 行：左=模型/角色卡；右=搜索/思考/附件/发送 ——
+                  // SizedBox 强制满宽，确保右侧按钮组贴到输入盒右缘
+                  SizedBox(
+                    width: double.infinity,
+                    child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    // spaceBetween：剩余空隙落在左右组之间，右侧按钮钉死在输入盒右缘
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      // 左组：模型选择 + 角色卡
+                      // v1.4.1：工作区/终端按钮删除（顶栏已有同功能入口，
+                      // 输入区重复占位）——工作区进顶栏文件夹、终端进顶栏
+                      Flexible(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _buildModelPickerButton(),
+                            _buildPersonaButton(),
+                          ],
+                        ),
+                      ),
+                      // 右组：搜索 / 思考 / 附件 / 发送 —— 紧凑贴着发送按钮，
+                      // 整体一个子项参与 spaceBetween，空隙只会落在左右组之间
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          // 搜索开关（思考深度左边）
+                          _inputCornerIcon(
+                            Icons.search,
+                            tip: _searchEnabled ? '搜索：已开启' : '搜索：已关闭',
+                            active: _searchEnabled,
+                            onTap: () {
+                              // v1.2.1：开关状态由图标高亮表达，不再弹提示
+                              setState(() => _searchEnabled = !_searchEnabled);
+                            },
+                          ),
+                          // 思考深度（ 风格面板）
+                          // v1.4.0：off 档时按钮"灭掉"（不亮）
+                          KeyedSubtree(
+                            key: _effortBtnKey,
+                            child: _inputCornerIcon(
+                              Icons.psychology_outlined,
+                              tip: '思考深度：$_effortLevel',
+                              active: _effortLevel != 'off',
+                              onTap: _showEffortPanel,
+                            ),
+                          ),
+                          // v1.4.1：终端按钮删除（顶栏已有终端入口）
+                          // 添加附件（发送左边）
+                          _inputCornerIcon(
+                            Icons.add_circle_outline,
+                            tip: '添加附件',
+                            active: _attachmentPanelOpen,
+                            onTap: () {
+                              final opening = !_attachmentPanelOpen;
+                              setState(() => _attachmentPanelOpen = opening);
+                              if (opening && _recentImages.isEmpty) {
+                                _loadRecentImages(); // 真实加载相册
+                              }
+                            },
+                          ),
+                          // 发送（右下角，外圈上下文圆环；长按=待发送队列）
+                          _buildSendButton(showStop),
+                        ],
+                      ),
+                    ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            // —— token 统计行 ——
+            _buildTokenCounter(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ============ 待发送队列面板 ============
+  Widget _buildQueuePanel() {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(8, 4, 8, 0),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+      decoration: BoxDecoration(
+        color: AppC.card2,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+            color: _queuePaused
+                ? StatusColors.yellow.withOpacity(0.5)
+                : Brand.primary.withOpacity(0.25),
+            width: 0.8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.low_priority,
+                  size: 13,
+                  color: _queuePaused ? StatusColors.yellow : Brand.primary),
+              const SizedBox(width: 6),
+              Text(
+                _queuePaused
+                    ? '队列已暂停 · 待发送队列 ${_pendingQueue.length} 条'
+                    : '待发送队列 ${_pendingQueue.length} 条',
+                style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color:
+                        _queuePaused ? StatusColors.yellow : Brand.primary),
+              ),
+              const Spacer(),
+              if (_queuePaused) ...[
+                Text('主对话已中断，不自动发送',
+                    style: TextStyle(
+                        fontSize: 10, color: StatusColors.yellow)),
+                const SizedBox(width: 8),
+                GestureDetector(
+                  onTap: _resumeQueue,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: StatusColors.yellow.withOpacity(0.15),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                          color: StatusColors.yellow.withOpacity(0.5),
+                          width: 0.8),
+                    ),
+                    child: Text('继续',
+                        style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                            color: StatusColors.yellow)),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          for (var i = 0; i < _pendingQueue.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(top: 5),
+              child: Row(
+                children: [
+                  Text('${i + 1}',
+                      style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.grey[600])),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(_pendingQueue[i],
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 11, color: AppC.fgSoft)),
+                  ),
+                  const SizedBox(width: 8),
+                  _queueAction('编辑', () => _queueEdit(i)),
+                  const SizedBox(width: 8),
+                  _queueAction('清除', () => _queueRemove(i),
+                      color: AppC.err),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _queueAction(String label, VoidCallback onTap,
+      {Color? color}) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+        decoration: BoxDecoration(
+          color: (color ?? Colors.grey[500])!.withOpacity(0.10),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+              color: (color ?? Colors.grey[500])!.withOpacity(0.35),
+              width: 0.8),
+        ),
+        child: Text(label,
+            style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: color ?? Colors.grey[400])),
+      ),
+    );
+  }
+
+  /// 真实选择附件：拍照/图片（image_picker）、文件（file_picker），
+  /// 远程模式真实上传到后端 workspace/uploads/。
+  Future<void> _pickAttachment(IconData kind) async {
+    String? path;
+    String? name;
+    bool isImage = kind != Icons.insert_drive_file_outlined;
+    try {
+      if (kind == Icons.camera_alt_outlined) {
+        final x = await ImagePicker()
+            .pickImage(source: ImageSource.camera, imageQuality: 85);
+        path = x?.path;
+        name = x?.name;
+      } else if (kind == Icons.image_outlined) {
+        final x = await ImagePicker()
+            .pickImage(source: ImageSource.gallery, imageQuality: 85);
+        path = x?.path;
+        name = x?.name;
+      } else {
+        final f = await FilePicker.pickFile();
+        path = f?.path;
+        name = f?.name;
+      }
+    } catch (e) {
+      // v1.2.2：取消返回 null 不抛；抛出的都是真失败，必须可见
+      if (mounted) _snack('选择失败: $e');
+      return;
+    }
+    if (path == null || !mounted) return;
+    // v1.2.1：大附件读取放入后台 isolate（此前主线程读大文件会卡死数秒）
+    final filePath = path;
+    Uint8List bytes;
+    try {
+      bytes = await Isolate.run(() => File(filePath).readAsBytesSync());
+    } catch (e) {
+      // 部分 ROM/内容 URI 无法在子 isolate 读 → 回退主 isolate 再试一次
+      try {
+        bytes = await File(filePath).readAsBytes();
+      } catch (e2) {
+        if (mounted) _snack('读取文件失败: $e2');
+        return;
+      }
+    }
+    String? stored;
+    try {
+      stored = await widget.api.attachmentUpload(name ?? '附件', bytes);
+    } catch (e) {
+      if (!mounted) return;
+      _snack('附件上传失败：$e');
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _attachments.add(_Attachment(
+          name: name ?? '附件',
+          icon: kind,
+          storedName: stored,
+          isImage: isImage,
+          localPath: path));
+      _attachmentPanelOpen = false;
+    });
+    _snack('附件已上传（${(bytes.length / 1024).toStringAsFixed(1)} KB）');
+  }
+
+  /// 输入盒内的小圆角图标钮（v0.6.0：整体调大一档）
+  Widget _inputCornerIcon(IconData icon,
+      {required String tip,
+      required bool active,
+      required VoidCallback onTap}) {
+    return Tooltip(
+      message: tip,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
+          width: 34, height: 34,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: active
+                ? Brand.primary.withOpacity(0.15)
+                : Colors.transparent,
+          ),
+          child: Icon(icon,
+              size: 19,
+              color: active ? Brand.primary : Colors.grey[500]),
+        ),
+      ),
+    );
+  }
+
+  /// 模型选择按钮：🤖 提供商/模型名；**边缘色 = Key 池状态**
+  /// （绿=有可用 Key / 黄=仅冷却重试 / 红=全部异常）
+  Widget _buildModelPickerButton() {
+    final label = _selectedModel != null
+        ? widget.api.modelLabel(_selectedModel!)
+        : '选择模型';
+    return GestureDetector(
+      onTap: _showModelPicker,
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+          color: AppC.card,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: _keyPoolColor, width: 1.2),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.smart_toy_outlined,
+                size: 15, color: Brand.primary),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 12, color: AppC.fgSoft)),
+            ),
+            const SizedBox(width: 2),
+            Icon(Icons.expand_more,
+                size: 13, color: Colors.grey[600]),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 经典风格模型选择列表
+  void _showModelPicker() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: AppC.sheet2,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          children: [
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Text('选择模型',
+                  style: TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.bold)),
+            ),
+            for (final m in widget.api.models)
+              ListTile(
+                dense: true,
+                leading: Icon(Icons.smart_toy_outlined,
+                    size: 18,
+                    color: m['on'] == true ? Brand.primary : Colors.grey[700]),
+                title: Text(widget.api.modelLabel(m['id'] as String),
+                    style: const TextStyle(fontSize: 13)),
+                subtitle: Text(
+                    '上下文 ${((m['ctx'] as int) / 1000).toStringAsFixed(0)}k'
+                    ' · 输入 ¥${m['pIn']} · ${m['on'] == true ? '启用' : '禁用'}',
+                    style: TextStyle(fontSize: 10, color: Colors.grey[600])),
+                trailing: _selectedModel == m['id']
+                    ? Icon(Icons.check,
+                        size: 16, color: Brand.primary)
+                    : null,
+                onTap: () {
+                  setState(() => _selectedModel = m['id'] as String);
+                  Navigator.pop(ctx);
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 角色卡按钮（头像 + 名字；点击选择/新建/管理）
+  Widget _buildPersonaButton() {
+    final p = _activePersona;
+    final emoji = p != null ? (p['emoji'] as String) : '🤖';
+    final name = p != null ? (p['name'] as String) : '角色';
+    return GestureDetector(
+      onTap: _showPersonaPicker,
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 3, horizontal: 2),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: p != null
+              ? Brand.primary.withOpacity(0.12)
+              : AppC.card,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(emoji, style: const TextStyle(fontSize: 14)),
+            const SizedBox(width: 3),
+            Flexible(
+              child: Text(name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 12, color: AppC.fgSoft)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 角色卡选择（经典风格：可选 / 新建 / 管理）
+  void _showPersonaPicker() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: AppC.sheet2,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          children: [
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Text('选择角色卡',
+                  style: TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.bold)),
+            ),
+            for (final p in widget.api.personas)
+              ListTile(
+                dense: true,
+                leading: CircleAvatar(
+                  radius: 14,
+                  backgroundColor:
+                      Color((p['color'] as int)).withOpacity(0.2),
+                  child: Text(p['emoji'] as String,
+                      style: const TextStyle(fontSize: 14)),
+                ),
+                title: Text(p['name'] as String,
+                    style: const TextStyle(fontSize: 13)),
+                subtitle: Text(p['desc'] as String,
+                    style: TextStyle(fontSize: 10, color: Colors.grey[600])),
+                trailing: _activePersona?['id'] == p['id']
+                    ? Icon(Icons.check,
+                        size: 16, color: Brand.primary)
+                    : null,
+                onTap: () {
+                  setState(() => _activePersona = p);
+                  Navigator.pop(ctx);
+                },
+              ),
+            ListTile(
+              dense: true,
+              leading: Icon(Icons.add, size: 18, color: Brand.primary),
+              title: const Text('新建角色卡',
+                  style: TextStyle(fontSize: 13)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _createPersona();
+              },
+            ),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.settings_outlined,
+                  size: 18, color: Colors.grey),
+              title: const Text('管理角色卡',
+                  style: TextStyle(fontSize: 13)),
+              onTap: () async {
+                Navigator.pop(ctx);
+                // 跳转独立管理页（经典风格），返回后同步「使用中」角色卡
+                await Navigator.push(context, MaterialPageRoute(
+                    builder: (_) => PersonaManageScreen(
+                        api: widget.api,
+                        activePersona: _activePersona)));
+                final match = widget.api.personas
+                    .where((p) => p['id'] == _activePersona?['id']);
+                setState(() {
+                  _activePersona = match.isNotEmpty
+                      ? match.first
+                      : (widget.api.personas.isNotEmpty
+                          ? null
+                          : _activePersona);
+                });
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _createPersona() {
+    final nameCtrl = TextEditingController();
+    final descCtrl = TextEditingController();
+    final promptCtrl = TextEditingController();
+    final emojiCtrl = TextEditingController(text: '🙂');
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppC.card,
+        title: const Text('新建角色卡', style: TextStyle(fontSize: 15)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: emojiCtrl,
+                maxLength: 2,
+                style: const TextStyle(fontSize: 20),
+                decoration: const InputDecoration(labelText: '头像 emoji'),
+              ),
+              TextField(
+                controller: nameCtrl,
+                style: const TextStyle(fontSize: 14),
+                decoration: const InputDecoration(
+                    labelText: '角色名', hintText: '如：小雪'),
+              ),
+              TextField(
+                controller: descCtrl,
+                style: const TextStyle(fontSize: 14),
+                decoration: const InputDecoration(
+                    labelText: '一句话描述', hintText: '如：温柔耐心的编程助手'),
+              ),
+              TextField(
+                controller: promptCtrl,
+                maxLines: 4,
+                style: const TextStyle(fontSize: 14),
+                decoration: const InputDecoration(
+                    labelText: '系统提示词', hintText: '如：你是小雪，一位温柔耐心的编程助手。'),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消')),
+          TextButton(
+            onPressed: () async {
+              final name = nameCtrl.text.trim();
+              if (name.isEmpty) return;
+              final p = await widget.api.addPersona(
+                name: name,
+                emoji: emojiCtrl.text.trim().isEmpty
+                    ? '🙂'
+                    : emojiCtrl.text.trim(),
+                desc: descCtrl.text.trim(),
+                prompt: promptCtrl.text.trim().isEmpty
+                    ? '你是$name。'
+                    : promptCtrl.text.trim(),
+              );
+              if (!mounted) return;
+              Navigator.pop(ctx);
+              if (p != null) {
+                setState(() => _activePersona = p);
+                _snack('角色卡「$name」已创建并启用');
+              } else {
+                _snack('角色卡创建失败（后端未连接）');
+              }
+            },
+            child: Text('创建',
+                style: TextStyle(color: Brand.primary)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ================================================================
+  // 推理等级面板 —— 抄 yuhub233/（无玻璃特效）：
+  // 锚定浮层 + 能量滑条四档（low/medium/high/Ultra）+ 闪电模式开关
+  // + 车队 tok/s 读数；Ultra 实际写回最高真实档（high）。
+  // ================================================================
+  void _showEffortPanel() {
+    final box = _effortBtnKey.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.attached) return;
+    final screenH = MediaQuery.of(context).size.height;
+    final btnTop = box.localToGlobal(Offset.zero).dy;
+    final bottomInset = screenH - btnTop + 8;
+
+    late OverlayEntry entry;
+    entry = OverlayEntry(
+      builder: (_) => Stack(
+        children: [
+          // 点击面板外任意区域关闭
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => entry.remove(),
+              child: const SizedBox.expand(),
+            ),
+          ),
+          Positioned(
+            left: 12,
+            right: 12,
+            bottom: bottomInset,
+            child: _EffortPanel(
+              supported:
+                  widget.api.modelSupportsEffort(_selectedModel ?? ''),
+              initial: _effortLevel,
+              modelLabel: _selectedModel != null
+                  ? widget.api.modelLabel(_selectedModel!)
+                  : '-',
+              tps: _lastTps,
+              onChanged: (v) {
+                if (mounted) setState(() => _effortLevel = v);
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+    Overlay.of(context, rootOverlay: true).insert(entry);
+  }
+
+  Widget _buildSendButton(bool showStop) {
+    final hasText = !_isInputEmpty;
+    final Color bg;
+    final Color fg;
+    if (showStop) {
+      bg = const Color(0xFFB34545); // error
+      fg = Colors.white;
+    } else if (hasText) {
+      bg = Brand.primary;
+      fg = Colors.black;
+    } else {
+      bg = const Color(0xFF242424);
+      fg = Colors.grey[600]!;
+    }
+    final ringColor = _contextRatio < 0.5
+        ? StatusColors.green
+        : _contextRatio < 0.8
+            ? StatusColors.yellow
+            : StatusColors.red;
+
+    // 注意：不用 Tooltip（3.47 Tooltip 基于 OverlayPortal 延迟布局，
+    // 测试环境首帧点击坐标会失效）；语义提示走 Semantics.tooltip。
+    return Semantics(
+      tooltip: showStop ? '停止' : '发送（长按加入待发送队列）',
+      button: true,
+      child: GestureDetector(
+        key: const ValueKey('sendButton'),
+        // 注意：回调恒挂载（判空在回调内部）。若以 hasText 门控 null，
+        // 输入后的重建未泵帧前 recognizers 不存在，首次点击/长按会无效。
+        onTap: showStop ? _snackStop : _sendMessage,
+        onLongPress: _enqueuePending,
+        child: Padding(
+          padding: const EdgeInsets.all(2.5), // 圆环与按钮的边距
+          child: CustomPaint(
+            painter: _ContextRingPainter(
+              ratio: _contextRatio,
+              color: ringColor,
+            ),
+            child: Container(
+              width: 36, height: 36,
+              decoration: BoxDecoration(shape: BoxShape.circle, color: bg),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Icon(showStop ? Icons.stop : Icons.arrow_upward,
+                      size: 19, color: fg),
+                  if (_pendingQueue.isNotEmpty)
+                    Positioned(
+                      top: 1, right: 1,
+                      child: Container(
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: Brand.secondary),
+                        child: Text('${_pendingQueue.length}',
+                            style: const TextStyle(
+                                fontSize: 8, color: Colors.black)),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 长按发送：当前输入加入待发送队列；空闲且在线时立即连发
+  void _enqueuePending() {
+    final text = _inputCtrl.text.trim();
+    if (text.isEmpty) return;
+    // 编辑中 → 长按发送 = 插到第 1 位
+    final editIdx = _editingQueueIdx;
+    if (editIdx != null) {
+      setState(() {
+        _editingQueueIdx = null;
+        _pendingQueue.insert(0, text);
+        _inputCtrl.clear();
+      });
+      _snack('已插到队列第 1 位');
+      return;
+    }
+    setState(() {
+      _pendingQueue.add(text);
+      _inputCtrl.clear();
+    });
+    _snack('已加入待发送队列（第 ${_pendingQueue.length} 条），'
+        '将在当前回复完成后按序发送');
+    // 断网入队 → 显示「队列已暂停 + 继续」
+    if (!_backendOnline || !_wsConnected) {
+      setState(() => _queuePaused = true);
+    }
+  }
+
+  /// DeepSeek 风格附件面板：顶起占输入法位置，**全宽按钮**（撑满整行），
+  /// 上方最近图片横滑（真实系统相册）。
+  Widget _buildAttachmentPanel() {
+    final options = <(IconData, String, String)>[
+      (Icons.camera_alt_outlined, '拍照', '使用相机拍摄照片'),
+      (Icons.image_outlined, '图片', '从相册选择图片'),
+      (Icons.insert_drive_file_outlined, '文件', '文档 / 代码 / 任意文件'),
+    ];
+    return Container(
+      height: 300, // ≈ 输入法高度：面板顶起后正好占键盘位
+      decoration: BoxDecoration(
+        color: AppC.card2,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+        border: Border(
+          top: BorderSide(color: Color(0xFF2A2A2A), width: 0.6),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            child: Row(
+              children: [
+                Text('最近的图片',
+                    style: TextStyle(fontSize: 11, color: Colors.grey[500])),
+                const Spacer(),
+                if (_recentImagesLoading)
+                  const SizedBox(
+                      width: 12, height: 12,
+                      child: CircularProgressIndicator(strokeWidth: 2)),
+                if (!_recentImagesLoading && _recentImages.isEmpty)
+                  GestureDetector(
+                    onTap: _loadRecentImages,
+                    child: Text(_recentImagesTried ? '重新加载' : '加载相册',
+                        style: TextStyle(
+                            fontSize: 11, color: Brand.primary)),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          // —— 最近图片（真实相册，左右滑动）——
+          SizedBox(
+            height: 88,
+            child: _recentImages.isEmpty
+                ? Center(
+                    child: Text(
+                      _recentImagesLoading
+                          ? '正在读取相册…'
+                          : _recentImagesTried
+                              ? '未获取到相册图片（可授予权限后重试，或用下方「图片」选择）'
+                              : '点击右侧「加载相册」查看最近图片',
+                      style: TextStyle(
+                          fontSize: 11, color: Colors.grey[600]),
+                    ),
+                  )
+                : ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    itemCount: _recentImages.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    itemBuilder: (ctx, i) => _RecentImageTile(
+                      asset: _recentImages[i],
+                      onPicked: (file) => _attachPickedFile(file,
+                          icon: Icons.image_outlined, isImage: true),
+                    ),
+                  ),
+          ),
+          const Divider(color: Color(0xFF2A2A2A), height: 14),
+          // —— 拍照 / 图片 / 文件（横向并列，等宽三格）——
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+            child: Row(
+              children: [
+                for (final o in options)
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: () => _pickAttachment(o.$1),
+                      child: Container(
+                        margin: const EdgeInsets.symmetric(horizontal: 4),
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1E1E22),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                              color: AppC.border, width: 0.7),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(o.$1, size: 22, color: Brand.primary),
+                            const SizedBox(height: 6),
+                            Text(o.$2,
+                                style: TextStyle(
+                                    fontSize: 12.5, color: AppC.fg)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 加载系统相册最近图片（真实读取，需相册权限）
+  Future<void> _loadRecentImages() async {
+    if (_recentImagesLoading) return;
+    setState(() {
+      _recentImagesLoading = true;
+      _recentImagesTried = true;
+    });
+    try {
+      final perm = await PhotoManager.requestPermissionExtend();
+      if (!perm.isAuth) {
+        if (mounted) {
+          setState(() => _recentImagesLoading = false);
+          _snack('未获得相册权限，可改用下方「图片」按钮选择');
+        }
+        return;
+      }
+      // v1.2.1：取「最近图片」相册（各 ROM 首相册不一定是最近添加的），
+      // 并强制按创建时间降序 + 只取已包含在相册库里的有效图片
+      final paths = await PhotoManager.getAssetPathList(
+        type: RequestType.image,
+        onlyAll: true, // 聚合「全部照片」相册，才是真正的"最近"
+        // 创建时间倒序 = 真正的"最近"（相册实体自带此过滤）
+        filterOption: FilterOptionGroup(
+          orders: [OrderOption(type: OrderOptionType.createDate, asc: false)],
+        ),
+      );
+      var gallery = paths.isNotEmpty ? paths.first : null;
+      // v1.2.2：部分 ROM onlyAll 聚合相册拿不到内容 → 回退普通相册列表
+      if (gallery == null && paths.isNotEmpty) gallery = paths.first;
+      if (gallery == null || !mounted) {
+        setState(() => _recentImagesLoading = false);
+        return;
+      }
+      final list = await gallery.getAssetListPaged(page: 0, size: 30);
+      if (!mounted) return;
+      setState(() {
+        _recentImages = list;
+        _recentImagesLoading = false;
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() => _recentImagesLoading = false);
+        _snack('相册读取失败: $e');
+      }
+    }
+  }
+
+  /// 把选中的图片文件加入附件（真实上传）
+  Future<void> _attachPickedFile(File file,
+      {required IconData icon, required bool isImage}) async {
+    if (!mounted) return;
+    final name = file.path.split('/').last;
+    // v1.2.1：大图片读取放入后台 isolate，避免 UI 卡顿
+    // v1.2.3：Isolate 读取失败（部分 ROM/受限路径）回退主线程再试，仍失败则提示
+    Uint8List bytes;
+    try {
+      bytes = await Isolate.run(() => file.readAsBytesSync());
+    } catch (_) {
+      try {
+        bytes = await file.readAsBytes();
+      } catch (e) {
+        if (!mounted) return;
+        _snack('图片读取失败：$e');
+        return;
+      }
+    }
+    String? stored;
+    try {
+      stored = await widget.api
+          .attachmentUpload(name.isEmpty ? '图片' : name, bytes);
+    } catch (e) {
+      if (!mounted) return;
+      _snack('图片上传失败：$e');
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _attachments.add(_Attachment(
+          name: name.isEmpty ? '图片' : name,
+          icon: icon,
+          storedName: stored,
+          isImage: isImage,
+          localPath: file.path));
+      _attachmentPanelOpen = false;
+    });
+    _snack('图片已上传（${(bytes.length / 1024).toStringAsFixed(1)} KB）');
+  }
+
+
+  Widget _buildAttachmentChips() {
+    return SizedBox(
+      height: 40,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        itemCount: _attachments.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 6),
+        itemBuilder: (ctx, i) {
+          final a = _attachments[i];
+          final thumb = a.isImage && a.localPath != null
+              ? ClipRRect(
+                  borderRadius: BorderRadius.circular(5),
+                  child: Image.file(File(a.localPath!),
+                      width: 22, height: 22, fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) =>
+                          Icon(a.icon, size: 13, color: Colors.grey[400])),
+                )
+              : Icon(a.icon, size: 13, color: Colors.grey[400]);
+          return Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFF242424),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                thumb,
+                const SizedBox(width: 4),
+                Text(a.name, style: TextStyle(fontSize: 11, color: Colors.grey[400])),
+                const SizedBox(width: 2),
+                // v1.2.1：移除叉的点击区扩大（此前 12px 图标太小难点中）
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => _attachments.remove(a)),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 6, vertical: 10),
+                    child:
+                        Icon(Icons.close, size: 14, color: Colors.grey[300]),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  // —— Token 数量级格式化：B / M / K ——
+  static String _fmtTokens(int n) {
+    if (n >= 1000000000) {
+      return n % 1000000000 == 0
+          ? '${n ~/ 1000000000}B'
+          : '${(n / 1000000000).toStringAsFixed(1)}B';
+    }
+    if (n >= 1000000) {
+      return n % 1000000 == 0
+          ? '${n ~/ 1000000}M'
+          : '${(n / 1000000).toStringAsFixed(1)}M';
+    }
+    if (n >= 1000) {
+      return n % 1000 == 0
+          ? '${n ~/ 1000}K'
+          : '${(n / 1000).toStringAsFixed(1)}K';
+    }
+    return '$n';
+  }
+
+  static String _fmtDuration(int sec) {
+    final h = sec ~/ 3600;
+    final m = (sec % 3600) ~/ 60;
+    final s = sec % 60;
+    if (h > 0) return '${h}h${m}m${s}s';
+    if (m > 0) return '${m}m${s}s';
+    return '${s}s';
+  }
+
+  Widget _buildTokenCounter() {
+    // 真实统计：来自最近一次生成的 usage / 实测计时；无数据显示 —
+    final cfg = (widget.api.configSnapshot['agent'] ?? const {})
+        as Map<String, dynamic>;
+    final ctxMax = ((cfg['max_context_length'] ?? 65536) as num).toInt();
+    final hasGen = _lastPromptTokens > 0 || _lastCompletionTokens > 0;
+    final up = _lastPromptTokens;
+    final down = _lastCompletionTokens;
+    final ctxNow = hasGen ? up : ((_currentConv?.messages ?? const [])
+        .fold<int>(0, (s, m) => s + m.content.length) ~/ 2);
+    final ctxPct = (ctxNow / ctxMax * 100).clamp(0, 999).toStringAsFixed(0);
+    final tps = _lastTps > 0 ? _lastTps.toStringAsFixed(1) : '—';
+    final totalSec = _lastTotalMs ~/ 1000;
+    final tftt = _lastTtftMs > 0
+        ? (_lastTtftMs < 1000
+            ? '${_lastTtftMs}ms'
+            : '${(_lastTtftMs / 1000).toStringAsFixed(1)}s')
+        : '—';
+
+    final grey10 = TextStyle(fontSize: 10, color: Colors.grey[600]);
+    Widget icon(IconData i) => Icon(i, size: 9, color: Colors.grey[600]);
+    String val(int n) => hasGen ? _fmtTokens(n) : '—';
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        reverse: true,
+        child: Row(
+          children: [
+            icon(Icons.north_east), // 输出（最近一次回复）
+            const SizedBox(width: 2),
+            Text(val(down), style: grey10),
+            const SizedBox(width: 8),
+            icon(Icons.south_west), // 输入（最近一次请求）
+            const SizedBox(width: 2),
+            Text(val(up), style: grey10),
+            const SizedBox(width: 8),
+            icon(Icons.flash_on_outlined), // 速率（实测 tok/s）
+            const SizedBox(width: 2),
+            Text('$tps tok/s', style: grey10),
+            const SizedBox(width: 8),
+            icon(Icons.timer_outlined), // 生成总用时（实测）
+            const SizedBox(width: 2),
+            Text(hasGen ? _fmtDuration(totalSec) : '—', style: grey10),
+            const SizedBox(width: 8),
+            icon(Icons.av_timer_outlined), // 首 token 延迟（实测）
+            const SizedBox(width: 2),
+            Text(tftt, style: grey10),
+            const SizedBox(width: 14),
+            icon(Icons.donut_large_outlined), // 上下文占用
+            const SizedBox(width: 2),
+            Text(
+                '${_fmtTokens(ctxNow)} / ${_fmtTokens(ctxMax)} $ctxPct%',
+                style: grey10),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openFullscreenInput() {
+    // 独立全屏页：点击空白不退出；返回键/X 连点两次；底部工具栏 + 常用语浮窗
+    unawaited(Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => FullscreenInputPage(
+        api: widget.api,
+        initialText: _inputCtrl.text,
+        onDone: (t) {
+          if (t != _inputCtrl.text) _inputCtrl.text = t;
+        },
+      ),
+    )));
+  }
+
+  // === Drawer ===
+  Widget _buildDrawer() {
+    return Drawer(
+      child: SafeArea(
+        child: Column(
+          children: [
+            // —— 头部：亮色 logo（闪电用图标字体，颜色跟随文字）——
+            Container(
+              padding: const EdgeInsets.all(16),
+              width: double.infinity,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.bolt, size: 19, color: Brand.blue),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: ShaderMask(
+                      shaderCallback: (b) =>
+                          Brand.logoGradient.createShader(b),
+                      child: const Text('AGN Studios',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: FilledButton.icon(
+                onPressed: _newChat,
+                icon: const Icon(Icons.add, size: 18),
+                label: Text(_isNewSession ? '当前已是新会话' : '新对话'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 40),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  backgroundColor: _isNewSession ? const Color(0xFF2A2A2A) : Brand.primary,
+                  foregroundColor: _isNewSession ? Colors.grey[600] : Colors.black,
+                ),
+              ),
+            ),
+            Expanded(
+              child: _conversations.isEmpty
+                ? Center(child: Text('没有对话记录',
+                    style: TextStyle(color: Colors.grey[600], fontSize: 13)))
+                : ListView.builder(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    itemCount: _conversations.length,
+                    itemBuilder: (ctx, i) {
+                      final c = _conversations[i];
+                      // v1.4.0：归档会话不在侧滑栏显示（长按可归档）
+                      if (c.group == '归档') return const SizedBox.shrink();
+                      final isActive = c.id == _currentConvId;
+                      final isNew = widget.api.isNewConversation(c);
+                      return GestureDetector(
+                        // v1.4.2：长按菜单跟手——onLongPressStart 带手指坐标
+                        // （ListTile 无此参数，包 GestureDetector）
+                        onLongPressStart: (d) =>
+                            _showConvMenu(c, d.globalPosition),
+                        child: ListTile(
+                        dense: true,
+                        selected: isActive,
+                        selectedTileColor: AppC.sheet2,
+                        leading: Icon(
+                          isNew ? Icons.chat_outlined : Icons.chat_bubble,
+                          size: 16,
+                          color: isActive ? Brand.primary : Colors.grey[600],
+                        ),
+                        title: Text(c.title, maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 13, color: isActive ? Colors.white : Colors.grey[400])),
+                        onTap: () {
+                          _selectConv(c.id);
+                          Navigator.pop(context);
+                        },
+                        ),
+                      );
+                    },
+                  ),
+            ),
+            // —— 底部：记忆库 / 调试器条状按钮（移到设置上方）——
+            Divider(color: Colors.grey[900], height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+              child: Column(
+                children: [
+                  _drawerStripButton(
+                    Icons.auto_awesome_outlined,
+                    '记忆库',
+                    '自动与手动记忆 · DevLog',
+                    () => Navigator.push(context, MaterialPageRoute(
+                        builder: (_) => MemoryScreen(api: widget.api))),
+                  ),
+                  const SizedBox(height: 6),
+                  _drawerStripButton(
+                    Icons.bug_report_outlined,
+                    '调试器',
+                    // v1.4.1：进入真正的四 tab 调试器（权限/工作模式/电池/终端）
+                    // ——旧入口误指 DebuggerScreen（日志页），与需求页混淆
+                    '权限 · 工作模式 · 电池 · 终端',
+                    () => Navigator.push(context, MaterialPageRoute(
+                        builder: (_) => DebugScreen(api: widget.api))),
+                  ),
+                ],
+              ),
+            ),
+            // —— 底部：关于 / 设置（对调：关于左、设置右）——
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.grey[400],
+                        side: const BorderSide(color: Color(0xFF2A2A2A)),
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                      ),
+                      onPressed: () => _showAboutDialog(),
+                      icon: const Icon(Icons.info_outline, size: 15),
+                      label: const Text('关于', style: TextStyle(fontSize: 12)),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.grey[400],
+                        side: const BorderSide(color: Color(0xFF2A2A2A)),
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                      ),
+                      onPressed: () => Navigator.push(context,
+                          MaterialPageRoute(builder: (_) => SettingsScreen(api: widget.api))),
+                      icon: const Icon(Icons.settings_outlined, size: 15),
+                      label: const Text('设置', style: TextStyle(fontSize: 12)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _drawerStripButton(
+      IconData icon, String title, String subtitle, VoidCallback onTap) {
+    return Material(
+      color: AppC.card2,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          child: Row(
+            children: [
+              Icon(icon, size: 17, color: Brand.primary),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        style: const TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.w500)),
+                    Text(subtitle,
+                        style: TextStyle(
+                            fontSize: 10, color: Colors.grey[600])),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right, size: 14, color: Colors.grey[700]),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showAboutDialog() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppC.card,
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.bolt, size: 20, color: Brand.blue),
+            const SizedBox(width: 6),
+            ShaderMask(
+              shaderCallback: (b) => Brand.logoGradient.createShader(b),
+              child: const Text('AGN Studios',
+                  style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white)),
+            ),
+          ],
+        ),
+        content: const Text(
+            'AGN Studios v1.1.0\n\n'
+            '自给自足的 AI 助手：Flutter 前端 + 进程内嵌真实后端（agn-server），\n'
+            '单 APK 即为完整可用应用，数据本地 JSON 持久化。\n\n'
+            'AGN Studios 原创 UI',
+            style: TextStyle(fontSize: 13, height: 1.6)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text('关闭',
+                  style: TextStyle(color: Brand.primary))),
+        ],
+      ),
+    );
+  }
+
+  /// v1.4.0：长按会话 → 右键样式菜单（归档 / 分支复制 / 删除+确认），
+  /// 不再使用屏幕底部弹层。
+  /// v1.4.2：菜单跟手——出现在长按手指附近（旧实现固定在右侧区域），
+  /// 按屏幕边界夹紧防止溢出。
+  void _showConvMenu(Conversation c, Offset pressPos) {
+    final size = MediaQuery.of(context).size;
+    // 菜单约 200×150，显示在手指左上方偏移一点；贴边时翻转到另一侧
+    final dx = pressPos.dx > size.width - 230 ? pressPos.dx - 210 : pressPos.dx;
+    final dy = pressPos.dy > size.height - 190 ? pressPos.dy - 170 : pressPos.dy;
+    showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(dx, dy, 8, 8),
+      color: AppC.sheet,
+      items: [
+        PopupMenuItem(
+            value: 'archive',
+            height: 42,
+            child: Row(children: [
+              Icon(Icons.inventory_2_outlined, size: 16, color: AppC.fg),
+              SizedBox(width: 10),
+              Text('归档', style: TextStyle(fontSize: 13, color: AppC.fg)),
+            ])),
+        PopupMenuItem(
+            value: 'branch',
+            height: 42,
+            child: Row(children: [
+              Icon(Icons.account_tree_outlined, size: 16, color: AppC.fg),
+              SizedBox(width: 10),
+              Text('分支（复制当前对话）',
+                  style: TextStyle(fontSize: 13, color: AppC.fg)),
+            ])),
+        PopupMenuItem(
+            value: 'delete',
+            height: 42,
+            child: Row(children: [
+              Icon(Icons.delete_outline, size: 16, color: AppC.err),
+              SizedBox(width: 10),
+              Text('删除', style: TextStyle(fontSize: 13, color: AppC.err)),
+            ])),
+      ],
+    ).then((action) async {
+      if (!mounted || action == null) return;
+      switch (action) {
+        case 'archive':
+          await widget.api.updateGroup(c.id, '归档');
+          if (!mounted) return;
+          setState(() {
+            _conversations[_conversations.indexOf(c)] = c.copyWith(group: '归档');
+          });
+          _snack('已归档（侧滑栏列表已隐藏）');
+          break;
+        case 'branch':
+          try {
+            final full = await widget.api.getConversation(c.id);
+            final branch =
+                await widget.api.createConversation('分支：${c.title}');
+            for (final m in full.messages) {
+              await widget.api.appendMessage(branch.id, m);
+            }
+            if (!mounted) return;
+            await _loadData();
+            _snack('已复制当前对话为新分支');
+          } catch (e) {
+            _snack('分支创建失败: $e');
+          }
+          break;
+        case 'delete':
+          final ok = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              backgroundColor: AppC.card,
+              title: const Text('删除对话？', style: TextStyle(fontSize: 15)),
+              content: Text('「${c.title}」将被永久删除，不可恢复。',
+                  style: const TextStyle(fontSize: 12, color: Colors.grey)),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('取消')),
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: Text('删除',
+                        style: TextStyle(color: AppC.err))),
+              ],
+            ),
+          );
+          if (ok != true) return;
+          await widget.api.deleteConversation(c.id);
+          if (!mounted) return;
+          setState(() => _conversations.removeWhere((e) => e.id == c.id));
+          if (_currentConvId == c.id) {
+            _currentConvId = null;
+            _currentConv = null;
+          }
+          _snack('已删除');
+          break;
+      }
+    });
+  }
+}
+
+class _Attachment {
+  final String name;
+  final IconData icon;
+  final String? storedName; // 后端存储名（远程模式真实上传后返回）
+  final bool isImage;
+  final String? localPath; // 本地文件路径（图片预览用）
+  _Attachment({required this.name, required this.icon,
+      this.storedName, this.isImage = false, this.localPath});
+}
+
+// ================================================================
+// 最近图片磁贴（真实相册缩略图；点击 → 取原图上传为附件）
+// ================================================================
+class _RecentImageTile extends StatefulWidget {
+  final AssetEntity asset;
+  // v1.2.3：异步签名——此前为 void Function，_attachPickedFile 里的任何
+  // 异常（Isolate 读取/上传）都变成无人 await 的 Future，被静默吞掉，
+  // 表现为"点了没反应"
+  final Future<void> Function(File file) onPicked;
+  const _RecentImageTile({required this.asset, required this.onPicked});
+
+  @override
+  State<_RecentImageTile> createState() => _RecentImageTileState();
+}
+
+class _RecentImageTileState extends State<_RecentImageTile> {
+  Uint8List? _thumb;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadThumb();
+  }
+
+  Future<void> _loadThumb() async {
+    try {
+      final data = await widget.asset.thumbnailDataWithSize(
+        const ThumbnailSize(220, 220),
+        quality: 80,
+      );
+      if (mounted && data != null) setState(() => _thumb = data);
+    } catch (_) {}
+  }
+
+  Future<void> _pick() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      // photo_manager 3.x：优先取原始文件，退化到字节流落临时文件
+      File? file = await widget.asset.file;
+      // v1.2.3：部分 ROM 的 asset.file 返回 content:// URI——File API 读不了
+      // （File读取/Isolate.run 都会炸），统一改走字节流落临时文件
+      if (file != null && file.path.startsWith('content://')) {
+        file = null;
+      }
+      if (file == null) {
+        // originBytes 是唯一跨 ROM 稳定的字节源（loadAsync 在 3.12 已移除）
+        final bytes = await widget.asset.originBytes;
+        if (bytes == null) throw Exception('无法读取图片数据（相册权限或文件已移动）');
+        final tmp = File(
+            '${Directory.systemTemp.path}/agn-pick-${DateTime.now().millisecondsSinceEpoch}.jpg');
+        await tmp.writeAsBytes(bytes);
+        file = tmp;
+      }
+      // await：读取/上传链路的失败会被下方 catch 捕获并提示
+      await widget.onPicked(file);
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, '图片添加失败: $e');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: _pick,
+      child: Container(
+        width: 88, height: 88,
+        decoration: BoxDecoration(
+          color: const Color(0xFF242424),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: AppC.border, width: 0.7),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: _busy
+            ? const Center(
+                child: SizedBox(
+                    width: 18, height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2)))
+            : _thumb != null
+                ? Image.memory(_thumb!, fit: BoxFit.cover)
+                : const Center(
+                    child: Icon(Icons.image_outlined,
+                        size: 22, color: Colors.white38)),
+      ),
+    );
+  }
+}
+
+// ================================================================
+// 发送按钮外圈 —— 上下文占用圆环（越满越红，参考  压缩历史旁小圆环）
+// ================================================================
+class _ContextRingPainter extends CustomPainter {
+  final double ratio; // 0~1
+  final Color color;
+
+  _ContextRingPainter({required this.ratio, required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = Offset(size.width / 2, size.height / 2);
+    final r = size.width / 2;
+    // 底环（暗）
+    final bgPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2
+      ..color = Colors.white.withOpacity(0.10);
+    canvas.drawCircle(c, r, bgPaint);
+    // 进度环（从顶部顺时针）
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2
+      ..strokeCap = StrokeCap.round
+      ..color = color;
+    canvas.drawArc(
+      Rect.fromCircle(center: c, radius: r),
+      -3.14159 / 2, // 顶部起点
+      3.14159 * 2 * ratio.clamp(0.02, 1.0),
+      false,
+      paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_ContextRingPainter old) =>
+      old.ratio != ratio || old.color != color;
+}
+
+// ================================================================
+// 推理等级面板（锚定浮层）—— 抄 ：
+// 能量滑条四档 low/medium/high/Ultra（可点可拖）+ 闪电模式开关
+// （默认关）+ 车队 tok/s 读数；无玻璃特效。
+// Ultra 不出现在模型目录：选中时实际写回最高真实档（high）。
+// ================================================================
+/// 聊天气泡「尾巴」小三角（用户气泡左下 / AI 气泡左上）
+class _BubbleTailPainter extends CustomPainter {
+  final Color color;
+  final bool flip; // true = AI 侧（朝左），false = 用户侧（朝右）
+  const _BubbleTailPainter({required this.color, required this.flip});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = color;
+    final path = Path();
+    if (flip) {
+      path.moveTo(size.width, 0);
+      path.lineTo(size.width, size.height);
+      path.lineTo(0, size.height);
+    } else {
+      path.moveTo(0, 0);
+      path.lineTo(size.width, 0);
+      path.lineTo(0, size.height);
+    }
+    path.close();
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(_BubbleTailPainter old) =>
+      old.color != color || old.flip != flip;
+}
+
+class _EffortPanel extends StatefulWidget {
+  final bool supported; // 当前模型是否支持推理等级
+  final String initial; // low / medium / high / ultra
+  final String modelLabel;
+  final double tps; // 最近一次生成的真实 tok/s（0 = 暂无数据）
+  final ValueChanged<String> onChanged;
+
+  const _EffortPanel({
+    required this.supported,
+    required this.initial,
+    required this.modelLabel,
+    required this.tps,
+    required this.onChanged,
+  });
+
+  @override
+  State<_EffortPanel> createState() => _EffortPanelState();
+}
+
+class _EffortPanelState extends State<_EffortPanel> {
+  // v1.4.0：6 档（off/low/medium/high/xhigh/max）——用户要求恢复 6 档
+  static const _levels = ['off', 'low', 'medium', 'high', 'xhigh', 'max'];
+  late int _idx = _levels.indexOf(widget.initial) < 0
+      ? 1
+      : _levels.indexOf(widget.initial);
+  bool _lightning = false; // 闪电模式（默认关）
+
+  void _select(int i) {
+    if (i == _idx) return;
+    setState(() => _idx = i.clamp(0, _levels.length - 1));
+    widget.onChanged(_levels[_idx]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+        decoration: BoxDecoration(
+          color: const Color(0xFF17171B),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Brand.primary.withOpacity(0.35), width: 1),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(0.55),
+              blurRadius: 24,
+              offset: const Offset(0, 8),
+            ),
+          ],
+        ),
+        // Stack：闪电开关钉死在气泡最右上角
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+          Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // —— 头部：⚡ 推理等级 · 模型名 · 闪电开关 ——
+            Row(
+              children: [
+                Icon(Icons.bolt, size: 16, color: Brand.primary),
+                const SizedBox(width: 6),
+                const Text('推理等级',
+                    style: TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.bold)),
+                  const SizedBox(width: 8),
+                Flexible(
+                  child: Text(widget.modelLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 10, color: Colors.grey[600])),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            // —— 能量滑条（点 / 拖 / 刻度）——
+            _EnergySlider(idx: _idx, onSelect: _select),
+            const SizedBox(height: 4),
+            // —— 刻度标签 ——
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                for (var i = 0; i < _levels.length; i++)
+                  Text(
+                    _levels[i],
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: i == _idx ? FontWeight.bold : null,
+                      color: i == _idx
+                          ? (i == _levels.length - 1
+                              ? Brand.secondary
+                              : Brand.primary)
+                          : Colors.grey[600],
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            // —— 实时吞吐读数（闪电开启才显示；无真实数据不显示）——
+            if (_lightning && widget.tps > 0)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  children: [
+                    Icon(Icons.bolt,
+                        size: 12, color: AppC.warn),
+                    const SizedBox(width: 5),
+                    Text('最近生成 ${widget.tps.toStringAsFixed(1)} tok/s',
+                        style: TextStyle(
+                            fontSize: 11, color: AppC.warn)),
+                  ],
+                ),
+              ),
+            // —— 说明 ——
+            Text(
+              _desc,
+              style: TextStyle(
+                  fontSize: 10.5,
+                  height: 1.5,
+                  color: widget.supported
+                      ? Colors.grey[600]
+                      : const Color(0xFFFBBF24)),
+            ),
+          ],
+        ),
+          // 闪电模式开关：气泡最右上角
+          Positioned(
+            top: -2,
+            right: -2,
+            child: GestureDetector(
+              onTap: () => setState(() => _lightning = !_lightning),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                decoration: BoxDecoration(
+                  color: _lightning
+                      ? AppC.warn.withOpacity(0.12)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: _lightning
+                        ? AppC.warn.withOpacity(0.55)
+                        : Colors.white.withOpacity(0.14),
+                    width: 0.8,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.bolt,
+                        size: 12,
+                        color: _lightning
+                            ? AppC.warn
+                            : Colors.grey[600]),
+                    const SizedBox(width: 3),
+                    Text('闪电',
+                        style: TextStyle(
+                            fontSize: 10,
+                            color: _lightning
+                                ? AppC.warn
+                                : Colors.grey[600])),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String get _desc {
+    final parts = <String>[];
+    if (!widget.supported) {
+      parts.add('当前模型不支持推理等级，可调节但不会随请求发送。');
+    }
+    if (_levels[_idx] == 'off') {
+      parts.add('关闭：不发送推理等级，模型按默认行为响应（思考按钮熄灭）。');
+    } else {
+      switch (_levels[_idx]) {
+        case 'max':
+          parts.add('max：最高档深推理，验收标准先行、证据先于断言。');
+        case 'xhigh':
+          parts.add('xhigh：接近上限的深推理，长链任务。');
+        case 'high':
+          parts.add('high：深度推理，适合复杂问题。');
+        case 'medium':
+          parts.add('medium：均衡模式（默认）。');
+        default:
+          parts.add('low：快速响应，轻量任务。');
+      }
+    }
+    if (_lightning) {
+      parts.add('闪电模式：父 agent 只做编排，活全部派给子代理（约 15× token）。');
+    }
+    return parts.join(' ');
+  }
+}
+
+/// 能量滑条：轨道 + 四档刻度 + 白炽核心（无玻璃特效，纯 Paint）
+class _EnergySlider extends StatelessWidget {
+  final int idx; // 0 ~ levels-1
+  final ValueChanged<int> onSelect;
+  static const levels = 6; // v1.4.0：6 档
+
+  const _EnergySlider({required this.idx, required this.onSelect});
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (ctx, cons) {
+        final w = cons.maxWidth;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapUp: (d) => onSelect(
+              ((d.localPosition.dx / w) * (levels - 1)).round().clamp(0, levels - 1)),
+          onHorizontalDragUpdate: (d) => onSelect(
+              ((d.localPosition.dx / w) * (levels - 1)).round().clamp(0, levels - 1)),
+          child: SizedBox(
+            height: 44,
+            width: w,
+            child: CustomPaint(
+              painter: _EnergySliderPainter(idx: idx),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _EnergySliderPainter extends CustomPainter {
+  final int idx;
+  static const levels = 6;
+  _EnergySliderPainter({required this.idx});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final midY = size.height / 2;
+    const pad = 14.0;
+    final trackW = size.width - pad * 2;
+    final activeX = pad + trackW * (idx / (levels - 1));
+
+    // —— 轨道 ——
+    final trackPaint = Paint()
+      ..strokeWidth = 3
+      ..strokeCap = StrokeCap.round
+      ..color = AppC.border;
+    canvas.drawLine(Offset(pad, midY), Offset(pad + trackW, midY), trackPaint);
+
+    // —— 已激活段（能量流）——
+    final activePaint = Paint()
+      ..strokeWidth = 3
+      ..strokeCap = StrokeCap.round
+      ..color = const Color(0xFFA5B4FC);
+    canvas.drawLine(Offset(pad, midY), Offset(activeX, midY), activePaint);
+
+    // —— 刻度 ——
+    final tickPaint = Paint()
+      ..strokeWidth = 2
+      ..strokeCap = StrokeCap.round
+      ..color = const Color(0xFF55555C);
+    for (var i = 0; i < levels; i++) {
+      final x = pad + trackW * (i / (levels - 1));
+      canvas.drawLine(Offset(x, midY - 7), Offset(x, midY + 7), tickPaint);
+    }
+
+    // —— 白炽核心（外环 + 内核；无模糊玻璃）——
+    final c = Offset(activeX, midY);
+    canvas.drawCircle(
+        c, 15, Paint()..color = const Color(0xFFA5B4FC).withOpacity(0.18));
+    canvas.drawCircle(
+        c, 10.5,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2
+          ..color = const Color(0xFFA5B4FC));
+    canvas.drawCircle(c, 5, Paint()..color = Colors.white);
+  }
+
+  @override
+  bool shouldRepaint(_EnergySliderPainter old) => old.idx != idx;
+}
+
+// ================================================================
+// 思考卡片 — 方框边缘样式（折叠态只显示「思考（用时x秒）」标题行）
+// ================================================================
+class _ThinkingCard extends StatefulWidget {
+  final String text;
+  final int? thinkingMs; // 实测思考耗时（无则隐藏时长）
+  final bool live; // 生成中：无时长时每秒实时跳动显示已思考秒数
+  const _ThinkingCard({required this.text, this.thinkingMs, this.live = false});
+
+  @override
+  State<_ThinkingCard> createState() => _ThinkingCardState();
+}
+
+class _ThinkingCardState extends State<_ThinkingCard> {
+  bool _open = false;
+  Timer? _tick;
+  late final DateTime _start = DateTime.now(); // 卡片创建≈思考开始
+
+  @override
+  void initState() {
+    super.initState();
+    // v1.4.8：生成中的思考卡每秒刷新一次标题（实时显示已思考秒数）；
+    // 拿到实测时长（思考结束）即停表定格。
+    if (widget.live && widget.thinkingMs == null) {
+      _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted && widget.thinkingMs == null) {
+          setState(() {});
+        } else {
+          _tick?.cancel();
+        }
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _ThinkingCard old) {
+    super.didUpdateWidget(old);
+    if (widget.thinkingMs != null) _tick?.cancel();
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ms = widget.thinkingMs;
+    final seconds = ms == null ? null : (ms / 1000);
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: AppC.card2,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppC.border, width: 0.8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => setState(() => _open = !_open),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              child: Row(
+                children: [
+                  Icon(Icons.psychology_outlined,
+                      size: 13, color: Brand.secondary),
+                  const SizedBox(width: 6),
+                  Text(
+                      seconds != null
+                          ? '思考（用时 ${seconds < 10 ? seconds.toStringAsFixed(1) : seconds.round()} 秒）'
+                          : widget.live
+                              ? '思考中 · ${DateTime.now().difference(_start).inSeconds} 秒'
+                              : '思考',
+                      style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFFB9A8F9))),
+                  const Spacer(),
+                  Icon(
+                    _open
+                        ? Icons.keyboard_arrow_up
+                        : Icons.keyboard_arrow_down,
+                    size: 15,
+                    color: Colors.grey[600],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_open)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+              child: Text(
+                widget.text,
+                style: TextStyle(
+                    fontSize: 12,
+                    height: 1.5,
+                    color: Colors.grey[500],
+                    fontStyle: FontStyle.italic),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+// ================================================================
+// 工具调用卡片 — 「工具调用(n)」+ 每条调用名称/参数/结果
+// ================================================================
+class _ToolCallsCard extends StatefulWidget {
+  final List<ToolCall> calls;
+  const _ToolCallsCard({required this.calls});
+  @override
+  State<_ToolCallsCard> createState() => _ToolCallsCardState();
+}
+
+class _ToolCallsCardState extends State<_ToolCallsCard> {
+  bool _collapsed = false; // v1.4.0：点击卡片头可折叠
+
+  String _argsSummary(ToolCall tc) {
+    final a = tc.arguments;
+    if (a is Map) {
+      return a.values.map((v) => '$v').join(' · ');
+    }
+    return '$a';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final calls = widget.calls;
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: AppC.card2,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppC.border, width: 0.8),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      child: InkWell(
+        onTap: () => setState(() => _collapsed = !_collapsed),
+        borderRadius: BorderRadius.circular(10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.build_outlined,
+                    size: 13, color: Brand.primaryDeep),
+                const SizedBox(width: 6),
+                Text('工具调用(${calls.length})',
+                    style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppC.link)),
+                const Spacer(),
+                Icon(
+                  _collapsed
+                      ? Icons.keyboard_arrow_down
+                      : Icons.keyboard_arrow_up,
+                  size: 14,
+                  color: Colors.grey[600],
+                ),
+              ],
+            ),
+            if (!_collapsed) ...[
+              const SizedBox(height: 6),
+              for (final tc in calls)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        tc.success == false
+                            ? Icons.error_outline
+                            : tc.success == null
+                                ? Icons.hourglass_top
+                                : Icons.check_circle_outline,
+                        size: 12,
+                        color: tc.success == false
+                            ? AppC.err
+                            : tc.success == null
+                                ? AppC.warn
+                                : AppC.ok,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '${tc.name}  ${_argsSummary(tc)}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 11.5,
+                              height: 1.4,
+                              color: AppC.fgMono,
+                              fontFamily: 'monospace'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              // v1.4.0：工具输出全文可展开查看（不截断显示）
+              for (final tc in calls)
+                if ((tc.result ?? '').isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2, left: 18),
+                    child: Text(
+                      tc.result!,
+                      maxLines: 4,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 10.5,
+                          height: 1.4,
+                          color: Color(0xFF9CA3AF),
+                          fontFamily: 'monospace'),
+                    ),
+                  ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}

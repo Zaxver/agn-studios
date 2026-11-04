@@ -1,0 +1,545 @@
+package com.zaxver.agn_app
+
+import android.content.ActivityNotFoundException
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
+import com.rosan.dhizuku.api.Dhizuku
+import com.rosan.dhizuku.api.DhizukuRequestPermissionListener
+import rikka.shizuku.Shizuku
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+/// v1.3.0：调试器页面原生通道（权限 / Root / Shizuku / Dhizuku / 电池优化 /
+/// 自启动厂商适配 / Termux）。所有方法幂等、不崩溃（未知设备一律回退兜底页）。
+class MainActivity : FlutterActivity() {
+    private var channel: MethodChannel? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "agn/system")
+        channel?.setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "isAppInstalled" -> result.success(
+                        isAppInstalled(call.arguments<String>() ?: ""))
+                    "openApp" -> result.success(openApp(call.arguments<String>() ?: ""))
+                    "hasRoot" -> result.success(hasRoot())
+                    "rootManagerType" -> result.success(rootManagerType())
+                    "isDeviceOwner" -> result.success(isDeviceOwner())
+                    "shizukuServerRunning" -> result.success(shizukuServerRunning())
+                    // v1.4.6：授权状态检测（修复授权成功后仍显示"未授权"）
+                    "shizukuPermissionGranted" ->
+                        result.success(shizukuPermissionGranted())
+                    "dhizukuServerRunning" -> result.success(dhizukuServerRunning())
+                    "dhizukuPermissionGranted" ->
+                        result.success(dhizukuPermissionGranted())
+                    // v1.4.4：真正调起 Shizuku/Dhizuku 授权弹窗（异步等用户选择）
+                    "requestShizukuPermission" ->
+                        requestShizukuPermission(result)
+                    "requestDhizukuPermission" ->
+                        requestDhizukuPermission(result)
+                    "canDrawOverlays" -> result.success(Settings.canDrawOverlays(this))
+                    "requestOverlayPermission" -> {
+                        requestOverlayPermission()
+                        result.success(true)
+                    }
+                    "isIgnoringBatteryOptimizations" ->
+                        result.success(isIgnoringBatteryOptimizations())
+                    "requestIgnoreBatteryOptimizations" -> {
+                        requestIgnoreBatteryOptimizations()
+                        result.success(true)
+                    }
+                    "openAutostartSettings" -> result.success(openAutostartSettings())
+                    "openAppDetailsSettings" -> {
+                        openAppDetails()
+                        result.success(true)
+                    }
+                    "sendTermuxCommand" -> {
+                        result.success(sendTermuxCommand(call.arguments<String>() ?: ""))
+                    }
+                    "runSuCommand" -> result.success(
+                        runSuCommand(call.arguments<String>() ?: ""))
+                    // v1.4.0：AI 工具调用桥接（后端 → 前端原生执行 → 回传）
+                    "bridgeTool" -> {
+                        val m = call.arguments as? Map<*, *>
+                        val tool = m?.get("tool") as? String ?: ""
+                        val args = m?.get("args") as? Map<*, *> ?: emptyMap<Any, Any>()
+                        runBridgeTool(tool, args, result)
+                    }
+                    // v1.4.0：Dhizuku 式 Device Owner 激活（root 执行 dpm）
+                    "activateDeviceOwner" -> result.success(activateDeviceOwner())
+                    // v1.4.0：运行时权限申请（后台线程等待用户选择，避免 ANR）
+                    "requestPermission" -> {
+                        val name = call.arguments<String>() ?: ""
+                        Thread {
+                            val granted = requestPermission(name)
+                            runOnUiThread { result.success(granted) }
+                        }.start()
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                result.success(false) // 检测类调用一律不崩
+            }
+        }
+    }
+
+    // ---------- 包检测 ----------
+    private fun isAppInstalled(pkg: String): Boolean = try {
+        packageManager.getPackageInfo(pkg, 0) != null
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun openApp(pkg: String): Boolean = try {
+        val i = packageManager.getLaunchIntentForPackage(pkg)
+        if (i != null) {
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(i)
+            true
+        } else false
+    } catch (e: Exception) {
+        false
+    }
+
+    // ---------- Root ----------
+    private fun hasRoot(): Boolean =
+        rootManagerType() != null || runSuCommand("id")?.contains("uid=0") == true
+
+    private fun rootManagerType(): String? {
+        // Magisk / KernelSU / APatch 包名探测（对应「✓ Magisk类/KernelSU类 已授权」）
+        val managers = mapOf(
+            "com.topjohnwu.magisk" to "magisk",
+            "me.weishu.kernelsu" to "kernelsu",
+            "me.bmax.apatch" to "apatch",
+        )
+        for ((pkg, type) in managers) if (isAppInstalled(pkg)) return type
+        return null
+    }
+
+    private fun runSuCommand(cmd: String): String? = try {
+        val process = ProcessBuilder("su", "-c", cmd)
+            .redirectErrorStream(true)
+            .start()
+        val out = process.inputStream.bufferedReader().readText()
+        process.waitFor()
+        out.ifBlank { null }
+    } catch (e: Exception) {
+        null
+    }
+
+    // ---------- Device Owner / Dhizuku ----------
+    private fun isDeviceOwner(): Boolean = try {
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as android.app.admin.DevicePolicyManager
+        dpm.isDeviceOwnerApp(packageName)
+    } catch (e: Exception) {
+        false
+    }
+
+    // ---------- Shizuku / Dhizuku server ----------
+    // v1.4.6 修复：旧实现用反射调 ServiceManager.getService（hidden API，
+    // targetSdk 33+ 被系统拦截 → 永远 false → 授权成功也永远显示"未授权"）。
+    // 现改用官方 SDK：binder 由 ShizukuProvider/DhizukuProvider 在进程启动时
+    // 自动绑定，pingBinder/isPermissionGranted 反映真实状态。
+    private fun shizukuServerRunning(): Boolean = try {
+        Shizuku.pingBinder()
+    } catch (e: Exception) {
+        false
+    }
+
+    /// binder 存活且本应用已被授予 Shizuku 权限
+    private fun shizukuPermissionGranted(): Boolean = try {
+        Shizuku.pingBinder() &&
+            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+    } catch (e: Exception) {
+        false
+    }
+
+    /// Dhizuku provider 是否可用（init 成功 = 与 Dhizuku 服务的 binder 通道就绪）
+    private fun dhizukuServerRunning(): Boolean = try {
+        Dhizuku.init(this)
+    } catch (e: Exception) {
+        false
+    }
+
+    /// Dhizuku 是否已授权
+    private fun dhizukuPermissionGranted(): Boolean = try {
+        Dhizuku.init(this) && Dhizuku.isPermissionGranted()
+    } catch (e: Exception) {
+        false
+    }
+
+    // ---------- v1.4.4：Shizuku / Dhizuku 授权弹窗 ----------
+    // 调 Shizuku.requestPermission → Shizuku 弹"是否允许 xxx 使用 Shizuku"
+    // 系统对话框 → 监听用户选择回传 Dart。回调只投递一次，防止重复 reply。
+
+    private var shizukuListener: Shizuku.OnRequestPermissionResultListener? = null
+    private var dhizukuListener: DhizukuRequestPermissionListener? = null
+
+    private fun requestShizukuPermission(result: MethodChannel.Result) {
+        try {
+            if (!Shizuku.pingBinder()) {
+                result.success("server_not_running")
+                return
+            }
+            if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                result.success("granted")
+                return
+            }
+            val code = 9753
+            var replied = false
+            val listener = Shizuku.OnRequestPermissionResultListener { rc, grantResult ->
+                if (rc == code && !replied) {
+                    replied = true
+                    shizukuListener?.let { Shizuku.removeRequestPermissionResultListener(it) }
+                    shizukuListener = null
+                    runOnUiThread {
+                        result.success(
+                            if (grantResult == PackageManager.PERMISSION_GRANTED) "granted"
+                            else "denied")
+                    }
+                }
+            }
+            shizukuListener = listener
+            Shizuku.addRequestPermissionResultListener(listener)
+            Shizuku.requestPermission(code)
+        } catch (e: Exception) {
+            // server 未运行/旧版 API/binder 异常——交给 Dart 端提示引导
+            result.success("unavailable")
+        }
+    }
+
+    private fun requestDhizukuPermission(result: MethodChannel.Result) {
+        try {
+            if (!Dhizuku.init(this)) {
+                result.success("unavailable")
+                return
+            }
+            if (Dhizuku.isPermissionGranted()) {
+                result.success("granted")
+                return
+            }
+            var replied = false
+            val listener = object : DhizukuRequestPermissionListener() {
+                override fun onRequestPermission(grantResult: Int) {
+                    if (!replied) {
+                        replied = true
+                        dhizukuListener = null
+                        runOnUiThread {
+                            result.success(
+                                if (grantResult == PackageManager.PERMISSION_GRANTED) "granted"
+                                else "denied")
+                        }
+                    }
+                }
+            }
+            dhizukuListener = listener
+            Dhizuku.requestPermission(listener)
+        } catch (e: Exception) {
+            result.success("unavailable")
+        }
+    }
+
+    // ---------- 悬浮窗 ----------
+    private fun requestOverlayPermission() {
+        val i = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName"))
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(i)
+    }
+
+    // ---------- 电池优化 ----------
+    private fun isIgnoringBatteryOptimizations(): Boolean = try {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        pm.isIgnoringBatteryOptimizations(packageName)
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun requestIgnoreBatteryOptimizations() {
+        try {
+            val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName"))
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(i)
+        } catch (e: Exception) {
+            openAppDetails()
+        }
+    }
+
+    // ---------- 自启动（厂商适配：逐个 component 尝试，失败回退应用详情） ----------
+    private fun openAutostartSettings(): Boolean {
+        val candidates = listOf(
+            // 小米 MIUI
+            ComponentName("com.miui.securitycenter",
+                "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+            // 华为 EMUI
+            ComponentName("com.huawei.systemmanager",
+                "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+            ComponentName("com.huawei.systemmanager",
+                "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity"),
+            // OPPO ColorOS
+            ComponentName("com.coloros.safecenter",
+                "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
+            ComponentName("com.oppo.safe",
+                "com.oppo.safe.permission.startup.StartupAppListActivity"),
+            // vivo FuntouchOS / iQOO
+            ComponentName("com.vivo.permissionmanager",
+                "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
+            ComponentName("com.iqoo.secure",
+                "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"),
+            // 三星
+            ComponentName("com.samsung.android.lool",
+                "com.samsung.android.sm.battery.ui.BatteryActivity"),
+            // 一加
+            ComponentName("com.oneplus.security",
+                "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity"),
+        )
+        for (cn in candidates) {
+            try {
+                val i = Intent().setComponent(cn)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(i)
+                return true
+            } catch (e: ActivityNotFoundException) {
+                continue
+            } catch (e: Exception) {
+                continue
+            }
+        }
+        openAppDetails()
+        return false
+    }
+
+    private fun openAppDetails() {
+        val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:$packageName"))
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(i)
+    }
+
+    // ---------- Termux（RUN_COMMAND 协议） ----------
+    // v1.4.12：返回 null=成功，否则返回具体失败原因（此前只返回 false，
+    // "未安装"和"权限被拒"混在一起，无法定位）
+    private fun sendTermuxCommand(cmd: String): String? = try {
+        if (!isAppInstalled("com.termux")) {
+            "Termux 未安装：请先下载安装 Termux"
+        } else {
+            val i = Intent("com.termux.RUN_COMMAND")
+            i.setComponent(ComponentName("com.termux",
+                "com.termux.app.RunCommandService"))
+            i.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
+            i.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-c", cmd))
+            i.putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
+            i.putExtra("com.termux.RUN_COMMAND_BACKGROUND", false)
+            startService(i)
+            null
+        }
+    } catch (e: SecurityException) {
+        "被系统拒绝（SecurityException）：请确认 AGN 拥有 com.termux.permission.RUN_COMMAND " +
+            "权限，且 Termux 端已开启 allow-external-apps"
+    } catch (e: Exception) {
+        "转发失败：${e.javaClass.simpleName}: ${e.message}"
+    }
+
+    // ================= v1.4.0：AI 工具调用桥接 =================
+
+    /// 桥接工具执行：把后端 AI 的原生能力请求映射到 Android API。
+    /// 返回 map {output: String, success: Boolean}。
+    private fun runBridgeTool(
+        tool: String,
+        args: Map<*, *>,
+        result: MethodChannel.Result,
+    ) {
+        // 部分工具涉及 IO/通知，放后台线程
+        Thread {
+            val out: Pair<String, Boolean> = try {
+                when (tool) {
+                    "device_info" -> {
+                        val b = android.os.Build.BRAND
+                        val m = android.os.Build.MODEL
+                        val sdk = android.os.Build.VERSION.SDK_INT
+                        val rel = android.os.Build.VERSION.RELEASE
+                        Pair("$b $m · Android $rel (SDK $sdk)", true)
+                    }
+                    "battery_status" -> {
+                        val bm = getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager
+                        val level = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                        val status = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_STATUS)
+                        val charging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING
+                        Pair("$level%${if (charging) "（充电中）" else ""}", true)
+                    }
+                    "clipboard_read" -> {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        val t = cm.primaryClip?.getItemAt(0)?.text?.toString() ?: ""
+                        Pair(t, true)
+                    }
+                    "clipboard_write" -> {
+                        val text = args["text"]?.toString() ?: ""
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("agn", text))
+                        Pair("已写入剪贴板", true)
+                    }
+                    "show_toast" -> {
+                        val text = args["text"]?.toString() ?: ""
+                        runOnUiThread {
+                            android.widget.Toast.makeText(this, text,
+                                android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                        Pair("Toast 已显示: $text", true)
+                    }
+                    "notify" -> {
+                        sendNotification(
+                            args["title"]?.toString() ?: "AGN",
+                            args["body"]?.toString() ?: "")
+                    }
+                    "press_key" -> {
+                        val key = args["key"]?.toString() ?: ""
+                        // input 命令需要 shell/root；无 root 时如实报错
+                        val r = runSuCommand("input keyevent $key")
+                        if (r != null) Pair("已发送按键 $key", true)
+                        else Pair("按键注入需要 Root/无障碍权限", false)
+                    }
+                    "tap" -> {
+                        val x = args["x"]?.toString() ?: "0"
+                        val y = args["y"]?.toString() ?: "0"
+                        val r = runSuCommand("input tap $x $y")
+                        if (r != null) Pair("已点击 ($x,$y)", true)
+                        else Pair("点击注入需要 Root/无障碍权限", false)
+                    }
+                    "swipe" -> {
+                        val cmd = "input swipe ${args["x1"]} ${args["y1"]} ${args["x2"]} ${args["y2"]}"
+                        val r = runSuCommand(cmd)
+                        if (r != null) Pair("已滑动", true)
+                        else Pair("滑动注入需要 Root/无障碍权限", false)
+                    }
+                    "input_text" -> {
+                        val text = args["text"]?.toString() ?: ""
+                        val r = runSuCommand("input text '$text'")
+                        if (r != null) Pair("已输入文本", true)
+                        else Pair("文本注入需要 Root/无障碍权限", false)
+                    }
+                    "open_app" -> {
+                        val p = args["package"]?.toString() ?: ""
+                        val ok = if (p.contains('.')) openApp(p)
+                        else findAppByName(p)
+                        Pair(if (ok) "已启动 $p" else "未找到应用 $p", ok)
+                    }
+                    // v1.4.8：AI 终端命令转发 Termux（RUN_COMMAND 协议）——
+                    // 此前通道写好了但从未被调用（"termux 无法连接，似乎没做"）。
+                    // 协议限制：RUN_COMMAND 不回传输出，输出在 Termux 会话窗口内。
+                    "termux_exec" -> {
+                        val cmd = args["command"]?.toString() ?: ""
+                        if (cmd.isEmpty()) Pair("缺少 command", false)
+                        else {
+                            val err = sendTermuxCommand(cmd)
+                            if (err == null)
+                                Pair("已转发 Termux 执行（输出请查看 Termux 会话窗口）", true)
+                            else Pair("Termux 转发失败：$err", false)
+                        }
+                    }
+                    "list_installed_apps" -> {
+                        val pm = packageManager
+                        val apps = pm.getInstalledApplications(0)
+                            .filter { pm.getLaunchIntentForPackage(it.packageName) != null }
+                            .take(100)
+                            .joinToString("\n") { "${it.packageName} · ${pm.getApplicationLabel(it)}" }
+                        Pair(apps.ifBlank { "(无)" }, true)
+                    }
+                    else -> Pair("未知桥接工具: $tool", false)
+                }
+            } catch (e: Exception) {
+                Pair("桥接执行失败: ${e.message}", false)
+            }
+            runOnUiThread {
+                result.success(mapOf("output" to out.first, "success" to out.second))
+            }
+        }.start()
+    }
+
+    private fun findAppByName(name: String): Boolean = try {
+        val pm = packageManager
+        for (ai in pm.getInstalledApplications(0)) {
+            if (pm.getApplicationLabel(ai).toString().contains(name, ignoreCase = true)) {
+                return openApp(ai.packageName)
+            }
+        }
+        false
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun sendNotification(title: String, body: String): Pair<String, Boolean> = try {
+        val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            val ch = android.app.NotificationChannel("agn_tools", "AGN 工具通知",
+                android.app.NotificationManager.IMPORTANCE_DEFAULT)
+            mgr.createNotificationChannel(ch)
+        }
+        val b = if (android.os.Build.VERSION.SDK_INT >= 26)
+            android.app.Notification.Builder(this, "agn_tools")
+        else
+            @Suppress("DEPRECATION") android.app.Notification.Builder(this)
+        b.setContentTitle(title).setContentText(body).setSmallIcon(android.R.drawable.ic_dialog_info)
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            return Pair("未授予通知权限（OOBE/设置中开启）", false)
+        }
+        mgr.notify(System.currentTimeMillis().toInt() % 100000, b.build())
+        Pair("通知已发送: $title", true)
+    } catch (e: Exception) {
+        Pair("通知失败: ${e.message}", false)
+    }
+
+    // ---------- v1.4.0：Device Owner 激活（Dhizuku 同款路径） ----------
+    /// 用 root 执行 dpm set-device-owner 把本 app 设为设备管理员。
+    /// （Shizuku 激活路径由前端引导：先授权 Shizuku，再由 Shizuku 的 adb shell 执行）
+    private fun activateDeviceOwner(): String? {
+        if (isDeviceOwner()) return null // 已是 owner
+        val admin = ComponentName(this, DebugDeviceAdmin::class.java)
+        val cmd = "dpm set-device-owner $packageName/${admin.className}"
+        val out = runSuCommand(cmd)
+        return if (out != null && out.contains("Success")) null
+        else out ?: "激活失败：需要 Root（或先授权 Shizuku 后由其执行 adb dpm 命令）"
+    }
+
+    // ---------- v1.4.0：运行时权限申请（须在后台线程调用） ----------
+    private fun requestPermission(name: String): Boolean = try {
+        val perm = when (name) {
+            "通知", "notification" ->
+                if (android.os.Build.VERSION.SDK_INT >= 33)
+                    android.Manifest.permission.POST_NOTIFICATIONS else null
+            "相机", "camera" -> android.Manifest.permission.CAMERA
+            "存储", "storage" ->
+                if (android.os.Build.VERSION.SDK_INT >= 33)
+                    android.Manifest.permission.READ_MEDIA_IMAGES
+                else android.Manifest.permission.READ_EXTERNAL_STORAGE
+            "位置", "location" -> android.Manifest.permission.ACCESS_FINE_LOCATION
+            "麦克风", "microphone" -> android.Manifest.permission.RECORD_AUDIO
+            else -> null
+        } ?: return true // 无需运行时授权的权限视为成功
+        if (android.os.Build.VERSION.SDK_INT >= 23) {
+            runOnUiThread {
+                requestPermissions(arrayOf(perm), 9001)
+            }
+            // 轮询授权状态（最多 60s；用户拒绝则超时返回 false）
+            for (i in 0 until 300) {
+                Thread.sleep(200)
+                if (checkSelfPermission(perm) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    return true
+                }
+            }
+            false
+        } else true
+    } catch (e: Exception) {
+        false
+    }
+}

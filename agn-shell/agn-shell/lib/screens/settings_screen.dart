@@ -1,0 +1,2907 @@
+/// 设置页 — v0.7.0 参考成熟实现的结构：
+/// 通用（语言/主题外观/角色卡/Waifu/数据导出/后端）
+/// Agent（API Keys/模型设置/上下文总结/提示词/记忆库/Skills插件/终端设置）
+/// 其他（权限/WebUI/Token统计/关于）
+///
+/// - 不再有「已即时保存」提示：所有开关/输入静默生效（patchConfig 后台写盘）
+/// - 网关的「设置」板移到这里（API Keys 子页内嵌 GatewaySettingsContent）
+library;
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+import '../models/agn_models.dart';
+import '../services/agn_api.dart';
+import '../services/brand.dart';
+import '../services/agn_theme.dart';
+import '../services/system_channel.dart';
+import '../widgets/top_toast.dart';
+import 'debug_screen.dart';
+import 'gateway_screen.dart';
+import 'tools_screens.dart';
+import '../widgets/top_toast.dart';
+
+class SettingsScreen extends StatefulWidget {
+  final AgnApi api;
+  const SettingsScreen({super.key, required this.api});
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+/// v1.4.1：设置主页 tab 化（通用 / Agent / 其他），后端状态横幅常驻顶部。
+class _SettingsScreenState extends State<SettingsScreen>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tab = TabController(length: 3, vsync: this);
+  AgnApi get api => widget.api;
+
+  void _open(BuildContext context, Widget page) =>
+      Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+
+  void _showAbout(BuildContext context) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppC.card,
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.bolt, size: 20, color: Brand.blue),
+            const SizedBox(width: 6),
+            ShaderMask(
+              shaderCallback: (b) => Brand.logoGradient.createShader(b),
+              child: const Text('AGN Studios',
+                  style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white)),
+            ),
+          ],
+        ),
+        content: Text(
+            api.useRemote
+                ? 'AGN Studios v1.2.0\n\n当前已连接真实后端（agn-server）：'
+                    '对话、Key 池、记忆均持久化在服务端。\n\n'
+                    'AGN Studios 原创 UI'
+                : 'AGN Studios v1.2.0\n\n当前未连接后端：${api.connectionDetail}\n'
+                    '连接后端后所有功能真实可用（发消息/终端/工作区）。\n\n'
+                    'AGN Studios 原创 UI',
+            style: const TextStyle(fontSize: 13, height: 1.6)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child:
+                  Text('关闭', style: TextStyle(color: Brand.primary))),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final general = Map<String, dynamic>.from(
+        (api.configSnapshot['general'] ?? const {}) as Map);
+    final serverCfg = Map<String, dynamic>.from(
+        (api.configSnapshot['server'] ?? const {}) as Map);
+    final lang = switch (general['language_code'] as String? ?? 'zh') {
+      'en' => 'English',
+      _ => '中文（简体）',
+    };
+    final themeDesc = [
+      (general['pure_black'] == true) ? 'OLED 纯黑' : '深灰背景',
+      general['theme_color'] as String? ?? '淡蓝紫',
+      switch (general['theme_mode'] as String? ?? 'dark') {
+        'light' => '浅色',
+        'system' => '跟随系统',
+        _ => '深色',
+      },
+    ].join(' · ');
+    final waifuOn = general['waifu'] == true;
+    final backendDesc = (serverCfg['start_local'] == true)
+        ? ((serverCfg['broadcast_lan'] == true) ? 'App 自带后端 · 局域网' : 'App 自带后端 · 仅本机')
+        // v1.4.1：远程模式带完整地址；未配置地址时明示（旧显示「:11828」）
+        : ((serverCfg['remote_addr'] ?? '') as String).isEmpty
+            ? '远程后端（未配置地址）'
+            : '远程后端 ${serverCfg['remote_addr']}:${serverCfg['remote_port'] ?? 11828}';
+    return Scaffold(
+      appBar: AppBar(
+        elevation: 0,
+        title: const Text('设置', style: TextStyle(fontSize: 16)),
+      ),
+      body: Column(
+        children: [
+          // v1.2.0：后端连接状态横幅（真实 ping，打开设置页时检查一次）
+          FutureBuilder<bool>(
+            future: api.ping(),
+            builder: (ctx, snap) {
+              final ok = snap.data == true;
+              final done = snap.connectionState == ConnectionState.done;
+              final color = !done
+                  ? Colors.grey
+                  : ok
+                      ? AppC.okStrong
+                      : AppC.errStrong;
+              final text = !done
+                  ? '检查后端连接中…'
+                  : ok
+                      ? '后端已连接 · agn-server（${api.baseUrl.replaceFirst("http://", "")}）'
+                      : '后端未连接 · ${api.connectionDetail}';
+              return Container(
+                // v1.4.2：左右留白（验收：横幅贴边难看）
+                margin: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                decoration: BoxDecoration(
+                  color: color.withOpacity(0.08),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: color.withOpacity(0.35)),
+                ),
+                child: Row(children: [
+                  Container(
+                    width: 8, height: 8,
+                    decoration:
+                        BoxDecoration(color: color, shape: BoxShape.circle),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(text,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11.5, color: color)),
+                  ),
+                ]),
+              );
+            },
+          ),
+          // v1.4.1：tab 分页
+          TabBar(
+            controller: _tab,
+            labelColor: Brand.primary,
+            unselectedLabelColor: AppC.fg3,
+            labelStyle: const TextStyle(fontSize: 13),
+            indicatorColor: Brand.primary,
+            dividerColor: Colors.transparent,
+            tabs: const [
+              Tab(text: '通用'),
+              Tab(text: 'Agent'),
+              Tab(text: '其他'),
+            ],
+          ),
+          Expanded(
+            child: TabBarView(
+              controller: _tab,
+              children: [
+                ListView(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
+                  children: [
+            _tile(context, Icons.language, '语言', lang,
+                page: _LanguagePage(api: api)),
+            _tile(context, Icons.palette_outlined, '主题和外观', themeDesc,
+                page: _ThemePage(api: api)),
+            _tile(context, Icons.face_outlined, '角色卡管理',
+                '${api.personas.length} 张角色卡',
+                page: _PersonaPage(api: api)),
+            _tile(context, Icons.favorite_border, 'Waifu模式',
+                waifuOn ? '已开启' : '关闭',
+                page: _WaifuPage(api: api)),
+            _tile(context, Icons.cloud_sync_outlined, '数据导出和恢复', null,
+                page: _DataPage(api: api)),
+            _tile(context, Icons.dns_outlined, '后端', backendDesc,
+                page: _BackendPage(api: api)),
+                  ],
+                ),
+                ListView(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
+                  children: [
+            // v1.4.1：直达带底部导航的网关页（API Key/提供商/设置 三 tab）
+            // ——不再经「打开网关控制台」中间页二次点击
+            _tile(context, Icons.vpn_key_outlined, 'API Keys',
+                'Key 池 · 提供商 · 网关设置',
+                page: GatewayScreen(api: api)),
+            _tile(context, Icons.smart_toy_outlined, '模型设置', '默认模型 · 参数 · 行为',
+                page: _ModelSettingsPage(api: api)),
+            _tile(context, Icons.summarize_outlined, '上下文和总结', '自动压缩 · 总结',
+                page: _ContextPage(api: api)),
+            _tile(context, Icons.description_outlined, '提示词', '系统提示词',
+                page: _PromptPage(api: api)),
+            _tile(context, Icons.auto_awesome_outlined, '记忆库',
+                '${api.memories.length} 条记忆', page: MemoryScreen(api: api)),
+            // v1.4.11：Skills/插件页正式开放（技能三源加载 + 内置插件开关）
+            _tile(context, Icons.extension_outlined, 'Skills和插件',
+                '技能加载与内置插件开关', page: _SkillsPage(api: api)),
+            _tile(context, Icons.terminal_outlined, '终端设置', '使用自带终端',
+                page: _TerminalPage(api: api)),
+            // v1.4.2：工具执行确认门控开关
+            _tile(context, Icons.verified_user_outlined, '工具执行确认',
+                (((api.configSnapshot['agent'] ?? <String, dynamic>{})
+                            as Map)['tool_confirm'] ?? true) == true
+                    ? '写操作需确认'
+                    : '已关闭',
+                page: _ToolConfirmPage(api: api)),
+                  ],
+                ),
+                ListView(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
+                  children: [
+            _tile(context, Icons.bug_report_outlined, '调试器',
+                '权限 · Shizuku/ROOT · 电池 · 终端',
+                page: DebugScreen(api: api)),
+            // v1.4.1：「权限设置（AI 能力门控）」空页 tile 删除——系统权限
+            // 统一在调试器页（验收：权限页无可操作项）；技能门控随 Skills
+            // 置灰暂不开放
+            _tile(context, Icons.web_outlined, 'WebUI配置', '本机回环 · 11828',
+                page: _WebUIPage(api: api)),
+            _tile(context, Icons.leaderboard_outlined, 'Token统计', null,
+                page: _TokenStatsPage(api: api)),
+            _tile(context, Icons.info_outline, '关于', null,
+                onTap: () => _showAbout(context)),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ---------- 通用小组件 ----------
+  Widget _tile(BuildContext context, IconData icon, String title,
+      String? subtitle,
+      {Widget? page, VoidCallback? onTap, bool disabled = false}) {
+    final tile = ListTile(
+      dense: true,
+      leading: Icon(icon,
+          size: 20, color: disabled ? Colors.grey : Brand.primary),
+      title: Text(title,
+          style: TextStyle(
+              fontSize: 14,
+              color: disabled ? AppC.fg3 : null)),
+      subtitle: subtitle != null
+          ? Text(subtitle,
+              style: TextStyle(
+                  fontSize: 11,
+                  color: disabled ? Colors.grey[700] : Colors.grey[600]))
+          : null,
+      trailing: disabled
+          ? Icon(Icons.lock_outline, size: 15, color: Colors.grey[700])
+          : ((page != null || onTap != null)
+              ? Icon(Icons.chevron_right, size: 18, color: Colors.grey[700])
+              : null),
+      // v1.4.1：置灰项点击仅 toast 说明（验收：Skills 入口须视觉禁用）
+      onTap: disabled
+          ? () => TopToast.show(context, '该功能暂未开放')
+          : () {
+              if (page != null) {
+                _open(context, page);
+              } else {
+                onTap?.call();
+              }
+            },
+    );
+    // 整卡降透明度，与可用项明确区分
+    return disabled ? Opacity(opacity: 0.45, child: tile) : tile;
+  }
+}
+
+// ================================================================
+// 子页面通用壳 + 配置 hook
+// ================================================================
+class _SubScaffold extends StatelessWidget {
+  final String title;
+  final Widget body;
+  final Widget? floatingActionButton;
+  const _SubScaffold(
+      {required this.title, required this.body, this.floatingActionButton});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        elevation: 0,
+        title: Text(title, style: const TextStyle(fontSize: 16)),
+      ),
+      body: body,
+      floatingActionButton: floatingActionButton,
+    );
+  }
+}
+
+mixin _Cfg<T extends StatefulWidget> on State<T> {
+  Map<String, dynamic> _cfg = {};
+
+  @override
+  void initState() {
+    super.initState();
+    // 后端未连接时 getConfig 抛 BackendNotConnected——兜底为空表继续用
+    // 默认值渲染（patch 会在本地 _cfg 上乐观合并，UI 依旧可点可存）
+    api.getConfig().then((c) {
+      if (mounted) setState(() => _cfg = c);
+    }).catchError((_) {});
+  }
+
+  AgnApi get api;
+
+  dynamic cfg(List<String> path, dynamic def) {
+    dynamic cur = _cfg;
+    for (final p in path) {
+      if (cur is Map && cur[p] != null) {
+        cur = cur[p];
+      } else {
+        return def;
+      }
+    }
+    return cur;
+  }
+
+  void patch(Map<String, dynamic> p) {
+    // v1.4.5（"设置所有按钮点不动"的真正根因）：页面 State 读的是自己
+    // initState 拉取的 _cfg，而 v1.4.4 的乐观合并只更新了 api.configSnapshot
+    // ——两层没打通，开关点击后 _cfg 不变 → UI 立即回弹，看起来"点不动"。
+    // 现在先把 patch 深合并进本地 _cfg，UI 立即反映；后台再同步到后端。
+    _mergeInto(_cfg, p);
+    if (mounted) setState(() {});
+    api.patchConfig(p).then((ok) {
+      if (mounted) setState(() {}); // 成功/失败都刷一次（读取后端合并结果）
+      if (!ok && mounted) {
+        TopToast.show(context, '设置保存失败：后端未连接或写入失败', error: true);
+      }
+    });
+  }
+
+  /// 深合并：src 覆盖 target（嵌套 Map 递归合并，叶子值直接覆盖）
+  static void _mergeInto(
+      Map<String, dynamic> target, Map<String, dynamic> src) {
+    for (final e in src.entries) {
+      final cur = target[e.key];
+      if (e.value is Map && cur is Map) {
+        final merged = Map<String, dynamic>.from(cur);
+        _mergeInto(merged, Map<String, dynamic>.from(e.value as Map));
+        target[e.key] = merged;
+      } else {
+        target[e.key] = e.value;
+      }
+    }
+  }
+}
+
+
+// ================================================================
+// 通用设置控件（经典风格：节标题 / 开关行 / 数值滑条 / chips / 输入框）
+// ================================================================
+Widget _secLabel(String text) => Padding(
+      padding: const EdgeInsets.fromLTRB(0, 18, 0, 8),
+      child: Text(text,
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+    );
+
+Widget _secNote(String text) => Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Text(text, style: TextStyle(fontSize: 11, color: Colors.grey[600])),
+    );
+
+Widget _swTile(String title, String? note, bool value, ValueChanged<bool> on) =>
+    SwitchListTile(
+      value: value,
+      activeColor: Brand.primary,
+      contentPadding: EdgeInsets.zero,
+      title: Text(title, style: const TextStyle(fontSize: 14)),
+      subtitle:
+          note != null ? Text(note, style: TextStyle(fontSize: 11, color: Colors.grey[600])) : null,
+      onChanged: on,
+    );
+
+/// v1.4.0：数字输入改为输入框（需求：不用滑条）。
+/// 保持原签名（divisions 忽略），失焦/回车落库并自动 clamp 到 [min,max]。
+Widget _sliderNum(String label, int value, int min, int max, int divisions,
+    String unit, ValueChanged<int> on) {
+  return _NumField(
+      label: label, value: value, min: min, max: max, unit: unit, on: on);
+}
+
+class _NumField extends StatefulWidget {
+  final String label;
+  final int value;
+  final int min;
+  final int max;
+  final String unit;
+  final ValueChanged<int> on;
+  const _NumField(
+      {required this.label,
+      required this.value,
+      required this.min,
+      required this.max,
+      required this.unit,
+      required this.on});
+  @override
+  State<_NumField> createState() => _NumFieldState();
+}
+
+class _NumFieldState extends State<_NumField> {
+  late final TextEditingController _ctrl =
+      TextEditingController(text: '${widget.value}');
+  String? _err; // 即时校验错误（超范围红字提示，验收 C）
+
+  void _validate(String v) {
+    final n = int.tryParse(v.trim());
+    String? e;
+    if (n != null && (n < widget.min || n > widget.max)) {
+      e = '超出范围：需在 ${widget.min}~${widget.max}${widget.unit} 之间';
+    }
+    if (e != _err) setState(() => _err = e);
+  }
+
+  @override
+  void didUpdateWidget(covariant _NumField old) {
+    super.didUpdateWidget(old);
+    // 外部值变化 → 回显（正在输入时不打断：仅当焦点不在本输入框时同步）
+    final focusedHere = FocusManager.instance.primaryFocus?.context
+            ?.findAncestorStateOfType<_NumFieldState>() ==
+        this;
+    if (widget.value != old.value && !focusedHere) {
+      _ctrl.text = '${widget.value}';
+    }
+  }
+
+  void _commit(String v) {
+    final n = int.tryParse(v.trim());
+    if (n == null) {
+      _ctrl.text = '${widget.value}';
+      if (_err != null) setState(() => _err = null);
+      return;
+    }
+    if (n < widget.min || n > widget.max) {
+      // 超范围 → 自动修正并红字提示（保存修正值，不静默吞）
+      final clamped = n.clamp(widget.min, widget.max);
+      setState(() => _err =
+          '输入 $n 超出范围，已修正为 $clamped（限 ${widget.min}~${widget.max}${widget.unit}）');
+      _ctrl.text = '$clamped';
+      if (clamped != widget.value) widget.on(clamped);
+      return;
+    }
+    if (_err != null) setState(() => _err = null);
+    if (n != widget.value) widget.on(n);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Text(widget.label,
+                style:
+                    const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+            const Spacer(),
+            Text('${widget.value} ${widget.unit}',
+                style: TextStyle(fontSize: 12, color: Brand.primary)),
+          ]),
+          const SizedBox(height: 6),
+          TextField(
+            controller: _ctrl,
+            keyboardType: TextInputType.number,
+            style: TextStyle(fontSize: 13, color: AppC.fg),
+            decoration: InputDecoration(
+              isDense: true,
+              suffixText: widget.unit,
+              suffixStyle: TextStyle(fontSize: 11, color: AppC.fg2),
+              filled: true,
+              fillColor: AppC.field,
+              enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(
+                      color: _err != null ? AppC.err : AppC.border)),
+              focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(
+                      color: _err != null ? AppC.err : Brand.primary)),
+            ),
+            onChanged: _validate,
+            onSubmitted: _commit,
+            onEditingComplete: () => FocusScope.of(context).unfocus(),
+          ),
+          const SizedBox(height: 2),
+          Text(
+              _err ??
+                  '范围 ${widget.min}~${widget.max}${widget.unit}（超出自动修正）',
+              style: TextStyle(
+                  fontSize: 10,
+                  color: _err != null ? AppC.err : AppC.fg3)),
+        ],
+      ),
+    );
+  }
+}
+
+/// v1.4.0：选择控件升级——≤4 项用 Material 分段控件（SegmentedButton），
+/// 超过 4 项自动改下拉（需求：分段控件 + 选项太多用下拉）。
+/// v1.4.2：全面改横滚按钮条（旧 SegmentedButton/下拉观感像不可点）。
+/// v1.4.4：改成**真 tab 栏**样式（验收反馈"还是按钮不像 tab"）——整行底部
+/// 1px 分割线贯穿、选项文字居中、选中项文字高亮 + 底部 2.5px 指示条，
+/// 与 顶部 tab 栏观感；点击经 [on] 回调后由调用方 setState 刷新。
+/// [swatch]：可选的色点（主题色选择在文字左侧显示对应色块圆点）。
+Widget _chips(List<(String, String)> items, String current, ValueChanged<String> on,
+    {Map<String, Color>? swatch}) {
+  // 空目录（如模型未同步/未添加）不渲染（空段断言崩溃）
+  if (items.isEmpty) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Text('（暂无可选项）',
+          style: TextStyle(fontSize: 12, color: AppC.fg3)),
+    );
+  }
+  // 值可能不在目录里（如当前模型已被删）→ 兜底显示原值
+  final values = items.map((e) => e.$1).toSet();
+  final safeCurrent = values.contains(current) ? current : (items.isNotEmpty ? items.first.$1 : '');
+  return Padding(
+    padding: const EdgeInsets.only(bottom: 4),
+    child: SizedBox(
+      height: 40,
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Expanded(
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: items.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 2),
+            itemBuilder: (_, i) {
+              final it = items[i];
+              final sel = it.$1 == safeCurrent;
+              return InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () => on(it.$1),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    // 选中项淡色块背景（tab 观感：文字高亮为主，不做胶囊填充）
+                    color: sel ? Brand.primary.withOpacity(0.14) : null,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Row(mainAxisSize: MainAxisSize.min, children: [
+                        if (swatch != null && swatch[it.$1] != null) ...[
+                          Container(
+                            width: 9, height: 9,
+                            decoration: BoxDecoration(
+                                color: swatch[it.$1], shape: BoxShape.circle),
+                          ),
+                          const SizedBox(width: 5),
+                        ],
+                        Text(it.$2,
+                            style: TextStyle(
+                                fontSize: 12.5,
+                                color: sel ? Brand.primary : AppC.fg2,
+                                fontWeight: sel
+                                    ? FontWeight.w700
+                                    : FontWeight.normal)),
+                      ]),
+                      const SizedBox(height: 3),
+                      // tab 选中指示条
+                      Container(
+                        width: 22,
+                        height: 2.5,
+                        decoration: BoxDecoration(
+                          color: sel ? Brand.primary : Colors.transparent,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        // tab 栏底部贯穿分割线
+        Container(height: 1, color: AppC.border),
+      ]),
+    ),
+  );
+}
+
+Widget _txtField(String label, String hint, String initial, ValueChanged<String> on,
+    {int maxLines = 1, bool number = false}) {
+  final ctrl = TextEditingController(text: initial);
+  return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    Text(label, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+    const SizedBox(height: 6),
+    TextField(
+      controller: ctrl,
+      maxLines: maxLines,
+      keyboardType: number ? TextInputType.number : TextInputType.text,
+      onSubmitted: on,
+      style: const TextStyle(fontSize: 13, height: 1.4),
+      decoration: InputDecoration(
+        hintText: hint,
+        hintStyle: TextStyle(fontSize: 11, color: Colors.grey[600]),
+        filled: true,
+        fillColor: AppC.card2,
+        isDense: true,
+        enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: const BorderSide(color: Color(0xFF262626))),
+        focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: BorderSide(color: Brand.primary)),
+      ),
+    ),
+  ]);
+}
+
+// ================================================================
+// 通用
+// ================================================================
+class _LanguagePage extends StatefulWidget {
+  final AgnApi api;
+  const _LanguagePage({required this.api});
+  @override
+  State<_LanguagePage> createState() => _LanguagePageState();
+}
+
+class _LanguagePageState extends State<_LanguagePage> with _Cfg {
+  @override
+  AgnApi get api => widget.api;
+
+  /// v1.4.0：语言可点——English 切换 MaterialApp locale（系统组件文案
+  /// 立即英文化）；自定义业务文案暂随中文，逐步补充。
+  static const _langs = [('zh', '中文（简体）'), ('en', 'English')];
+
+  @override
+  Widget build(BuildContext context) {
+    final cur = cfg(['general', 'language_code'], 'zh') as String;
+    return _SubScaffold(
+      title: '语言',
+      body: ListView(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            child: SegmentedButton<String>(
+              segments: [
+                for (final (code, label) in _langs)
+                  ButtonSegment(value: code, label: Text(label)),
+              ],
+              selected: {cur},
+              showSelectedIcon: false,
+              onSelectionChanged: (s) =>
+                  patch({'general': {'language_code': s.first}}),
+            ),
+          ),
+          _secNote('English 会立即切换系统组件语言（日期/选择器/对话框按钮）；'
+              '业务文案将随版本逐步英文化。'),
+        ],
+      ),
+    );
+  }
+}
+
+class _ThemePage extends StatefulWidget {
+  final AgnApi api;
+  const _ThemePage({required this.api});
+  @override
+  State<_ThemePage> createState() => _ThemePageState();
+}
+
+class _ThemePageState extends State<_ThemePage> with _Cfg {
+  @override
+  AgnApi get api => widget.api;
+  static List _colors = [
+    ('淡蓝紫', Color(0xFFA5B4FC)),
+    ('淡蓝', Color(0xFF93C5FD)),
+    ('淡紫', Color(0xFFB9A8F9)),
+    ('樱粉', Color(0xFFF9A8C9)),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final pureBlack = cfg(['general', 'pure_black'], true) as bool;
+    final mode = cfg(['general', 'theme_mode'], 'dark') as String;
+    final color = cfg(['general', 'theme_color'], '淡蓝紫') as String;
+    final font = cfg(['general', 'font_scale'], '标准') as String;
+    final bubble = cfg(['general', 'bubble_style'], '圆角') as String;
+    final ts = cfg(['general', 'show_timestamp'], true) as bool;
+    final anim = cfg(['general', 'msg_animation'], true) as bool;
+    return _SubScaffold(
+      title: '主题和外观',
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _secLabel('深色模式'),
+          _chips([('system', '跟随系统'), ('dark', '深色'), ('light', '浅色')],
+              mode, (v) => patch({'general': {'theme_mode': v}})),
+          _secLabel('主题色'),
+          _chips([for (final c in _colors) (c.$1, c.$1)], color,
+              (v) => patch({'general': {'theme_color': v}}),
+              swatch: {for (final c in _colors) c.$1: c.$2}),
+          _secLabel('字体大小'),
+          _chips([('小', '小'), ('标准', '标准'), ('大', '大'), ('特大', '特大')],
+              font, (v) => patch({'general': {'font_scale': v}})),
+          _secLabel('聊天气泡样式'),
+          _chips([('圆角', '圆角'), ('直角', '直角'), ('气泡尾巴', '气泡尾巴')],
+              bubble, (v) => patch({'general': {'bubble_style': v}})),
+          _secLabel('行为'),
+          _swTile('OLED 纯黑背景', '关闭后使用深灰背景，更省电但对比低', pureBlack,
+              (v) => patch({'general': {'pure_black': v}})),
+          _swTile('显示消息时间戳', '气泡下方显示发送/接收时间', ts,
+              (v) => patch({'general': {'show_timestamp': v}})),
+          _swTile('消息发送动画', '关闭后消息立即上屏（低性能设备推荐）', anim,
+              (v) => patch({'general': {'msg_animation': v}})),
+        ],
+      ),
+    );
+  }
+}
+
+class _PersonaPage extends StatelessWidget {
+  final AgnApi api;
+  const _PersonaPage({required this.api});
+
+  @override
+  Widget build(BuildContext context) {
+    // 直接复用 经典风格的独立管理页
+    return PersonaManageScreen(api: api);
+  }
+}
+
+class _WaifuPage extends StatefulWidget {
+  final AgnApi api;
+  const _WaifuPage({required this.api});
+  @override
+  State<_WaifuPage> createState() => _WaifuPageState();
+}
+
+class _WaifuPageState extends State<_WaifuPage> with _Cfg {
+  @override
+  AgnApi get api => widget.api;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = cfg(['general', 'waifu'], false) as bool;
+    final desc = cfg(['waifu', 'appearance_desc'], '') as String;
+    final prompt = cfg(['waifu', 'custom_prompt'], '') as String;
+    final emo = cfg(['waifu', 'emoticons'], true) as bool;
+    final selfie = cfg(['waifu', 'selfie'], false) as bool;
+    final strip = cfg(['waifu', 'strip_punctuation'], false) as bool;
+    return _SubScaffold(
+      title: 'Waifu模式',
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _swTile('启用 Waifu 模式', '更亲密的语气、主动关怀与陪伴向回复（注入对应系统提示）',
+              on, (v) => patch({'general': {'waifu': v}})),
+          _secLabel('外观描述'),
+          _txtField('描述她的外观（随 Waifu 模式注入人设提示词）',
+              '例：淡蓝紫色短发，瞳色偏紫，常穿连帽衫…', desc,
+              (v) => patch({'waifu': {'appearance_desc': v}}), maxLines: 3),
+          _secLabel('自定义提示词'),
+          _txtField('覆盖默认 Waifu 人设的附加提示词',
+              '例：说话时偶尔使用颜文字，称呼我为「主人」…', prompt,
+              (v) => patch({'waifu': {'custom_prompt': v}}), maxLines: 3),
+          _secLabel('功能'),
+          _swTile('启用表情包', '回复中按情绪插入表情包', emo,
+              (v) => patch({'waifu': {'emoticons': v}})),
+          _swTile('启用自拍功能', '用户要求照片时，Waifu 用文字描述一张自拍（注入系统提示）',
+              selfie, (v) => patch({'waifu': {'selfie': v}})),
+          _swTile('移除标点', '让语气更像聊天，去掉句末句号等', strip,
+              (v) => patch({'waifu': {'strip_punctuation': v}})),
+          // v1.4.9：typing_speed 是本地演示流的遗留项（v1.2.0 已删除本地
+          // 模拟，流式跟随上游节奏）——移除假开关，诚实标注
+          _secNote('打字速度暂未开放：当前流式回复跟随上游模型推送节奏实时显示。'),
+        ],
+      ),
+    );
+  }
+}
+
+class _DataPage extends StatefulWidget {
+  final AgnApi api;
+  const _DataPage({required this.api});
+  @override
+  State<_DataPage> createState() => _DataPageState();
+}
+
+class _DataPageState extends State<_DataPage> with _Cfg {
+  // v1.4.0：移除 ChatGPT 兼容格式（需求：去掉 GPT 格式），仅保留 AGN 格式
+  String _mergePolicy = 'skip'; // skip / overwrite / keep_both
+  final Set<String> _scope = {'chats', 'settings'};
+  bool _busy = false;
+
+  @override
+  AgnApi get api => widget.api;
+
+  Future<void> _export() async {
+    setState(() => _busy = true);
+    try {
+      final data = await api.exportAllData();
+      // 按导出范围裁剪（未勾选的不写入文件）
+      final scoped = <String, dynamic>{
+        'version': data['version'],
+        'exported_at': data['exported_at'],
+      };
+      if (_scope.contains('settings')) scoped['config'] = data['config'];
+      if (_scope.contains('chats')) scoped['conversations'] = data['conversations'];
+      if (_scope.contains('personas')) scoped['personas'] = data['personas'];
+      if (_scope.contains('memories')) scoped['memories'] = data['memories'];
+
+      final content = const JsonEncoder.withIndent('  ').convert(scoped);
+      const ext = 'agn.json';
+      final dir = await getApplicationDocumentsDirectory();
+      final stamp = DateTime.now().toIso8601String()
+          .replaceAll(':', '-')
+          .replaceAll('.', '-')
+          .substring(0, 19);
+      final f = File('${dir.path}/agn-backup-$stamp.$ext');
+      await f.writeAsString(content);
+      if (!mounted) return;
+      TopToast.show(context, '已导出到：${f.path}');
+    } catch (e) {
+      if (mounted) TopToast.show(context, '导出失败: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _import() async {
+    try {
+      // file_picker 13.x：静态方法直接返回 List<PlatformFile>；
+      // withData/bytes 已移除，统一用 readAsBytes() 跨平台读取
+      final files = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['json'],
+      );
+      if (files.isEmpty) return;
+      final bytes = await files.first.readAsBytes();
+      final data = jsonDecode(utf8.decode(bytes));
+      if (data is! Map<String, dynamic>) {
+        TopToast.show(context, '文件格式不正确（需要 JSON 对象）');
+        return;
+      }
+      final result = await api.importAllData(data, mergePolicy: _mergePolicy);
+      if (!mounted) return;
+      TopToast.show(context, result.ok
+          ? '导入完成（$_mergePolicyLabel）：对话 +${result.conversations} · 记忆 +${result.memories} · 角色卡 +${result.personas}'
+          : '导入失败');
+    } catch (e) {
+      if (mounted) TopToast.show(context, '导入失败: $e', error: true);
+    }
+  }
+
+  String get _mergePolicyLabel => switch (_mergePolicy) {
+        'overwrite' => '覆盖同名项',
+        'keep_both' => '保留双方',
+        _ => '跳过重复项',
+      };
+
+  Future<void> _confirmClearConversations() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppC.card,
+        title: const Text('清空所有对话？', style: TextStyle(fontSize: 15)),
+        content: const Text('将删除全部会话与消息，且不可恢复。',
+            style: TextStyle(fontSize: 12, color: Colors.grey)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('清空', style: TextStyle(color: AppC.err)),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final n = await api.clearConversations();
+    if (!mounted) return;
+    TopToast.show(context, '已清空 $n 个对话');
+  }
+
+  Future<void> _confirmResetSettings() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppC.card,
+        title: const Text('恢复默认设置？', style: TextStyle(fontSize: 15)),
+        content: const Text('将重置模型参数、外观与后端设置为默认值（不清除对话/Key/记忆）。',
+            style: TextStyle(fontSize: 12, color: Colors.grey)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('重置', style: TextStyle(color: AppC.err)),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final ok2 = await api.resetConfig();
+    if (!mounted) return;
+    TopToast.show(context, ok2 ? '已恢复默认设置' : '重置失败');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _SubScaffold(
+      title: '数据导出和恢复',
+      body: _busy
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                _secLabel('导出格式'),
+                _secNote('统一使用 AGN 格式（包含完整设置、对话、角色卡与记忆）。'),
+                _secLabel('导出内容'),
+                for (final (k, t, n) in const [
+                  ('chats', '全部对话', '含消息内容、附件引用与分支结构'),
+                  ('personas', '角色卡', '角色定义与系统提示词'),
+                  ('memories', '记忆库', '自动与手动记忆条目'),
+                  ('settings', '设置', '模型参数、后端、外观等配置'),
+                ])
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    activeColor: Brand.primary,
+                    value: _scope.contains(k),
+                    title: Text(t, style: const TextStyle(fontSize: 14)),
+                    subtitle: Text(n,
+                        style: TextStyle(
+                            fontSize: 11, color: Colors.grey[600])),
+                    onChanged: (v) => setState(() {
+                      v == true ? _scope.add(k) : _scope.remove(k);
+                    }),
+                  ),
+                const SizedBox(height: 8),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                      backgroundColor: Brand.primary,
+                      foregroundColor: Colors.black),
+                  onPressed: _export,
+                  icon: const Icon(Icons.file_download_outlined, size: 18),
+                  label: const Text('导出到本地存储'),
+                ),
+                _secLabel('恢复'),
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.restore,
+                      size: 20, color: Brand.primary),
+                  title: const Text('从备份文件恢复', style: TextStyle(fontSize: 14)),
+                  subtitle: Text('选择 .json 备份文件，自动识别格式',
+                      style: TextStyle(
+                          fontSize: 11, color: Colors.grey[600])),
+                  trailing: const Icon(Icons.chevron_right,
+                      size: 18, color: Colors.grey),
+                  onTap: _import,
+                ),
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.merge_outlined,
+                      size: 20, color: Brand.primary),
+                  title: Text('恢复时合并策略：$_mergePolicyLabel',
+                      style: const TextStyle(fontSize: 14)),
+                  trailing: const Icon(Icons.chevron_right,
+                      size: 18, color: Colors.grey),
+                  onTap: () async {
+                    final v = await showModalBottomSheet<String>(
+                      context: context,
+                      backgroundColor: AppC.sheet2,
+                      builder: (ctx) => SafeArea(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (final (k, t) in const [
+                              ('skip', '跳过重复项（推荐）'),
+                              ('overwrite', '覆盖同名项'),
+                              ('keep_both', '保留双方（可能重复）'),
+                            ])
+                              ListTile(
+                                dense: true,
+                                title: Text(t,
+                                    style: const TextStyle(fontSize: 13)),
+                                trailing: _mergePolicy == k
+                                    ? Icon(Icons.check,
+                                        size: 16, color: Brand.primary)
+                                    : null,
+                                onTap: () => Navigator.pop(ctx, k),
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                    if (v != null) setState(() => _mergePolicy = v);
+                  },
+                ),
+                _secLabel('清理'),
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.delete_sweep_outlined,
+                      size: 20, color: AppC.err),
+                  title: const Text('清空所有对话', style: TextStyle(fontSize: 14)),
+                  onTap: _confirmClearConversations,
+                ),
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.restart_alt,
+                      size: 20, color: AppC.err),
+                  title: const Text('恢复默认设置', style: TextStyle(fontSize: 14)),
+                  onTap: _confirmResetSettings,
+                ),
+              ],
+            ),
+    );
+  }
+}
+
+class _BackendPage extends StatefulWidget {
+  final AgnApi api;
+  const _BackendPage({required this.api});
+  @override
+  State<_BackendPage> createState() => _BackendPageState();
+}
+
+class _BackendPageState extends State<_BackendPage> with _Cfg {
+  final _hostCtrl = TextEditingController();
+  final _portCtrl = TextEditingController();
+  bool _loaded = false;
+
+  @override
+  AgnApi get api => widget.api;
+
+  @override
+  void dispose() {
+    _hostCtrl.dispose();
+    _portCtrl.dispose();
+    super.dispose();
+  }
+
+  /// v1.4.1：自带后端实时状态行（三态：启动中 / 失败+重试 / 已连接地址）
+  Widget _buildBackendStatusRow(bool builtin) {
+    if (!builtin) return const SizedBox.shrink();
+    if (api.backendStarting) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+        child: Row(children: [
+          const SizedBox(
+              width: 13,
+              height: 13,
+              child: CircularProgressIndicator(strokeWidth: 2)),
+          const SizedBox(width: 10),
+          Text('自带后端启动中…',
+              style: TextStyle(fontSize: 12, color: AppC.fg2)),
+        ]),
+      );
+    }
+    if (api.embeddedError != null) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('启动失败：${api.embeddedError}',
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: AppC.err)),
+          const SizedBox(height: 6),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppC.link,
+              side: BorderSide(color: AppC.border),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              textStyle: const TextStyle(fontSize: 12),
+              minimumSize: const Size(0, 30),
+            ),
+            onPressed: () async {
+              api.applyServerConfig();
+              for (var i = 0; i < 40; i++) {
+                await Future.delayed(const Duration(milliseconds: 300));
+                if (!mounted) return;
+                setState(() {});
+                if (!api.backendStarting) break;
+              }
+            },
+            icon: const Icon(Icons.refresh, size: 14),
+            label: const Text('重试启动'),
+          ),
+        ]),
+      );
+    }
+    if (api.useRemote &&
+        (api.remoteBase ?? '').startsWith('http://127.0.0.1')) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+        child: Text('已连接 ${api.remoteBase}',
+            style: TextStyle(fontSize: 12, color: AppC.ok)),
+      );
+    }
+    return const SizedBox.shrink();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final builtin = cfg(['server', 'start_local'], true) as bool;
+    final host = cfg(['server', 'remote_addr'], '') as String;
+    final port = cfg(['server', 'remote_port'], 11828) as int;
+    final lan = cfg(['server', 'broadcast_lan'], false) as bool;
+    final bPort = cfg(['server', 'broadcast_port'], 11828) as int;
+    final autoConn = cfg(['server', 'auto_connect'], true) as bool;
+    final timeout = cfg(['server', 'timeout'], 10) as int;
+    final heartbeat = cfg(['server', 'heartbeat'], 15) as int;
+    if (!_loaded) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_loaded) {
+          setState(() {
+            _hostCtrl.text = host;
+            _portCtrl.text = '$port';
+            _loaded = true;
+          });
+        }
+      });
+    }
+    return _SubScaffold(
+      title: '后端',
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          // v1.4.1（P0 修复）：开关后轮询刷新状态行——启动中…/成功/失败
+          // （旧实现只 patch+apply，启动失败或卡住时 UI 永远停在「未连接」）
+          _swTile('使用 App 自带后端', '关闭后连接下方填写的远程设备后端',
+              builtin, (v) async {
+            patch({'server': {'start_local': v}});
+            if (!mounted) return;
+            if (v) {
+              // 防御版 applyServerConfig 内部互斥（_embeddedStarting + 卡死保险）
+              api.applyServerConfig();
+              for (var i = 0; i < 40; i++) {
+                await Future.delayed(const Duration(milliseconds: 300));
+                if (!mounted) return;
+                setState(() {});
+                if (!api.backendStarting) break;
+              }
+              if (mounted) {
+                TopToast.show(context, api.embeddedError != null
+                    ? '后端启动失败，见下方错误信息'
+                    : '后端已启动');
+              }
+            } else {
+              await api.stopBackend();
+              if (mounted) {
+                setState(() {});
+                TopToast.show(context, '后端已停止');
+              }
+            }
+          }),
+          _buildBackendStatusRow(builtin),
+          if (!builtin) ...[
+            _secLabel('远程后端'),
+            _txtField('主机地址', '192.168.1.100', host,
+                (v) => patch({'server': {'remote_addr': v.trim()}})),
+            const SizedBox(height: 10),
+            _txtField('端口', '11828', _portCtrl.text,
+                (v) {
+                  final p = int.tryParse(v.trim());
+                  if (p == null || p < 1024 || p > 65535) {
+                    TopToast.show(context, '端口需在 1024-65535 之间');
+                    return;
+                  }
+                  patch({'server': {'remote_port': p}});
+                }, number: true),
+            _secNote('远程设备需运行 agn-server 且与手机同网段。'),
+          ],
+          _secLabel('广播范围'),
+          _chips([('local', '仅本机'), ('lan', '局域网')],
+              lan ? 'lan' : 'local', (v) => patch({'server': {'broadcast_lan': v == 'lan'}})),
+          // v1.4.0：广播端口可配置（默认 11828，改动后自动重启自带后端生效）
+          _txtField('广播端口', '11828', '$bPort', (v) async {
+            final p = int.tryParse(v.trim());
+            if (p == null || p < 1024 || p > 65535) {
+              TopToast.show(context, '端口需在 1024-65535 之间');
+              return;
+            }
+            if (p == bPort) return;
+            patch({'server': {'broadcast_port': p}});
+            if (builtin && mounted) {
+              await api.stopBackend();
+              await api.applyServerConfig();
+              if (mounted) TopToast.show(context, '已用新端口 $p 重启后端');
+            }
+          }, number: true),
+          _secNote('局域网广播允许同网段的其他设备发现并连接此后端。'),
+          _secLabel('连接行为'),
+          _swTile('启动时自动连接', 'App 启动后立即连接上次使用的后端',
+              autoConn, (v) => patch({'server': {'auto_connect': v}})),
+          _sliderNum('连接超时', timeout, 3, 30, 9, '秒',
+              (v) => patch({'server': {'timeout': v}})),
+          _sliderNum('心跳间隔', heartbeat, 5, 60, 11, '秒',
+              (v) => patch({'server': {'heartbeat': v}})),
+          _secNote('心跳用于检测断连；间隔越短断连感知越快，但更耗电。'),
+        ],
+      ),
+    );
+  }
+}
+
+class _ModelSettingsPage extends StatefulWidget {
+  final AgnApi api;
+  const _ModelSettingsPage({required this.api});
+  @override
+  State<_ModelSettingsPage> createState() => _ModelSettingsPageState();
+}
+
+class _ModelSettingsPageState extends State<_ModelSettingsPage> with _Cfg {
+  @override
+  AgnApi get api => widget.api;
+
+  double? _temp; // 拖动中的本地值（松手才落库，拖动中实时回显）
+  double? _topP;
+  // 数字输入框控制器（每模型 ctx 等）
+  final _ctxCtrls = <String, TextEditingController>{};
+  final _numCtrls = <String, TextEditingController>{}; // _numberField 复用
+
+  TextEditingController _ctxCtrl(String id, int def) =>
+      _ctxCtrls.putIfAbsent(id, () => TextEditingController(text: '$def'));
+
+  TextEditingController _numCtrl(String label, String init) =>
+      _numCtrls.putIfAbsent(
+          label, () => TextEditingController(text: init));
+
+  @override
+  void dispose() {
+    for (final c in _ctxCtrls.values) {
+      c.dispose();
+    }
+    for (final c in _numCtrls.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  // ===================== 模型目录管理（v1.4.0 自网关剥离合并至此） =====================
+
+  /// 添加模型对话框（ID / 提供商 / 上下文 / 识图）→ POST /api/models
+  Future<void> _showAddModel() async {
+    final idCtrl = TextEditingController();
+    final ctxCtrl = TextEditingController(text: '32768');
+    String prov = (api.providers.isNotEmpty
+        ? api.providers.first['name']
+        : '默认提供商') as String;
+    bool vision = false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          backgroundColor: AppC.sheet,
+          title: const Text('添加模型', style: TextStyle(fontSize: 15)),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(
+              controller: idCtrl,
+              // v1.4.12：不再自动弹键盘（验收：点进设置模块键盘自动弹出，
+              // 干扰浏览；用户主动点击输入框时才唤起）
+              style: TextStyle(fontSize: 13, color: AppC.fg),
+              decoration: const InputDecoration(
+                  hintText: '模型 ID（如 my-model-v1）', isDense: true),
+            ),
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              initialValue: prov,
+              dropdownColor: AppC.sheet,
+              style: TextStyle(fontSize: 13, color: AppC.fg),
+              decoration:
+                  const InputDecoration(labelText: '提供商', isDense: true),
+              items: [
+                for (final p in api.providers)
+                  DropdownMenuItem(
+                      value: p['name'] as String,
+                      child: Text(p['name'] as String)),
+              ],
+              onChanged: (v) => setD(() => prov = v ?? prov),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: ctxCtrl,
+              keyboardType: TextInputType.number,
+              style: TextStyle(fontSize: 13, color: AppC.fg),
+              decoration: const InputDecoration(
+                  labelText: '上下文长度（tokens，每模型独立）', isDense: true),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text('支持识图（vision）',
+                  style: TextStyle(fontSize: 13)),
+              value: vision,
+              onChanged: (v) => setD(() => vision = v),
+            ),
+          ]),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消')),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('添加')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+    final id = idCtrl.text.trim();
+    if (id.isEmpty) {
+      TopToast.show(context, '模型 ID 不能为空');
+      return;
+    }
+    final added = await api.addModel(
+        id: id,
+        prov: prov,
+        effort: true,
+        ctx: int.tryParse(ctxCtrl.text.trim()) ?? 32768,
+        vision: vision);
+    if (!mounted) return;
+    TopToast.show(context, added ? '已添加 $id（$prov）' : '添加失败（后端未连接或已存在）');
+    if (added) setState(() {});
+  }
+
+  /// 删除模型（二次确认）
+  Future<void> _deleteModel(Map<String, dynamic> m) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppC.sheet,
+        title: Text('删除模型 ${m['id']}？', style: const TextStyle(fontSize: 15)),
+        content: const Text('将从后端模型目录中移除（真实删除）。',
+            style: TextStyle(fontSize: 12)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('删除', style: TextStyle(color: Colors.red))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final done = await api.deleteModel(m['id'] as String);
+    if (!mounted) return;
+    TopToast.show(context, done ? '已删除 ${m['id']}' : '删除失败（后端异常）');
+    if (done) setState(() {});
+  }
+
+  /// 模型目录卡片：ID / 提供商 / 识图 / 启用开关 / 每模型上下文输入 / 删除
+  Widget _modelCard(Map<String, dynamic> m) {
+    final id = m['id'] as String;
+    final on = m['on'] == true;
+    final ctx = (m['ctx'] as num?)?.toInt() ?? 32768;
+    return Card(
+      color: AppC.card2,
+      margin: const EdgeInsets.only(bottom: 8),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              Expanded(
+                child: Text(id,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: on ? AppC.fg : AppC.fg3)),
+              ),
+              if (m['vision'] == true)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 6, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: Brand.primary.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text('识图',
+                        style:
+                            TextStyle(fontSize: 10, color: Brand.primary)),
+                  ),
+                ),
+              _modelSwitch(m, on),
+              const SizedBox(width: 6),
+              GestureDetector(
+                onTap: () => _deleteModel(m),
+                child: Icon(Icons.delete_outline,
+                    size: 17, color: AppC.err.withOpacity(0.8)),
+              ),
+            ]),
+            const SizedBox(height: 4),
+            Text('提供商 ${api.providerName(m['prov'] as String)}',
+                style: TextStyle(fontSize: 11, color: AppC.fg2)),
+            const SizedBox(height: 6),
+            Row(children: [
+              const Text('上下文长度',
+                  style: TextStyle(fontSize: 11, color: Colors.grey)),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 110,
+                child: TextField(
+                  controller: _ctxCtrl(id, ctx),
+                  keyboardType: TextInputType.number,
+                  style: TextStyle(fontSize: 12, color: AppC.fg),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    filled: true,
+                    fillColor: AppC.field,
+                    enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: BorderSide(color: AppC.border)),
+                    focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: BorderSide(color: Brand.primary)),
+                  ),
+                  onSubmitted: (v) async {
+                    final n = int.tryParse(v.trim());
+                    if (n == null || n < 1024) return;
+                    await api.updateModel(id, {'ctx': n});
+                    if (mounted) TopToast.show(context, '已保存 $id 上下文 $n');
+                  },
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text('tokens（自动压缩按此×阈值%）',
+                  style: TextStyle(fontSize: 10, color: Colors.grey)),
+            ]),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _modelSwitch(Map<String, dynamic> m, bool on) {
+    return GestureDetector(
+      onTap: () async {
+        final next = !on;
+        final ok = await api.updateModel(m['id'] as String, {'on': next});
+        if (!mounted) return;
+        if (ok) {
+          setState(() {});
+          TopToast.show(context, '${m['id']} 已${next ? '启用' : '禁用'}');
+        } else {
+          TopToast.show(context, '操作失败（后端未连接）', error: true);
+        }
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: on
+              ? AppC.ok.withOpacity(0.15)
+              : (AgnTheme.isLight ? AppC.field : AppC.card),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: on ? AppC.ok : AppC.border),
+        ),
+        child: Text(on ? '启用' : '禁用',
+            style: TextStyle(
+                fontSize: 11, color: on ? AppC.ok : AppC.fg3)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final model = cfg(['agent', 'selected_model'], '') as String;
+    final temp = _temp ?? (cfg(['agent', 'temperature'], 0.7) as num).toDouble();
+    final topP = _topP ?? (cfg(['agent', 'top_p'], 0.9) as num).toDouble();
+    final maxTok = cfg(['agent', 'max_tokens'], 8192) as int;
+    final enterSend = cfg(['general', 'enter_to_send'], true) as bool;
+    final stream = cfg(['general', 'stream'], true) as bool;
+    final summaryModel = cfg(['agent', 'summary_model'], 'auto') as String;
+    final titleModel = cfg(['agent', 'title_model'], 'auto') as String;
+    final models = api.models;
+    // 功能模型候选：真实模型目录（排除已禁用），auto = 跟随默认模型
+    final modelChips = <(String, String)>[
+      ('auto', '跟随默认'),
+      for (final m in models) (m['id'] as String, m['id'] as String),
+    ];
+    return _SubScaffold(
+      title: '模型设置',
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _secLabel('模型目录（自网关剥离合并，直接调用网关模型）'),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Brand.primary,
+                side: BorderSide(color: Brand.primary),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                textStyle: const TextStyle(fontSize: 12),
+              ),
+              onPressed: _showAddModel,
+              icon: const Icon(Icons.add, size: 16),
+              label: const Text('添加模型'),
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (models.isEmpty)
+            Text('暂无模型：请在 API Keys 页添加提供商与 Key，或点击上方「添加模型」',
+                style: TextStyle(fontSize: 12, color: Colors.grey)),
+          ...models.map(_modelCard),
+          _secLabel('默认模型'),
+          _chips(
+              [for (final m in models) (m['id'] as String, api.modelLabel(m['id'] as String))],
+              model, (v) => patch({'agent': {'selected_model': v}})),
+          _secLabel('生成参数'),
+          _numberField('Temperature（0~2）', temp.toStringAsFixed(2), (v) {
+            final n = double.tryParse(v);
+            if (n == null || n < 0 || n > 2) return;
+            patch({'agent': {'temperature': n}});
+          }),
+          _numberField('Top P（0.1~1）', topP.toStringAsFixed(2), (v) {
+            final n = double.tryParse(v);
+            if (n == null || n < 0.1 || n > 1) return;
+            patch({'agent': {'top_p': n}});
+          }),
+          _numberField('最大输出 tokens（512~32768）', '$maxTok', (v) {
+            final n = int.tryParse(v);
+            if (n == null || n < 512 || n > 32768) return;
+            patch({'agent': {'max_tokens': n}});
+          }),
+          _secLabel('行为'),
+          _swTile('回车发送', '关闭时回车换行，仅按钮/长按发送',
+              enterSend, (v) => patch({'general': {'enter_to_send': v}})),
+          _swTile('流式输出', '打字机效果逐字显示回复',
+              stream, (v) => patch({'general': {'stream': v}})),
+          _secLabel('功能模型（不同任务用不同小模型，选 auto 跟随默认模型）'),
+          _secLabel('总结用模型'),
+          _chips(modelChips, summaryModel,
+              (v) => patch({'agent': {'summary_model': v}})),
+          _secLabel('标题生成用模型'),
+          _chips(modelChips, titleModel,
+              (v) => patch({'agent': {'title_model': v}})),
+        ],
+      ),
+    );
+  }
+
+  /// v1.4.0：数字输入改为输入框（需求：不用滑条），失焦/回车落库
+  Widget _numberField(String label, String init, ValueChanged<String> onSave) {
+    final ctrl = _numCtrl(label, init);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label,
+              style: const TextStyle(
+                  fontSize: 13, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 6),
+          TextField(
+            controller: ctrl,
+            keyboardType:
+                const TextInputType.numberWithOptions(decimal: true),
+            style: TextStyle(fontSize: 13, color: AppC.fg),
+            decoration: InputDecoration(
+              isDense: true,
+              filled: true,
+              fillColor: AppC.field,
+              enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: AppC.border)),
+              focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: Brand.primary)),
+            ),
+            onSubmitted: (v) {
+              onSave(v);
+              TopToast.show(context, '已保存');
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ContextPage extends StatefulWidget {
+  final AgnApi api;
+  const _ContextPage({required this.api});
+  @override
+  State<_ContextPage> createState() => _ContextPageState();
+}
+
+class _ContextPageState extends State<_ContextPage> with _Cfg {
+  @override
+  AgnApi get api => widget.api;
+
+  @override
+  Widget build(BuildContext context) {
+    final auto = cfg(['agent', 'auto_compress', 'enabled'], true) as bool;
+    // v1.4.0：压缩阈值用百分比（50%~95%），按每个模型自己的上下文长度算
+    final pct =
+        (cfg(['agent', 'auto_compress', 'threshold_pct'], 80) as num).toInt();
+    final keep = cfg(['agent', 'auto_compress', 'keep_recent'], 6) as int;
+    // 总结（token 阈值总结 + 按条数总结）
+    final sumOn = cfg(['agent', 'summary', 'enabled'], false) as bool;
+    final sumTh = cfg(['agent', 'summary', 'threshold'], 20000) as int;
+    final byCount = cfg(['agent', 'summary', 'by_count'], false) as bool;
+    final cntTh = cfg(['agent', 'summary', 'count_threshold'], 30) as int;
+    final imgTurns = cfg(['agent', 'image_history_turns'], 5) as int;
+    final mediaTurns = cfg(['agent', 'media_history_turns'], 3) as int;
+    final sumTitle = cfg(['agent', 'summary_title'], '对话总结') as String;
+    final rules = cfg(['agent', 'summary_rules'], '') as String;
+    return _SubScaffold(
+      title: '上下文和总结',
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _secLabel('上下文'),
+          // v1.4.0：全局「最大上下文长度」已移除——上下文长度在
+          // 「模型设置 → 模型目录」里按每个模型独立配置
+          _secNote('上下文长度已按每个模型独立配置（模型设置 → 模型目录）。'),
+          _swTile('自动压缩上下文', '超过模型上下文的阈值百分比时压缩较旧历史',
+              auto, (v) => patch({'agent': {'auto_compress': {'enabled': v}}})),
+          if (auto) ...[
+            _sliderNum('压缩阈值（占模型上下文）', pct, 50, 95, 45, '%',
+                (v) => patch({'agent': {'auto_compress': {'threshold_pct': v}}})),
+            _sliderNum('压缩时保留最近', keep, 2, 20, 9, '条',
+                (v) => patch({'agent': {'auto_compress': {'keep_recent': v}}})),
+          ],
+          _sliderNum('图片历史保留（用户轮数）', imgTurns, 1, 20, 10, '轮',
+              (v) => patch({'agent': {'image_history_turns': v}})),
+          _sliderNum('媒体历史保留（用户轮数）', mediaTurns, 1, 20, 10, '轮',
+              (v) => patch({'agent': {'media_history_turns': v}})),
+          _secLabel('总结'),
+          _swTile('启用自动总结', '对话长度达到阈值时自动生成总结写入记忆库',
+              sumOn, (v) => patch({'agent': {'summary': {'enabled': v}}})),
+          if (sumOn) ...[
+            _sliderNum('Token 阈值', sumTh, 4000, 64000, 8, 'tokens',
+                (v) => patch({'agent': {'summary': {'threshold': v}}})),
+            _swTile('按消息条数总结', '同时按条数触发（适合短消息高频对话）',
+                byCount, (v) => patch({'agent': {'summary': {'by_count': v}}})),
+            if (byCount)
+              _sliderNum('条数阈值', cntTh, 10, 200, 10, '条',
+                  (v) => patch({'agent': {'summary': {'count_threshold': v}}})),
+            _txtField('总结标题', '对话总结', sumTitle,
+                (v) => patch({'agent': {'summary_title': v}})),
+            const SizedBox(height: 10),
+            _txtField('自定义总结规则', '例：重点保留代码片段与决策理由…', rules,
+                (v) => patch({'agent': {'summary_rules': v}}), maxLines: 3),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _PromptPage extends StatefulWidget {
+  final AgnApi api;
+  const _PromptPage({required this.api});
+  @override
+  State<_PromptPage> createState() => _PromptPageState();
+}
+
+class _PromptPageState extends State<_PromptPage> with _Cfg {
+  final _ctrl = TextEditingController();
+  bool _loaded = false;
+
+  @override
+  AgnApi get api => widget.api;
+
+  @override
+  void initState() {
+    super.initState();
+    // catchError：后端未连接时不抛未捕获异常（页面保持可交互）
+    api.getConfig().then((c) {
+      if (!mounted) return;
+      setState(() {
+        _ctrl.text = ((c['agent'] ?? {})['system_prompt'] ?? '') as String;
+        _loaded = true;
+      });
+    }).catchError((_) {
+      if (mounted) setState(() => _loaded = true);
+    });
+    api.loadInjects().then((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  // ===================== 手动注入分类管理（类名+内容，可增删改） =====================
+
+  Future<void> _showInjectDialog([Map<String, dynamic>? existing]) async {
+    final nameCtrl =
+        TextEditingController(text: (existing?['name'] ?? '') as String);
+    final contentCtrl =
+        TextEditingController(text: (existing?['content'] ?? '') as String);
+    bool enabled = (existing?['enabled'] ?? true) == true;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          backgroundColor: AppC.sheet,
+          title: Text(existing == null ? '添加注入分类' : '编辑注入分类',
+              style: const TextStyle(fontSize: 15)),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(
+              controller: nameCtrl,
+              // v1.4.12：不自动弹键盘（用户主动点击输入框才唤起）
+              style: TextStyle(fontSize: 13, color: AppC.fg),
+              decoration: const InputDecoration(
+                  labelText: '分类名（如：写作规范 / 项目背景）', isDense: true),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: contentCtrl,
+              maxLines: 5,
+              style: TextStyle(fontSize: 13, height: 1.4, color: AppC.fg),
+              decoration: const InputDecoration(
+                  hintText: '注入内容（拼入系统提示词，支持 {{battery_level}} 等变量）',
+                  isDense: true),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text('启用', style: TextStyle(fontSize: 13)),
+              value: enabled,
+              onChanged: (v) => setD(() => enabled = v),
+            ),
+          ]),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消')),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('保存')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+    final name = nameCtrl.text.trim();
+    if (name.isEmpty) {
+      TopToast.show(context, '分类名不能为空');
+      return;
+    }
+    if (existing == null) {
+      await api.addInject(name, contentCtrl.text, enabled: enabled);
+    } else {
+      await api.updateInject(existing['id'] as String, {
+        'name': name,
+        'content': contentCtrl.text,
+        'enabled': enabled,
+      });
+    }
+    if (!mounted) return;
+    setState(() {});
+    TopToast.show(context, '已保存注入分类');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final uaOn = cfg(['prompts', 'ua_enabled'], true) as bool;
+    final uaText = cfg(['prompts', 'ua_text'], 'AGN2.0/mobile') as String;
+    final toolsOn = cfg(['prompts', 'tools_enabled'], true) as bool;
+    final sysOn = cfg(['prompts', 'system_enabled'], true) as bool;
+    final personaOn = cfg(['prompts', 'persona_enabled'], true) as bool;
+    final profileOn = cfg(['prompts', 'user_profile_enabled'], false) as bool;
+    final profileText = cfg(['prompts', 'user_profile_text'], '') as String;
+    final injectOn = cfg(['prompts', 'inject_enabled'], true) as bool;
+    return _SubScaffold(
+      title: '提示词',
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _secLabel('提示词注入链（按顺序拼接为最终系统提示词）'),
+          _secNote('用户UA → 工具提示词 → 系统提示词 → 角色卡 → 用户人设 → 手动注入 → 用户消息'),
+          _swTile('1 · 用户 UA', '注入用户代理信息（下方文本可自定义）', uaOn,
+              (v) => patch({'prompts': {'ua_enabled': v}})),
+          if (uaOn)
+            _txtField('UA 文本', 'AGN2.0/mobile', uaText,
+                (v) => patch({'prompts': {'ua_text': v}})),
+          _swTile('2 · 工具提示词', '按当前可用工具（终端/工作区等）生成使用说明',
+              toolsOn, (v) => patch({'prompts': {'tools_enabled': v}})),
+          _swTile('3 · 系统提示词', '注入下方编辑的系统提示词', sysOn,
+              (v) => patch({'prompts': {'system_enabled': v}})),
+          _swTile('4 · 角色卡', '注入当前会话绑定的角色卡设定', personaOn,
+              (v) => patch({'prompts': {'persona_enabled': v}})),
+          _swTile('5 · 用户人设', '注入用户画像文本', profileOn,
+              (v) => patch({'prompts': {'user_profile_enabled': v}})),
+          if (profileOn)
+            _txtField('用户人设', '例：我是安卓开发者，喜欢简洁直接的回答…',
+                profileText, (v) => patch({'prompts': {'user_profile_text': v}}),
+                maxLines: 3),
+          _swTile('6 · 手动注入', '按分类注入下方管理的自定义提示词', injectOn,
+              (v) => patch({'prompts': {'inject_enabled': v}})),
+          const SizedBox(height: 6),
+          _secLabel('可用变量（ 同款，注入内容/系统提示词中皆可用）'),
+          _secNote('{{cur_date}} {{model_id}} {{model_name}} {{locale}} '
+              '{{timezone}} {{system_version}} {{device_info}} {{battery_level}} '
+              '{{nickname}} {{char}} {{user}}'),
+          _secLabel('系统提示词（System Prompt）'),
+          TextField(
+            controller: _ctrl,
+            maxLines: 8,
+            enabled: _loaded,
+            style: TextStyle(fontSize: 13, height: 1.5, color: AppC.fg),
+            decoration: InputDecoration(
+              hintText: '定义 AI 的身份、语气与行为边界…',
+              hintStyle: TextStyle(fontSize: 12, color: Colors.grey[600]),
+              filled: true,
+              fillColor: AppC.card2,
+              enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: AppC.border)),
+              focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: Brand.primary)),
+            ),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Brand.primary,
+                foregroundColor: Colors.black,
+              ),
+              onPressed: () {
+                patch({'agent': {'system_prompt': _ctrl.text}});
+                TopToast.show(context, '提示词已保存');
+              },
+              child: const Text('保存系统提示词'),
+            ),
+          ),
+          const SizedBox(height: 6),
+          _secLabel('手动注入分类（类名 + 内容，可增删改）'),
+          for (final inj in api.injects)
+            Card(
+              color: AppC.card2,
+              margin: const EdgeInsets.only(bottom: 8),
+              child: ListTile(
+                dense: true,
+                leading: Icon(Icons.note_add_outlined,
+                    size: 18,
+                    color: inj['enabled'] == true
+                        ? Brand.primary
+                        : Colors.grey),
+                title: Text('${inj['name']}',
+                    style: TextStyle(
+                        fontSize: 13,
+                        color: inj['enabled'] == true ? AppC.fg : AppC.fg3)),
+                subtitle: Text(
+                  '${inj['content'] ?? ''}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, color: AppC.fg2),
+                ),
+                trailing: PopupMenuButton<String>(
+                  icon: Icon(Icons.more_vert,
+                      size: 18, color: AppC.fg2),
+                  onSelected: (v) async {
+                    if (v == 'edit') {
+                      _showInjectDialog(inj);
+                    } else if (v == 'toggle') {
+                      await api.updateInject(
+                          inj['id'] as String,
+                          {'enabled': !(inj['enabled'] == true)});
+                      if (mounted) setState(() {});
+                    } else if (v == 'delete') {
+                      await api.deleteInject(inj['id'] as String);
+                      if (mounted) setState(() {});
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: 'edit', child: Text('编辑')),
+                    PopupMenuItem(
+                        value: 'toggle',
+                        child: Text('启用/停用')),
+                    PopupMenuItem(value: 'delete', child: Text('删除')),
+                  ],
+                ),
+              ),
+            ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Brand.primary,
+                side: BorderSide(color: Brand.primary),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                textStyle: const TextStyle(fontSize: 12),
+              ),
+              onPressed: _showInjectDialog,
+              icon: const Icon(Icons.add, size: 16),
+              label: const Text('添加注入分类'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// v1.4.11：Skills 和插件管理页（开放 v1.4.1 置灰入口）。
+/// - Skills tab：技能=提示词包，从内置仓库/本地文件/URL 三源加载（右下角
+///   + 按钮），加载后默认关闭，开启后注入 system 提示词生效。
+/// - 插件 tab：内置扩展插件（后端工具组开关），默认开启，关闭后对应工具
+///   不可用。
+class _SkillsPage extends StatefulWidget {
+  final AgnApi api;
+  const _SkillsPage({required this.api});
+  @override
+  State<_SkillsPage> createState() => _SkillsPageState();
+}
+
+class _SkillsPageState extends State<_SkillsPage>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tab = TabController(length: 2, vsync: this);
+  List<SkillInfo>? _skills;
+  List<Map<String, dynamic>>? _plugins;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // tab 切换时刷新 FAB 显隐（技能 tab 才显示 + 加载按钮）
+    _tab.addListener(() {
+      if (mounted) setState(() {});
+    });
+    _reload();
+  }
+
+  Future<void> _reload() async {
+    final sk = widget.api.getSkills();
+    final pl = widget.api.getPlugins();
+    final s = await sk;
+    final p = await pl;
+    if (mounted) {
+      setState(() {
+        _skills = s;
+        _plugins = p;
+      });
+    }
+  }
+
+  Future<void> _toggleSkill(SkillInfo s, bool v) async {
+    final ok = await widget.api.toggleSkill(s.name, v);
+    if (!mounted) return;
+    if (ok) {
+      TopToast.show(
+          context, v ? '「${s.name}」已启用（对下一轮对话生效）' : '「${s.name}」已关闭');
+      await _reload();
+    } else {
+      TopToast.show(context, '保存失败，请检查后端连接');
+    }
+  }
+
+  Future<void> _deleteSkill(SkillInfo s) async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除技能', style: TextStyle(fontSize: 15)),
+        content: Text('确定删除「${s.name}」？', style: const TextStyle(fontSize: 13)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text('删除', style: TextStyle(color: AppC.err))),
+        ],
+      ),
+    );
+    if (yes != true) return;
+    try {
+      await widget.api.deleteSkill(s.name);
+      if (mounted) TopToast.show(context, '已删除「${s.name}」');
+    } catch (e) {
+      if (mounted) TopToast.show(context, '删除失败: $e');
+    }
+    _reload();
+  }
+
+  // ---------- 三源加载 ----------
+
+  Future<void> _showLoadSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppC.sheet,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 10),
+            ListTile(
+              leading: Icon(Icons.inventory_2_outlined, color: Brand.primary),
+              title: const Text('从仓库加载', style: TextStyle(fontSize: 14)),
+              subtitle: const Text('内置技能库，按需安装', style: TextStyle(fontSize: 11.5)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _loadFromRepo();
+              },
+            ),
+            ListTile(
+              leading: Icon(Icons.folder_open_outlined, color: Brand.primary),
+              title: const Text('从本地文件加载', style: TextStyle(fontSize: 14)),
+              subtitle: const Text('支持 .md / .json / .txt 技能文件',
+                  style: TextStyle(fontSize: 11.5)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _loadFromFile();
+              },
+            ),
+            ListTile(
+              leading: Icon(Icons.link_outlined, color: Brand.primary),
+              title: const Text('从 URL 加载', style: TextStyle(fontSize: 14)),
+              subtitle: const Text('输入 https 链接下载技能文件',
+                  style: TextStyle(fontSize: 11.5)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _loadFromUrl();
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 内置仓库列表 → 点选安装（upsert，默认关闭）
+  Future<void> _loadFromRepo() async {
+    setState(() => _busy = true);
+    List<SkillInfo> repo;
+    try {
+      repo = await widget.api.getSkillRepo();
+    } catch (e) {
+      if (mounted) TopToast.show(context, '仓库加载失败: $e');
+      setState(() => _busy = false);
+      return;
+    }
+    setState(() => _busy = false);
+    if (!mounted) return;
+    final installed = (_skills ?? []).map((s) => s.name).toSet();
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppC.sheet,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(14),
+              child: Text('内置技能仓库',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+            ),
+            for (final s in repo)
+              ListTile(
+                title: Text(s.name, style: const TextStyle(fontSize: 13.5)),
+                subtitle: Text(s.description, style: const TextStyle(fontSize: 11.5)),
+                trailing: installed.contains(s.name)
+                    ? const Text('已安装',
+                        style: TextStyle(fontSize: 11, color: Colors.grey))
+                    : Icon(Icons.download_outlined, size: 20, color: Brand.primary),
+                onTap: () async {
+                  try {
+                    await widget.api.addSkill(
+                        name: s.name,
+                        desc: s.description,
+                        prompt: s.prompt,
+                        source: 'repo');
+                    if (ctx.mounted) {
+                      Navigator.pop(ctx);
+                      TopToast.show(this.context,
+                          '「${s.name}」已加载（默认关闭，开启后生效）');
+                    }
+                    _reload();
+                  } catch (e) {
+                    if (ctx.mounted) TopToast.show(this.context, '加载失败: $e');
+                  }
+                },
+              ),
+            const SizedBox(height: 10),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 本地文件 → 解析 → 确认入库
+  Future<void> _loadFromFile() async {
+    try {
+      final f = await FilePicker.pickFile(
+          type: FileType.custom, allowedExtensions: ['md', 'json', 'txt']);
+      if (f == null || !mounted) return;
+      final raw = await File(f.path!).readAsString();
+      await _confirmAndInstall(raw, f.name, 'file');
+    } catch (e) {
+      if (mounted) TopToast.show(context, '读取失败: $e');
+    }
+  }
+
+  /// URL 下载 → 解析 → 确认入库
+  Future<void> _loadFromUrl() async {
+    final ctrl = TextEditingController();
+    final url = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('从 URL 加载技能', style: TextStyle(fontSize: 15)),
+        content: TextField(
+          controller: ctrl,
+          keyboardType: TextInputType.url,
+          style: const TextStyle(fontSize: 13),
+          decoration: const InputDecoration(
+              hintText: 'https://…/skill.md',
+              hintStyle: TextStyle(fontSize: 12)),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('下载')),
+        ],
+      ),
+    );
+    if (url == null || url.isEmpty || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final req = await HttpClient().getUrl(Uri.parse(url));
+      final resp = await req.close();
+      if (resp.statusCode != 200) {
+        throw 'HTTP ${resp.statusCode}';
+      }
+      final raw = await resp.transform(utf8.decoder).join();
+      if (mounted) setState(() => _busy = false);
+      await _confirmAndInstall(raw, url.split('/').last, 'url');
+    } catch (e) {
+      if (mounted) {
+        setState(() => _busy = false);
+        TopToast.show(context, '下载失败: $e');
+      }
+    }
+  }
+
+  /// 解析技能文件并弹确认框（预填名字/描述/正文，可改后入库）
+  Future<void> _confirmAndInstall(String raw, String fallbackName, String source) async {
+    String name = fallbackName;
+    String desc = '';
+    var body = raw.trim();
+    // .json：{name, desc, prompt}
+    if (fallbackName.toLowerCase().endsWith('.json')) {
+      try {
+        final j = jsonDecode(raw);
+        if (j is Map) {
+          name = (j['name'] ?? fallbackName).toString();
+          desc = (j['desc'] ?? j['description'] ?? '').toString();
+          body = (j['prompt'] ?? j['content'] ?? '').toString();
+        }
+      } catch (_) {}
+    } else {
+      // Markdown frontmatter（--- name: … desc: … ---）或首个 # 标题
+      if (body.startsWith('---')) {
+        final end = body.indexOf('\n---', 3);
+        if (end > 0) {
+          final fm = body.substring(3, end);
+          body = body.substring(end + 4).trim();
+          for (final line in fm.split('\n')) {
+            final i = line.indexOf(':');
+            if (i <= 0) continue;
+            final k = line.substring(0, i).trim();
+            final v = line.substring(i + 1).trim();
+            if (k == 'name') name = v;
+            if (k == 'desc' || k == 'description') desc = v;
+          }
+        }
+      }
+      final h1 = RegExp(r'^#\s+(.+)$', multiLine: true).firstMatch(body);
+      if (h1 != null && name == fallbackName) name = h1.group(1)!.trim();
+      if ((desc.isEmpty)) {
+        final firstPara = body
+            .split('\n\n')
+            .firstWhere((p) => p.trim().isNotEmpty && !p.startsWith('#'),
+                orElse: () => '')
+            .replaceAll('\n', ' ')
+            .trim();
+        if (firstPara.length <= 60) desc = firstPara;
+      }
+    }
+    if (!mounted) return;
+    final nameCtrl = TextEditingController(text: name == fallbackName && name.isEmpty ? '未命名技能' : name);
+    final descCtrl = TextEditingController(text: desc);
+    final bodyCtrl = TextEditingController(text: body);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('加载技能', style: TextStyle(fontSize: 15)),
+        content: SizedBox(
+          width: 360,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                style: const TextStyle(fontSize: 13),
+                decoration: const InputDecoration(
+                    labelText: '名字', labelStyle: TextStyle(fontSize: 12)),
+              ),
+              TextField(
+                controller: descCtrl,
+                style: const TextStyle(fontSize: 13),
+                decoration: const InputDecoration(
+                    labelText: '描述（可选）', labelStyle: TextStyle(fontSize: 12)),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 180,
+                child: TextField(
+                  controller: bodyCtrl,
+                  maxLines: null,
+                  expands: true,
+                  style: const TextStyle(fontSize: 12),
+                  decoration: const InputDecoration(
+                      labelText: '技能正文（启用后注入对话）',
+                      labelStyle: TextStyle(fontSize: 12),
+                      alignLabelWithHint: true),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          FilledButton(
+              style: FilledButton.styleFrom(
+                  backgroundColor: Brand.primary,
+                  foregroundColor: Colors.white),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('加载（默认关闭）')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    if (bodyCtrl.text.trim().isEmpty) {
+      TopToast.show(context, '技能正文为空，未加载');
+      return;
+    }
+    try {
+      await widget.api.addSkill(
+          name: nameCtrl.text.trim().isEmpty ? '未命名技能' : nameCtrl.text.trim(),
+          desc: descCtrl.text.trim(),
+          prompt: bodyCtrl.text,
+          source: source);
+      if (mounted) TopToast.show(context, '技能已加载（默认关闭，开启后生效）');
+      _reload();
+    } catch (e) {
+      if (mounted) TopToast.show(context, '加载失败: $e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final loading = _skills == null || _plugins == null;
+    return _SubScaffold(
+      title: 'Skills和插件',
+      body: loading
+          ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+          : Column(
+              children: [
+                // 上方 tab 栏：技能 / 插件
+                TabBar(
+                  controller: _tab,
+                  labelColor: Brand.primary,
+                  unselectedLabelColor: AppC.fg3,
+                  indicatorColor: Brand.primary,
+                  labelStyle:
+                      const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                  unselectedLabelStyle: const TextStyle(fontSize: 13.5),
+                  dividerColor: Colors.transparent,
+                  tabs: const [
+                    Tab(text: '技能 Skills'),
+                    Tab(text: '插件'),
+                  ],
+                ),
+                Expanded(
+                  child: TabBarView(
+                    controller: _tab,
+                    children: [
+                      _buildSkillsTab(),
+                      _buildPluginsTab(),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+      // 右下角加号：三源加载入口（仅技能 tab 展示）
+      floatingActionButton: _tab.index == 0
+          ? FloatingActionButton(
+              heroTag: 'skillsFab',
+              backgroundColor: Brand.primary,
+              foregroundColor: Colors.white,
+              onPressed: _busy ? null : _showLoadSheet,
+              child: _busy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.add),
+            )
+          : null,
+    );
+  }
+
+  Widget _buildSkillsTab() {
+    final skills = _skills!;
+    if (skills.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.extension_outlined, size: 40, color: AppC.fg3),
+            const SizedBox(height: 10),
+            Text('暂无技能',
+                style: TextStyle(fontSize: 13.5, color: AppC.fg2)),
+            const SizedBox(height: 4),
+            Text('点右下角 + 从仓库、本地文件或 URL 加载',
+                style: TextStyle(fontSize: 11.5, color: AppC.fg3)),
+          ],
+        ),
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        _secNote('技能 = 提示词包。加载后默认关闭；开启后正文注入每轮对话的'
+            '系统提示词。仅注入技能正文，不注入任何角色自述。'),
+        const SizedBox(height: 4),
+        for (final s in skills)
+          Card(
+            color: AppC.card2,
+            margin: const EdgeInsets.only(bottom: 10),
+            child: ListTile(
+              title: Row(
+                children: [
+                  Flexible(
+                    child: Text(s.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppC.fg)),
+                  ),
+                  const SizedBox(width: 6),
+                  _sourceBadge(s.source),
+                ],
+              ),
+              subtitle: s.description.isEmpty
+                  ? null
+                  : Text(s.description,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: AppC.fg3)),
+              trailing: SizedBox(
+                width: 92,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    Switch(
+                        value: s.enabled,
+                        activeColor: Brand.primary,
+                        onChanged: (v) => _toggleSkill(s, v)),
+                    GestureDetector(
+                      onTap: () => _deleteSkill(s),
+                      child: Icon(Icons.delete_outline,
+                          size: 19, color: AppC.fg3),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _sourceBadge(String source) {
+    final (label, color) = switch (source) {
+      'repo' => ('仓库', const Color(0xFF4ADE80)),
+      'url' => ('URL', const Color(0xFF93C5FD)),
+      'file' => ('本地', const Color(0xFFFBBF24)),
+      _ => ('', Colors.grey),
+    };
+    if (label.isEmpty) return const SizedBox.shrink();
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.12),
+        borderRadius: BorderRadius.circular(50),
+        border: Border.all(color: color.withOpacity(0.5), width: 0.8),
+      ),
+      child: Text(label, style: TextStyle(fontSize: 9.5, color: color)),
+    );
+  }
+
+  Widget _buildPluginsTab() {
+    final plugins = _plugins!;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        _secNote('内置扩展插件 = AI 工具组开关。关闭后 AI 调用对应工具会收到'
+            '"未启用"说明；重新开启即恢复。'),
+        const SizedBox(height: 4),
+        for (final p in plugins)
+          Card(
+            color: AppC.card2,
+            margin: const EdgeInsets.only(bottom: 10),
+            child: ListTile(
+              title: Text((p['name'] ?? '') as String,
+                  style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppC.fg)),
+              subtitle: Text((p['desc'] ?? '') as String,
+                  style: TextStyle(fontSize: 11.5, color: AppC.fg3)),
+              trailing: Switch(
+                value: p['enabled'] == true,
+                activeColor: Brand.primary,
+                onChanged: (v) async {
+                  try {
+                    await widget.api.togglePlugin(p['id'] as String, v);
+                    if (mounted) {
+                      TopToast.show(context,
+                          '「${p['name']}」已${v ? '开启' : '关闭'}');
+                    }
+                    _reload();
+                  } catch (e) {
+                    if (mounted) TopToast.show(context, '保存失败: $e');
+                  }
+                },
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// v1.4.2：工具执行确认门控——写操作/设备操控类工具
+/// 执行前弹窗确认（允许/拒绝/本会话总是允许），防止 AI 未经允许改文件/操控设备。
+class _ToolConfirmPage extends StatefulWidget {
+  final AgnApi api;
+  const _ToolConfirmPage({required this.api});
+  @override
+  State<_ToolConfirmPage> createState() => _ToolConfirmPageState();
+}
+
+class _ToolConfirmPageState extends State<_ToolConfirmPage> with _Cfg {
+  @override
+  AgnApi get api => widget.api;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = cfg(['agent', 'tool_confirm'], true) as bool;
+    return _SubScaffold(
+      title: '工具执行确认',
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _swTile('写操作需要确认', 'AI 调用终端命令、文件写入/删除、设备操控等工具时，'
+              '先弹窗征求你的同意', on, (v) => patch({'agent': {'tool_confirm': v}})),
+          const SizedBox(height: 8),
+          Text('需要确认的工具：terminal/execute_shell（终端命令）、'
+                  'write_file/delete_file/move_file/mkdir 等（文件写操作）、'
+                  'open_app/press_key/input_text/tap/swipe（设备操控）、notify。',
+              style: TextStyle(fontSize: 12, color: AppC.fg3, height: 1.6)),
+          const SizedBox(height: 8),
+          Text('确认弹窗提供三个选项：允许（仅本次）、本会话总是允许（当前会话'
+                  '内不再询问该工具）、拒绝（工具将收到拒绝说明，AI 不会执行）。',
+              style: TextStyle(fontSize: 12, color: AppC.fg3, height: 1.6)),
+        ],
+      ),
+    );
+  }
+}
+
+class _TerminalPage extends StatefulWidget {
+  final AgnApi api;
+  const _TerminalPage({required this.api});
+  @override
+  State<_TerminalPage> createState() => _TerminalPageState();
+}
+
+class _TerminalPageState extends State<_TerminalPage> with _Cfg {
+  @override
+  AgnApi get api => widget.api;
+
+  // v1.4.12：Termux 安装状态（进入页面探测一次）
+  bool? _termuxInstalled;
+
+  @override
+  void initState() {
+    super.initState();
+    SystemChannel.isAppInstalled('com.termux')
+        .then((v) => mounted ? setState(() => _termuxInstalled = v) : null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final font = cfg(['terminal', 'font_size'], 13) as int;
+    final scrollback = cfg(['terminal', 'scrollback'], 2000) as int;
+    final cwd = cfg(['terminal', 'cwd'], '~/workspace') as String;
+    // v1.4.12：终端模式默认**内置终端**；选 Termux 时如实显示安装状态与
+    // 生效条件（未安装→要求下载；已安装→须开启 allow-external-apps）
+    final mode = (cfg(['terminal', 'mode'], 'builtin') as String);
+    final termuxMode = mode == 'termux';
+    return _SubScaffold(
+      title: '终端设置',
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _secLabel('终端来源'),
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(
+                  value: 'builtin',
+                  label: Text('内置终端（默认）', style: TextStyle(fontSize: 12))),
+              ButtonSegment(
+                  value: 'termux',
+                  label: Text('Termux', style: TextStyle(fontSize: 12))),
+            ],
+            selected: {termuxMode ? 'termux' : 'builtin'},
+            onSelectionChanged: (s) {
+              patch({'terminal': {'mode': s.first}});
+              setState(() {});
+            },
+          ),
+          const SizedBox(height: 8),
+          if (!termuxMode)
+            _secNote('当前使用 App 内置终端：命令由内嵌 agn-server 在沙箱工作区内'
+                '真实执行（bash/sh），历史与输出不经过外部 App。')
+          else ...[
+            _secNote('AI 执行的命令将转发到 Termux App 中运行。生效条件：'),
+            Text(
+              _termuxInstalled == null
+                  ? '正在检测 Termux 安装状态…'
+                  : _termuxInstalled == true
+                      ? '· 已安装 Termux ✓\n· 还须在 Termux 中执行 '
+                          'echo "allow-external-apps=true" >> ~/.termux/termux.properties '
+                          '并重启 Termux，否则转发会被拒绝（届时自动改用内置终端）'
+                      : '· 未检测到 Termux——请先下载安装 Termux；'
+                          '未安装期间 AGN 自动使用内置终端执行命令',
+              style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.6,
+                  color: _termuxInstalled == true ? AppC.ok : AppC.warn),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () async {
+                await SystemChannel.openApp('com.android.vending');
+              },
+              icon: const Icon(Icons.download_outlined, size: 16),
+              label: const Text('打开应用商店下载 Termux',
+                  style: TextStyle(fontSize: 12)),
+            ),
+          ],
+          _secLabel('显示'),
+          _sliderNum('字体大小', font, 8, 22, 7, 'pt',
+              (v) => patch({'terminal': {'font_size': v}})),
+          _sliderNum('回滚缓冲行数', scrollback, 500, 20000, 8, '行',
+              (v) => patch({'terminal': {'scrollback': v}})),
+          _secLabel('环境'),
+          _txtField('默认工作目录', '~/workspace', cwd,
+              (v) => patch({'terminal': {'cwd': v}})),
+          _secNote('命令在此目录下执行（相对工作区根目录，仅限沙箱内的路径生效）。'),
+        ],
+      ),
+    );
+  }
+}
+
+class _WebUIPage extends StatefulWidget {
+  final AgnApi api;
+  const _WebUIPage({required this.api});
+  @override
+  State<_WebUIPage> createState() => _WebUIPageState();
+}
+
+class _WebUIPageState extends State<_WebUIPage> with _Cfg {
+  @override
+  AgnApi get api => widget.api;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = cfg(['server', 'webui_enabled'], true) as bool;
+    // 真实地址：内嵌服务固定监听 127.0.0.1:11828（回环），WebUI 挂在根路径
+    final url = api.baseUrl;
+    return _SubScaffold(
+      title: 'WebUI配置',
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          SwitchListTile(
+            value: on,
+            activeColor: Brand.primary,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('启用 WebUI', style: TextStyle(fontSize: 14)),
+            subtitle: Text(
+                on ? '浏览器可访问内置 WebUI' : '已关闭，根路径返回 404',
+                style: TextStyle(fontSize: 11, color: Colors.grey[600])),
+            onChanged: (v) => patch({'server': {'webui_enabled': v}}),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            color: AppC.card2,
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                          on ? Icons.public : Icons.public_off,
+                          size: 18,
+                          color: on ? Brand.primary : Colors.grey),
+                      const SizedBox(width: 8),
+                      const Text('服务地址',
+                          style: TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.w600)),
+                      const Spacer(),
+                      Text(on ? '运行中' : '已停止',
+                          style: TextStyle(
+                              fontSize: 11,
+                              color: on
+                                  ? AppC.ok
+                                  : AppC.err)),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0D0D0D),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFF262626)),
+                    ),
+                    child: SelectableText(url,
+                        style: TextStyle(
+                            fontSize: 13,
+                            fontFamily: 'monospace',
+                            color: Brand.primary)),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                      '内置 WebUI（会话列表 + 聊天）由本机回环服务直接提供，仅监听 127.0.0.1:11828，同一局域网的其它设备无法访问，也无需配置端口。',
+                      style: TextStyle(
+                          fontSize: 11, color: Colors.grey[600], height: 1.6)),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Brand.primary,
+                      side: const BorderSide(color: Color(0xFF3A3A3A)),
+                    ),
+                    icon: const Icon(Icons.copy, size: 16),
+                    label: const Text('复制地址'),
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: url));
+                      if (context.mounted) {
+                        TopToast.show(context, '地址已复制');
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text('API 文档：GET $url/api/status · WS $url/ws',
+              style: TextStyle(fontSize: 11, color: Colors.grey[600])),
+        ],
+      ),
+    );
+  }
+}
+
+class _TokenStatsPage extends StatefulWidget {
+  final AgnApi api;
+  const _TokenStatsPage({required this.api});
+  @override
+  State<_TokenStatsPage> createState() => _TokenStatsPageState();
+}
+
+class _TokenStatsPageState extends State<_TokenStatsPage> with _Cfg {
+  Map<String, dynamic>? _stats;
+
+  @override
+  AgnApi get api => widget.api;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.api.getStats().then((st) {
+      if (mounted) setState(() => _stats = st);
+    });
+  }
+
+  /// 按统计粒度过滤用量流水，返回窗口内的 (输入, 输出, 请求数)
+  ({int prompt, int completion, int requests}) _windowed(
+      List<dynamic> log, String gran) {
+    if (gran == 'all') {
+      final st = _stats!;
+      return (
+        prompt: (st['total_prompt_tokens'] as num?)?.toInt() ?? 0,
+        completion: (st['total_completion_tokens'] as num?)?.toInt() ?? 0,
+        requests: (st['total_requests'] as num?)?.toInt() ?? 0,
+      );
+    }
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final weekAgo = today.subtract(const Duration(days: 6));
+    var p = 0, c = 0, n = 0;
+    for (final e in log) {
+      if (e is! Map) continue;
+      final t = (e['t'] ?? '').toString().replaceAll('T', ' ');
+      final d = DateTime.tryParse(t.length >= 10 ? t.substring(0, 10) : t);
+      if (d == null) continue;
+      final inWindow = gran == 'daily'
+          ? d == today
+          : (d.isAfter(weekAgo.subtract(const Duration(days: 1))) &&
+              d.isBefore(today.add(const Duration(days: 1))));
+      if (!inWindow) continue;
+      p += (e['p'] as num?)?.toInt() ?? 0;
+      c += (e['c'] as num?)?.toInt() ?? 0;
+      n++;
+    }
+    return (prompt: p, completion: c, requests: n);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final st = _stats;
+    final gran = cfg(['stats', 'granularity'], 'all') as String;
+    final resetNew = cfg(['stats', 'reset_on_new_chat'], false) as bool;
+    final warn = cfg(['stats', 'warn_threshold'], 0) as int;
+    return _SubScaffold(
+      title: 'Token统计',
+      body: st == null
+          ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+          : ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                _secLabel('统计粒度'),
+                _chips([('all', '累计'), ('daily', '按日'), ('weekly', '按周')],
+                    gran, (v) {
+                  patch({'stats': {'granularity': v}});
+                  setState(() {}); // 立即按新粒度重算
+                }),
+                if (gran != 'all' && ((st['usage_log'] as List?) ?? []).isEmpty)
+                  _secNote('当前没有可分时段统计的用量流水（发几条消息后即可按日/按周查看）。'),
+                Builder(builder: (ctx) {
+                  final w = _windowed(
+                      (st['usage_log'] as List?) ?? const [], gran);
+                  return Column(
+                    children: [
+                      for (final row in [
+                        ('输入 tokens', w.prompt),
+                        ('输出 tokens', w.completion),
+                        ('合计 tokens', w.prompt + w.completion),
+                        ('请求数', w.requests),
+                      ])
+                        Card(
+                          color: AppC.card2,
+                          margin: const EdgeInsets.only(bottom: 8),
+                          child: ListTile(
+                            dense: true,
+                            title: Text(row.$1,
+                                style: const TextStyle(fontSize: 13)),
+                            trailing: Text('${row.$2}',
+                                style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: Brand.primary)),
+                          ),
+                        ),
+                    ],
+                  );
+                }),
+                Card(
+                  color: AppC.card2,
+                  margin: const EdgeInsets.only(bottom: 8),
+                  child: ListTile(
+                    dense: true,
+                    title: const Text('本次会话 tokens',
+                        style: TextStyle(fontSize: 13)),
+                    subtitle: Text(
+                        resetNew ? '新对话时自动归零' : '自本次启动累计',
+                        style: TextStyle(
+                            fontSize: 11, color: Colors.grey[600])),
+                    trailing: Text('${widget.api.sessionTokens}',
+                        style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: Brand.primary)),
+                  ),
+                ),
+                if (warn > 0 &&
+                    ((st['total_tokens'] as num?)?.toInt() ?? 0) >= warn)
+                  Card(
+                    color: const Color(0xFF3A2A12),
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.warning_amber_rounded,
+                          size: 18, color: Color(0xFFFFC107)),
+                      title: Text('累计用量已达 ${st['total_tokens']} tokens，'
+                          '超过提醒阈值 $warn',
+                          style: const TextStyle(
+                              fontSize: 12, color: Color(0xFFFFE0B2))),
+                    ),
+                  ),
+                _secLabel('统计偏好'),
+                _swTile('新会话清零当前会话统计', '开启后点「新对话」时本次会话计数归零（累计不变）',
+                    resetNew, (v) {
+                  patch({'stats': {'reset_on_new_chat': v}});
+                  setState(() {});
+                }),
+                _sliderNum('用量提醒阈值', warn, 0, 1000000, 10,
+                    warn == 0 ? '（关闭）' : 'tokens',
+                    (v) => patch({'stats': {'warn_threshold': v}})),
+                _secNote('累计用量达到阈值后，统计页与聊天页顶部会给出提醒（0=关闭）。'),
+                const SizedBox(height: 12),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppC.err,
+                    side: const BorderSide(color: Color(0xFF8A2F2F)),
+                  ),
+                  onPressed: () async {
+                    final ok = await widget.api.resetStats();
+                    if (!mounted) return;
+                    if (!ok) {
+                      TopToast.show(context, '清零失败（本地模式无服务端统计）');
+                      return;
+                    }
+                    final st = await widget.api.getStats();
+                    if (!mounted) return;
+                    setState(() => _stats = st);
+                    TopToast.show(context, '统计已清零');
+                  },
+                  child: const Text('清零统计'),
+                ),
+              ],
+            ),
+    );
+  }
+}
+

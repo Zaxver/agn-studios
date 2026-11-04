@@ -1,0 +1,2237 @@
+/// AGN Server —— LLM 真实代理
+/// 从 Key 池按提供商轮换可用 Key，调用 OpenAI 兼容 /chat/completions（SSE 流式），
+/// 转换为前端事件协议（text_chunk / reasoning / done.thinking / usage）。
+/// 无可用 Key / 上游全失败时推送 error 事件（v1.2.0 起不回退演示流）。
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:archive/archive_io.dart';
+
+import 'skill_repo.dart';
+import 'store.dart';
+
+/// v1.4.1：安全取 config 嵌套 map——defaultConfig 的嵌套字面量推断为
+/// Map<String, Object>，const {} 为 Map<dynamic, dynamic>，直接
+/// `as Map<String, dynamic>` 在全新安装（未走 JSON round-trip）时必崩
+/// （实测：上游失败: type '_Map<dynamic, dynamic>' is not a subtype...）。
+Map<String, dynamic> _cfgMap(dynamic v) =>
+    v is Map<String, dynamic> ? v : (v is Map ? Map<String, dynamic>.from(v) : <String, dynamic>{});
+
+
+class _NoMockOverrides extends HttpOverrides {
+  // 不 override createHttpClient：基类默认返回未经 override 的真实 client
+}
+
+class LlmService {
+  LlmService(this.store);
+
+  final Store store;
+  /// v1.3.0：调试器等级（前端 chat 请求携带，工具调用按此提权）
+  /// normal=应用权限；shizuku/dhizuku=免 root 提权（App 侧执行）；root=su
+  String debugLevel = 'normal';
+  /// v1.4.0：前端环境快照（提示词变量 {{battery_level}}/{{device_info}} 等取值来源）
+  Map<String, dynamic> clientEnv = {};
+  /// v1.4.0：前端工作区/终端状态（未绑定/未配置时禁用对应工具）
+  bool workspaceBound = false;
+  bool terminalReady = false;
+  /// v1.4.0：原生能力桥接（后端工具 → 前端 MethodChannel 执行）。chat.dart 注入。
+  Future<Map<String, dynamic>> Function(String tool, Map<String, dynamic> args)?
+      bridge;
+  /// v1.4.8：终端回显（AI 执行的命令/输出 → 前端终端页显示）。chat.dart 注入。
+  void Function(String cmd, String output)? terminalLogger;
+  /// 终端模式：termux = AI 命令经 RUN_COMMAND 转发 Termux 执行；
+  /// builtin = 服务端进程内执行（工作区沙箱）。chat.dart 注入（config.terminal.mode）。
+  String terminalMode = 'builtin';
+
+
+  /// v1.4.0：有效工作区目录 = 用户绑定目录（外部存储）或默认内部 workspace
+  String get workspaceDir {
+    final bp =
+        ((store.config['workspace'] ?? const {})['bind_path'] ?? '') as String;
+    if (bp.isNotEmpty && Directory(bp).existsSync()) return bp;
+    return '${store.dataDir}/workspace';
+  }
+
+  HttpClient? _client;
+
+  /// flutter_test 的 TestWidgetsFlutterBinding 会把全进程 HttpOverrides 换成
+  /// _MockHttpOverrides（一切 HttpClient 返回 400）。App 内嵌本 server 的
+  /// widget 测试需要真实调用上游 —— 这里用 zone-local 空 override 逃逸；
+  /// 生产环境 HttpOverrides.current == null，零副作用。
+  HttpClient get _http => _client ??= HttpOverrides.runZoned<HttpClient>(
+        () => HttpClient()..connectionTimeout = const Duration(seconds: 8),
+        createHttpClient: (ctx) => _NoMockOverrides().createHttpClient(ctx),
+      );
+
+  /// v1.4.2 路由游标（路由游标推进语义）：路由成功 +1，
+  /// 与排序键组合实现「轮换-跳过冷却-按策略排序」。
+  int _routeCursor = 0;
+
+  /// 选一个可用 Key（状态 available；同一提供商内轮换）。
+  /// 冷却到期自动恢复可用（cdUntil 时间戳，ms epoch）。
+  /// v1.4.2：完整路由策略引擎——config.gateway.strategy.sort 最多 3 个
+  /// 排序键（A 成功率/B rpm/C tpm/D 首字延迟/K 综合可用度），游标轮换 +
+  /// 稳定排序（空排序 = 旧按使用次数轮换，北向兼容）。
+  Map<String, dynamic>? _pickKey(String prov) {
+    _recoverCooling();
+    var pool = store.keys
+        .where((k) => k['status'] == 'available' && k['prov'] == prov)
+        .toList();
+    if (pool.isEmpty) {
+      // 没有匹配提供商的 Key，退而求其次用任意可用 Key
+      pool = store.keys.where((k) => k['status'] == 'available').toList();
+      if (pool.isEmpty) return null;
+    }
+    final g = _cfgMap(store.config['gateway']);
+    final st = _cfgMap(g['strategy']);
+    final sorts = [
+      for (final s in (st['sort'] as List? ?? const [])) s.toString()
+    ].take(3).toList();
+    // D1 游标轮换：先 rotate 再稳定排序
+    final n = pool.length;
+    final rotated = [for (var i = 0; i < n; i++) pool[(i + _routeCursor) % n]];
+    final idxd = [for (var i = 0; i < rotated.length; i++) (i, rotated[i])];
+    idxd.sort((a, b) {
+      for (final s in sorts) {
+        final c = _sortScore(s, a.$2).compareTo(_sortScore(s, b.$2));
+        if (c != 0) return c;
+      }
+      return a.$1.compareTo(b.$1); // 索引兜底 = 稳定
+    });
+    final k = idxd.first.$2;
+    k['req'] = (k['req'] as int) + 1; // 记录使用次数（轮换依据）
+    store.markDirty();
+    return k;
+  }
+
+  /// 排序键分数（分数小者优先）。综合可用度排序键（A-K 子集）：
+  /// A 成功率高优先 / B rpm 占用低优先 / C tpm 占用低优先 /
+  /// D 首字延迟低优先 / K 综合可用度（平滑成功率×容量余量）高优先
+  double _sortScore(String sortKey, Map<String, dynamic> k) {
+    final ok = (k['ok'] ?? 0) as int;
+    final fail = (k['fail'] ?? 0) as int;
+    switch (sortKey) {
+      case 'A':
+        return (ok + fail == 0) ? 0 : -(ok / (ok + fail));
+      case 'B':
+        return ((k['rpm'] ?? 0) as num?)?.toDouble() ?? 0;
+      case 'C':
+        return ((k['tpm'] ?? 0) as num?)?.toDouble() ?? 0;
+      case 'D':
+        return ((k['tftt'] ?? 0) as num?)?.toDouble() ?? 1e9;
+      case 'K':
+        final sr = (ok + fail == 0) ? 0.8 : (ok + 2.0) / (ok + fail + 4.0);
+        final util = ((k['util'] ?? 0) as num?)?.toDouble() ?? 0;
+        return -(sr * (1 - util).clamp(0.05, 1.0));
+      default:
+        return 0;
+    }
+  }
+
+  /// Key 成功记分（ok 计数 + 首字延迟滑动均值），供策略排序键 A/D/K
+  void _noteKeyOk(String kid, int? tfttMs) {
+    for (final k in store.keys) {
+      if (k['kid'] != kid) continue;
+      k['ok'] = ((k['ok'] ?? 0) as int) + 1;
+      if (tfttMs != null && tfttMs > 0) {
+        final prev = ((k['tftt'] ?? 0) as num?)?.toDouble() ?? 0;
+        final cnt = ((k['tfttN'] ?? 0) as int?) ?? 0;
+        k['tftt'] = (prev * cnt + tfttMs) / (cnt + 1);
+        k['tfttN'] = cnt + 1;
+      }
+      store.markDirty();
+      break;
+    }
+  }
+
+  /// 冷却到期恢复：cdUntil <= now 的 cooling Key 回 available。
+  /// v1.4.2：invalid（401/403/配额耗尽隔离）同样到期恢复（30s 后给重试机会）。
+  void _recoverCooling() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final k in store.keys) {
+      if ((k['status'] == 'cooling' || k['status'] == 'invalid') &&
+          (k['cdUntil'] as num?)?.toInt() != null &&
+          (k['cdUntil'] as num).toInt() <= now) {
+        k['status'] = 'available';
+        k['cdUntil'] = null;
+        k['lastErr'] = '';
+        store.markDirty();
+        store.log('info', 'key', 'Key ${k['kid']} 冷却/隔离到期，恢复可用');
+      }
+    }
+  }
+
+  /// 标记 Key 冷却。
+  /// v1.4.2：冷却分类——
+  /// · 401/403（或 body 鉴权错误）→ invalid 30s 隔离（v1.4.8 定稿）
+  /// · 429 → Retry-After 头 → per-key cdDur → 全局 cooldown；body 含
+  ///   quota/余额耗尽 → invalid 30s
+  /// · 408 / 5xx → 5s 短冷却
+  /// · 网络错误（无状态码）→ 5s
+  /// · 其他 → 全局默认
+  void _coolKey(Map<String, dynamic> key, String err,
+      {int? statusCode, String? retryAfter, String body = ''}) {
+    final g = _cfgMap(store.config['gateway']);
+    final globalCd = ((g['cooldown'] ?? 30) as num).toInt();
+    final lower = '$err $body'.toLowerCase();
+    var status = 'cooling';
+    int cd;
+    if (statusCode == 401 ||
+        statusCode == 403 ||
+        lower.contains('invalid api key') ||
+        lower.contains('unauthorized') ||
+        lower.contains('authentication') ||
+        lower.contains('api key not valid')) {
+      status = 'invalid';
+      cd = 30; // v1.4.8：30min → 30s（验收定稿：单 Key 用户隔离过久无法重试）
+    } else if (statusCode == 429) {
+      if (lower.contains('quota') ||
+          lower.contains('余额') ||
+          lower.contains('balance') ||
+          lower.contains('欠费') ||
+          lower.contains('exhausted')) {
+        status = 'invalid';
+        cd = 30;
+      } else if (retryAfter != null && int.tryParse(retryAfter) != null) {
+        cd = int.parse(retryAfter).clamp(1, 900);
+      } else {
+        cd = ((key['cdDur'] ?? globalCd) as num).toInt();
+      }
+    } else if (statusCode == 408 || (statusCode != null && statusCode >= 500)) {
+      cd = 5;
+    } else if (statusCode == null) {
+      cd = 5; // 网络错误/超时
+    } else {
+      cd = globalCd;
+    }
+    key['status'] = status;
+    key['cdDur'] = cd;
+    key['cdUntil'] = DateTime.now().millisecondsSinceEpoch + cd * 1000;
+    key['lastErr'] = err;
+    key['fail'] = ((key['fail'] ?? 0) as int) + 1;
+    store.markDirty();
+  }
+
+  /// 技能是否启用（调试器权限页真实控制；未登记的技能默认放行）
+  bool _skillOn(String name) {
+    final sk = store.skills.where((s) => s['name'] == name).firstOrNull;
+    return sk == null || sk['enabled'] == true;
+  }
+
+  Map<String, dynamic>? _providerOf(String prov) {
+    for (final p in store.providers) {
+      if (p['name'] == prov) return p;
+    }
+    return store.providers.isNotEmpty ? store.providers.first : null;
+  }
+
+  /// v1.4.0：提示词变量替换（rikkahub 同款占位符，前端 env 快照提供动态值）
+  String resolveVars(String text, {String? model}) {
+    final env = clientEnv;
+    return text
+        .replaceAll('{{cur_date}}', _now())
+        .replaceAll('{{model_id}}', model ?? '')
+        .replaceAll('{{model_name}}', model ?? '')
+        .replaceAll('{{locale}}', (env['locale'] ?? 'zh-CN').toString())
+        .replaceAll('{{timezone}}', (env['timezone'] ?? 'Asia/Shanghai').toString())
+        .replaceAll('{{system_version}}', (env['system_version'] ?? '').toString())
+        .replaceAll('{{device_info}}', (env['device_info'] ?? '').toString())
+        .replaceAll('{{battery_level}}', (env['battery_level'] ?? '').toString())
+        .replaceAll('{{nickname}}', (env['nickname'] ?? 'user').toString())
+        .replaceAll('{{user}}', (env['nickname'] ?? 'user').toString())
+        .replaceAll('{{char}}', (env['char'] ?? 'assistant').toString());
+  }
+
+  /// 组装 system 提示词（v1.4.0 注入链，每段可开关）：
+  /// UA 行 → 工具调用提示词 → 系统提示词 → 角色卡 → 用户人设 → 手动注入
+  String buildSystem({Map<String, dynamic>? persona, bool search = false, String? userQuery, String? model}) {
+    final agent = _cfgMap(store.config['agent']);
+    final pr = _cfgMap(store.config['prompts']);
+    bool on(String k) => pr[k] != false;
+    final parts = <String>[];
+    // 1. UA（一句话，如 AGN2.0/mobile）
+    if (on('ua_enabled') && (pr['ua_text'] ?? '').toString().isNotEmpty) {
+      parts.add('[${pr['ua_text']}]');
+    }
+    // 2. 工具调用提示词（tools_enabled 开关）
+    if (on('tools_enabled') && (agent['tools_enabled'] ?? true) == true) {
+      parts.add(_toolsPrompt());
+    }
+    // 3. 系统提示词（设置内）
+    if (on('system_enabled')) {
+      final sys = (agent['system_prompt'] ?? '') as String;
+      if (sys.isNotEmpty) parts.add(resolveVars(sys, model: model));
+    }
+    // 4. 角色卡提示词（角色卡扩展字段拼接）
+    if (on('persona_enabled') && persona != null) {
+      final pb = StringBuffer();
+      final cs = (persona['character_setting'] ?? persona['prompt'] ?? '') as String;
+      final adv = (persona['advanced_custom_prompt'] ?? '') as String;
+      final desc = (persona['desc'] ?? '') as String;
+      if (cs.isNotEmpty) pb.write('【角色设定】${resolveVars(cs, model: model)}\n');
+      if (desc.isNotEmpty) pb.write('【角色简介】$desc\n');
+      if (adv.isNotEmpty) pb.write('【附加引导】${resolveVars(adv, model: model)}');
+      if (pb.isNotEmpty) parts.add('【角色卡：${persona['name']}】\n${pb.toString().trim()}');
+    }
+    // 5. 用户人设提示词
+    if (on('user_profile_enabled') &&
+        (pr['user_profile_text'] ?? '').toString().isNotEmpty) {
+      parts.add('【用户人设】${resolveVars(pr['user_profile_text'] as String, model: model)}');
+    }
+    // 6. 手动注入提示词（分类，逐条开关）
+    if (on('inject_enabled')) {
+      for (final inj in store.injects) {
+        if (inj['enabled'] == false) continue;
+        final c = (inj['content'] ?? '').toString();
+        if (c.isEmpty) continue;
+        parts.add('【注入：${inj['name']}】${resolveVars(c, model: model)}');
+      }
+    }
+    // Waifu（v1.4.9：selfie 开关接通——此前设置页可开关但注入链从未读取）
+    final g = _cfgMap(store.config['general']);
+    if (g['waifu'] == true) {
+      final w = _cfgMap(store.config['waifu']);
+      parts.add('【Waifu 模式】用更亲密陪伴的语气回复。'
+          '${(w['strip_punctuation'] == true) ? '少用标点。' : ''}'
+          '${(w['emoticons'] == true) ? '按情绪自然插入颜文字（如 (≧ω≦)、QAQ）。' : ''}'
+          '${(w['selfie'] == true) ? '用户要求照片/自拍时，用一段生动的文字描述你此刻的自拍（不出真实图片）。' : ''}'
+          '${(w['appearance_desc'] ?? '').isNotEmpty ? '外观：${w['appearance_desc']}。' : ''}'
+          '${(w['custom_prompt'] ?? '').isNotEmpty ? (w['custom_prompt'] as String) : ''}');
+    }
+    // 相关长期记忆注入（关键词命中，最多 5 条；memory 技能关闭时不注入）
+    final mem = _skillOn('memory') ? relevantMemories(userQuery) : '';
+    if (mem.isNotEmpty) {
+      parts.add('【长期记忆】以下是与当前对话相关的记忆，请在合适时遵循：\n$mem');
+    }
+    if (search) {
+      parts.add(_skillOn('web-search')
+          ? '【联网搜索】已启用：回答前可参考搜索结果，并注明来源。'
+          : '【联网搜索】用户请求了搜索，但搜索技能当前被禁用，请如实告知无法联网。');
+    }
+    // v1.4.11：技能注入（Skills 页从仓库/本地文件/URL 加载，开启后生效）。
+    // 注意：只注入用户自行加载的技能正文——不带任何"我是××"式的角色
+    // 自述提示词，模型人设完全由角色卡/系统提示词控制。
+    final onSkills = store.skills
+        .where((s) =>
+            s['enabled'] == true &&
+            (s['prompt'] ?? '').toString().trim().isNotEmpty)
+        .toList();
+    if (onSkills.isNotEmpty) {
+      parts.add('【已启用技能】\n${onSkills.map((s) => '«${s['name']}»'
+          '${(s['desc'] ?? '').toString().isNotEmpty ? '（${s['desc']}）' : ''}\n'
+          '${s['prompt']}').join('\n\n')}');
+    }
+    return parts.join('\n\n');
+  }
+
+  /// v1.4.0：工具调用提示词（随工具清单生成，模型据此选择工具）
+  String _toolsPrompt() {
+    final caps = <String>[];
+    if (terminalReady) {
+      caps.add('- terminal/execute_shell：在工作区执行 shell 命令'
+          '${debugLevel == 'root' ? '（root 提权可用）' : ''}');
+    } else {
+      caps.add('- （终端未配置，终端类工具不可用；请提示用户先在设置中配置终端）');
+    }
+    if (workspaceBound) {
+      caps.add('- 文件工具：read_file/write_file/edit_file/list_files/find_files/'
+          'grep_search/create_file/delete_file/move_file/copy_file/make_directory/'
+          'file_exists/file_info/zip_files/unzip_files（作用于绑定的工作区）');
+    } else {
+      caps.add('- （未绑定工作区，文件类工具不可用；请提示用户先绑定工作区）');
+    }
+    caps.add('- calculate：数学表达式计算');
+    caps.add('- http_request：发起 HTTP 请求（GET/POST/PUT/DELETE）');
+    caps.add('- 记忆：save_memory（重要信息随时落库）/ query_memory / delete_memory');
+    caps.add('- 角色卡：list_character_cards / get_character_card / set_active_character_card');
+    caps.add('- 会话：list_chats / get_chat_messages / create_new_chat / update_chat_title');
+    caps.add('- 设备（经 App 桥接）：device_info / battery_status / clipboard_read / '
+        'clipboard_write / show_toast / notify / press_key / open_app / list_installed_apps');
+    caps.add('- 动作结束或用户要求停止时，不要滥用工具。');
+    return '【工具调用】你可以调用以下工具完成任务：\n${caps.join('\n')}';
+  }
+
+  /// 记忆检索：按关键词重叠度取相关记忆（真实读取记忆库）
+  String relevantMemories(String? query) {
+    if (query == null || query.trim().isEmpty || store.memories.isEmpty) return '';
+    String norm(String s) =>
+        s.replaceAll(RegExp(r'[\s，。！？、；：""''（）()【】\[\]<>《》~·…—\-_/\\.,!?;:"\']'), ' ')
+            .toLowerCase();
+    final qs = norm(query).split(' ').where((w) => w.length >= 2).toSet();
+    if (qs.isEmpty) return '';
+    final scored = <(int, Map<String, dynamic>)>[];
+    for (final m in store.memories) {
+      final content = norm((m['content'] ?? '') as String);
+      if (content.isEmpty) continue;
+      var score = 0;
+      for (final w in qs) {
+        if (content.contains(w)) score += w.length;
+      }
+      if (score > 0) scored.add((score, m));
+    }
+    scored.sort((a, b) => b.$1.compareTo(a.$1));
+    return scored
+        .take(5)
+        .map((e) => '- ${(e.$2['content'] as String)}')
+        .join('\n');
+  }
+
+  /// 真实联网搜索（DuckDuckGo HTML，取前 5 条摘要；失败静默返回空）。
+  /// web-search 技能被禁用时直接返回空（权限页真实生效）。
+  Future<String> webSearch(String query) async {
+    if (!_skillOn('web-search')) {
+      store.log('warn', 'search', '搜索技能已禁用，跳过联网搜索');
+      return '';
+    }
+    try {
+      final uri = Uri.parse(
+          'https://html.duckduckgo.com/html/?q=${Uri.encodeQueryComponent(query)}');
+      final req = await _http.getUrl(uri);
+      req.headers.set('user-agent', 'Mozilla/5.0 (AGN-Server)');
+      final res = await req.close().timeout(const Duration(seconds: 6));
+      if (res.statusCode != 200) return '';
+      final html = await res.transform(utf8.decoder).join();
+      final re = RegExp(
+          r'<a[^>]*class="result__a"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</a>',
+          multiLine: true,
+          dotAll: true);
+      String clean(String s) => s
+          .replaceAll(RegExp(r'<[^>]+>'), '')
+          .replaceAll('&amp;', '&')
+          .replaceAll('&quot;', '"')
+          .replaceAll('&#x27;', "'")
+          .trim();
+      final lines = <String>[];
+      for (final m in re.allMatches(html).take(5)) {
+        lines.add('- ${clean(m.group(1)!)}：${clean(m.group(2)!)}');
+      }
+      store.log('info', 'search', '搜索「$query」→ ${lines.length} 条结果');
+      return lines.join('\n');
+    } catch (e) {
+      store.log('warn', 'search', '搜索失败: $e');
+      return '';
+    }
+  }
+
+  /// 流式对话：优先真实 LLM，失败按 config.gateway.max_retry 换 Key 重试，
+  /// 全部失败回退演示。[isCancelled] 非空且返回 true 时中断（用户点了停止）。
+  /// v1.4.0：IP 限流自动检测——第一个 key 429 后，下一个 key 若在 3s 内也 429，
+  /// 判定按 IP 限流，该提供商全部 Key 进入冷却不再发请求。
+  Future<void> streamChat({
+    required String convId,
+    required String content,
+    required String model,
+    String? effort,
+    bool search = false,
+    Map<String, dynamic>? persona,
+    List<String> attachments = const [],
+    bool Function()? isCancelled,
+    required void Function(Map<String, dynamic>) onEvent,
+    Future<Map<String, dynamic>> Function(String tool, Map<String, dynamic> args)?
+        bridge,
+    // v1.4.5：重发/重新生成标记——原 user 消息仍在会话中，跳过落库
+    // （旧实现会把同一句话再落一条，表现为"重发后消息变两条"）
+    bool skipUserTurn = false,
+  }) async {
+    this.bridge = bridge ?? this.bridge;
+    // v1.2.5：前端首条消息的 conversation_id 为空 → 由后端负责建会话，并
+    // 在 done 事件回传真实 id。此前前端拿不到新会话 id，done 后无法重取
+    // （表现为消息不刷新、工具调用卡片被"吞掉"）。
+    if (convId.isEmpty) {
+      convId = (store.createConversation('')['id'] ?? '') as String;
+    }
+    // v1.4.2：用户消息在请求开始即落库（幂等）；v1.4.5：重发时跳过
+    if (!skipUserTurn) {
+      store.appendUserTurn(convId, content, attachments: attachments);
+    }
+    if (isCancelled != null && isCancelled()) {
+      onEvent({'type': 'done', 'content': '', 'cancelled': true,
+        'conversation_id': convId});
+      return;
+    }
+    // 1. 搜索上下文（真实）
+    var searchCtx = '';
+    if (search) {
+      onEvent({'type': 'status', 'state': 'searching', 'message': '正在联网搜索…'});
+      searchCtx = await webSearch(content);
+    }
+    // 2. 路由 Key + 提供商（失败换 Key 重试，次数取 config.gateway.max_retry）
+    final modelInfo = store.models
+        .where((m) => m['id'] == model)
+        .map(_cfgMap)
+        .firstOrNull;
+    // v1.4.5：无提供商/无模型目录时不再硬编码"网关"（验收：提示文案
+    // 不应显示不存在的提供商）——提供商列表为空时用空串，错误文案随之分流
+    final provName = (modelInfo?['prov'] ??
+            (store.providers.isNotEmpty
+                ? store.providers.first['name']
+                : ''))
+        as String;
+    final g = _cfgMap(store.config['gateway']);
+    final maxRetry = ((g['max_retry'] ?? 3) as num).toInt().clamp(1, 10);
+    final ipDetect = (g['ip_detect'] ?? true) == true;
+    final tried = <String>{};
+    Object? lastErr;
+    var netAttempt = 0; // 网络类失败重试计数（不换 Key）
+    DateTime? first429At; // v1.4.0：IP 限流检测锚点
+
+    for (var attempt = 0; attempt < maxRetry; attempt++) {
+      if (isCancelled != null && isCancelled()) {
+        onEvent({'type': 'done', 'content': '', 'cancelled': true,
+          'conversation_id': convId});
+        return;
+      }
+      // v1.4.0：该提供商被判定按 IP 限流 → 不再逐 Key 尝试，直接提示等待
+      if (store.isIpLimited(provName)) {
+        final until = store.ipLimitedUntil[provName] ?? 0;
+        final remain =
+            ((until - DateTime.now().millisecondsSinceEpoch) / 1000).ceil();
+        onEvent({
+          'type': 'error',
+          'message': '「$provName」检测到按 IP 限流（多个 Key 同步触发 rpm），'
+              '已进入全提供商冷却，约 $remain 秒后自动恢复。',
+        });
+        return;
+      }
+      var key = _pickKeyUntried(provName, tried);
+      // 全部 Key 冷却中：按「全冷却最长等待」轮询等待恢复
+      if (key == null) {
+        final hold = ((g['hold'] ?? 120) as num).toInt().clamp(0, 600);
+        if (hold > 0 && _hasCoolingKeys()) {
+          store.log('info', 'llm', '全部 Key 冷却中，等待恢复（最长 ${hold}s）');
+          final deadline = DateTime.now().add(Duration(seconds: hold));
+          while (DateTime.now().isBefore(deadline)) {
+            await Future.delayed(const Duration(seconds: 2));
+            _recoverCooling();
+            key = _pickKeyUntried(provName, tried);
+            if (key != null) break;
+            if (isCancelled != null && isCancelled()) {
+              onEvent({'type': 'done', 'content': '', 'cancelled': true});
+              return;
+            }
+          }
+        }
+      }
+      if (key == null) break;
+      tried.add(key['kid'] as String);
+      final prov = _providerOf(provName);
+      try {
+        await _streamFromProvider(
+          base: (prov?['base'] ?? '') as String,
+          apiKey: (key['realKey'] ?? '') as String,
+          kid: (key['kid'] ?? '') as String,
+          model: model,
+          effort: effort,
+          convId: convId,
+          content: content,
+          searchCtx: searchCtx,
+          persona: persona,
+          attachments: attachments,
+          isCancelled: isCancelled,
+          onEvent: onEvent,
+        );
+        // v1.4.2：路由成功 → 游标推进（路由游标语义）
+        _routeCursor++;
+        return;
+      } on _Cancelled catch (c) {
+        // v1.2.2：停止生成也要保留已生成的部分内容（落库 + 推给前端）。
+        // v1.4.2：① 落库走 appendAssistantTurn（用户消息已在请求开始落库）；
+        // ② done 只发一次且带 cancelled（旧实现 _finish 发 done（无 cancelled）
+        // + 这里再发一个 cancelled done —— 前端提示两遍「已停止生成」）；
+        // ③ 已执行的工具调用一并落库（旧实现取消丢工具卡片）。
+        final partial = c.partial;
+        if (partial.isNotEmpty || (c.toolCalls?.isNotEmpty ?? false)) {
+          final u = {
+            'prompt_tokens': content.length + 18,
+            'completion_tokens': partial.length,
+            'total_tokens': content.length + partial.length + 18,
+          };
+          await _finish(convId, content, partial, c.thinking, u, onEvent,
+              attachments: attachments, toolCalls: c.toolCalls,
+              cancelled: true, parts: c.parts);
+        } else {
+          // 部分内容与工具都为空：只通知取消（用户消息已落库，不再整条被吞）
+          onEvent({
+            'type': 'done', 'content': '', 'cancelled': true,
+            'conversation_id': convId,
+          });
+        }
+        return;
+      } catch (e) {
+        lastErr = e;
+        store.log('warn', 'llm',
+            '上游调用失败（$model@$provName key=${key['kid']}，第 ${attempt + 1}/$maxRetry 次）: $e');
+        // v1.4.0：IP 限流检测——本 key 429 记锚点，下一个 key 3s 内也 429 →
+        // 判定按 IP 限制（单 key 限流换 key 就能绕开；换 key 还 429 说明是 IP）
+        final s = e.toString();
+        if (ipDetect && (s.contains('HTTP 429') || s.contains('429'))) {
+          final now = DateTime.now();
+          if (first429At != null &&
+              now.difference(first429At).inSeconds <= 3) {
+            final cd = ((g['cooldown'] ?? 30) as num).toInt();
+            store.markIpLimited(provName, cd);
+            onEvent({
+              'type': 'error',
+              'message': '「$provName」判定为按 IP 限流：Key ${tried.first} 与 '
+                  '${key['kid']} 在 3 秒内先后触发 rpm，同源 Key 全部冷却 ${cd}s。'
+                  '冷却结束自动恢复，无需手动处理。',
+            });
+            return;
+          }
+          first429At ??= now;
+        }
+        // v1.2.1：网络类失败（连接/超时/5xx）先原地重试，红色「重试中[i/5]」
+        if (_isNetworkError(e) && netAttempt < _maxNetRetry) {
+          netAttempt++;
+          onEvent({
+            'type': 'status',
+            'state': 'retrying',
+            'message': '重试中[$netAttempt/$_maxNetRetry]',
+            'retry': {'i': netAttempt, 'total': _maxNetRetry, 'kind': 'net'},
+          });
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+          attempt--; // 网络重试不消耗 Key 轮换额度
+          continue;
+        }
+        // v1.4.2：冷却分类——从错误文本解析状态码与 Retry-After
+        final es = e.toString();
+        final scm = RegExp(r'HTTP (\d{3})').firstMatch(es);
+        final ra = RegExp(r'[Rr]etry-[Aa]fter["\s:]+(\d+)').firstMatch(es)?.group(1);
+        _coolKey(key, '上游失败: $e',
+            statusCode: scm != null ? int.parse(scm.group(1)!) : null,
+            retryAfter: ra);
+        // v1.4.2：换 Key 轮换统计（客户端无感的上游失败，按提供商计数）
+        store.addRotation(provName);
+        // v1.2.1：把重试进度推给前端（Key 冷却轮换 = 黄色「重试中…[i/n]」）
+        if (attempt + 1 < maxRetry) {
+          onEvent({
+            'type': 'status',
+            'state': 'retrying',
+            'message': '重试中…[${attempt + 1}/$maxRetry]'
+                '（已试 ${tried.length}/${_keyCount(provName)} 个 Key）',
+            'retry': {
+              'i': attempt + 1,
+              'total': maxRetry,
+              'kind': 'key',
+              'tried': tried.length,
+              'keys': _keyCount(provName),
+            },
+          });
+        }
+      }
+    }
+    if (lastErr != null) {
+      // 上游全部失败（含 Key 冷却耗尽）→ 明确报错，不再回退演示流。
+      // 诚实失败优于假回复：用户需要知道上游不可用，而不是收到编造的回答。
+      // v1.4.8：Key 数按**实际尝试过的不同 Key** 统计（旧文案用 maxRetry——
+      // 只配 1 个 Key 也提示"3 个 Key"，验收反馈）。
+      store.log('warn', 'llm', '上游调用失败 → 返回错误（不回退演示流）');
+      final keyPart = tried.length <= 1 ? '' : '（已尝试 ${tried.length} 个 Key）';
+      onEvent({
+        'type': 'error',
+        'message': '上游调用失败$keyPart：$lastErr\n'
+            '请检查 API Key 与提供商 base 地址，或稍后重试。',
+      });
+      return;
+    }
+
+    // 无任何可用 Key → 明确报错
+    // v1.4.5：没有任何提供商时不显示提供商名（验收：此时不该出现
+    // "网关"及「」符号）
+    onEvent({
+      'type': 'error',
+      'message': provName.isEmpty
+          ? '未配置可用 Key：请先到「API Key」页添加提供商与 Key 后再对话。'
+          : '未配置可用 Key：请到「API Key」页为提供商「$provName」添加 Key 后再对话。',
+    });
+  }
+
+  /// 是否存在冷却中的 Key
+  bool _hasCoolingKeys() =>
+      store.keys.any((k) => k['status'] == 'cooling');
+
+  /// 选一个未尝试过的可用 Key
+  Map<String, dynamic>? _pickKeyUntried(String prov, Set<String> tried) {
+    final k = _pickKey(prov);
+    if (k == null) return null;
+    if (tried.contains(k['kid'] as String)) {
+      // 换下一个可用 Key（按使用次数轮换）
+      _recoverCooling();
+      final pool = store.keys
+          .where((e) =>
+              e['status'] == 'available' &&
+              !tried.contains(e['kid'] as String))
+          .toList()
+        ..sort((a, b) => (a['req'] as int).compareTo(b['req'] as int));
+      if (pool.isEmpty) return null;
+      final next = pool.first;
+      next['req'] = (next['req'] as int) + 1;
+      store.markDirty();
+      return next;
+    }
+    return k;
+  }
+
+  Future<void> _streamFromProvider({
+    required String base,
+    required String apiKey,
+    required String kid,
+    required String model,
+    required String? effort,
+    required String convId,
+    required String content,
+    required String searchCtx,
+    required Map<String, dynamic>? persona,
+    List<String> attachments = const [],
+    bool Function()? isCancelled,
+    required void Function(Map<String, dynamic>) onEvent,
+    // 工具调用第二轮：上游要求的 follow-up 消息（assistant tool_calls + tool 结果）
+    List<Map<String, dynamic>>? followUpMessages,
+    List<Map<String, dynamic>>? toolCallsSoFar,
+    int round = 0,
+    // v1.4.2：前轮已生成的文本（取消时 partial 需跨轮累积）
+    String prevText = '',
+    // v1.4.12：有序内容块（thinking/text/tool 按时间序），跨轮累积、
+    // 落库与 done 事件携带——前端按序渲染，多个思考/工具块不再互相覆盖
+    List<Map<String, dynamic>>? partsSoFar,
+  }) async {
+    final parts = partsSoFar ?? <Map<String, dynamic>>[];
+    onEvent({'type': 'status', 'state': 'generating', 'message': '正在生成回复...'});
+    final t0 = DateTime.now(); // 首 token 计时起点
+    int? ttftMs;
+    final agent = _cfgMap(store.config['agent']);
+    final modelInfo = store.models
+        .where((m) => m['id'] == model)
+        .map(_cfgMap)
+        .firstOrNull;
+    // 工具调用开关：agent.tools_enabled（默认开；上游不支持时自动降级为普通对话）
+    final toolsEnabled =
+        (agent['tools_enabled'] ?? true) == true && round < _maxToolRounds;
+    // 组消息：system + 历史（按预算裁剪）+ 本条（含搜索结果）
+    // v1.4.0：上下文预算每模型自配（models[].ctx，不给全局选项）；
+    // 自动压缩阈值改百分比（auto_compress.threshold_pct，50-95）
+    final compress =
+        _cfgMap(agent['auto_compress'])['enabled'] != false;
+    final modelCtx = ((modelInfo?['ctx'] ?? 32768) as num).toInt();
+    final pct = (((_cfgMap(agent['auto_compress'])['threshold_pct'] ?? 80)
+                as num)
+            .toDouble()
+            .clamp(50, 95)) /
+        100;
+    final maxCtx = compress ? (modelCtx * pct).toInt() : 1 << 40;
+    final imgTurns = ((agent['image_history_turns'] ?? 5) as num).toInt();
+    final medTurns = ((agent['media_history_turns'] ?? 3) as num).toInt();
+    final history = <Map<String, dynamic>>[];
+    final conv = store.convById(convId);
+    if ((conv?['messages'] as List?) != null) {
+      var budget = maxCtx; // 粗略估算：1 token ≈ 2 字符（中文为主）
+      final all = (conv!['messages'] as List)
+          .cast<Map<String, dynamic>>()
+          .toList()
+          .reversed;
+      // 轮数口径：从最新一条用户消息往前数，第 N 轮之后的图片/媒体附件不再重发
+      var turn = 0;
+      for (final m in all) {
+        final c = (m['content'] ?? '') as String;
+        final cost = c.length ~/ 2 + 8;
+        if (budget - cost < 0) break;
+        budget -= cost;
+        if (m['role'] == 'user') {
+          turn++;
+          final stored = ((m['attachments'] as List?) ?? const [])
+              .map((e) => e.toString())
+              .where((name) =>
+                  File('$workspaceDir/uploads/$name').existsSync())
+              .toList();
+          // 按轮数过滤：图片保留最近 imgTurns 轮，其余媒体保留最近 medTurns 轮
+          final keep = stored.where((name) {
+            final ext = name.split('.').last.toLowerCase();
+            final isImg = ['png', 'jpg', 'jpeg', 'webp', 'gif'].contains(ext);
+            return turn <= (isImg ? imgTurns : medTurns);
+          }).toList();
+          history.insert(0, {
+            'role': 'user',
+            'content': c,
+            if (keep.isNotEmpty) 'attachments': keep,
+          });
+        } else {
+          history.insert(0, {'role': m['role'], 'content': c});
+        }
+      }
+    }
+    final msgs = <Map<String, dynamic>>[
+      if (buildSystem(persona: persona, userQuery: content, model: model).isNotEmpty)
+        {
+          'role': 'system',
+          'content': buildSystem(persona: persona, userQuery: content, model: model)
+        },
+      ...history.map((h) => h['attachments'] == null
+          ? {'role': h['role'], 'content': h['content']}
+          : {
+              'role': h['role'],
+              'content': _userContent(h['content'] as String, '',
+                  (h['attachments'] as List).map((e) => e.toString()).toList())
+            }),
+      {'role': 'user', 'content': _userContent(content, searchCtx, attachments)},
+      ...?followUpMessages,
+    ];
+
+    // 流式开关：general.stream（设置页「流式输出」）真实控制请求模式
+    final g = _cfgMap(store.config['general']);
+    final streamEnabled = g['stream'] != false;
+    final body = jsonEncode({
+      'model': model,
+      'messages': msgs,
+      'stream': streamEnabled,
+      'temperature': agent['temperature'] ?? 0.7,
+      'top_p': agent['top_p'] ?? 0.9,
+      'max_tokens': agent['max_tokens'] ?? 8192,
+      if (effort != null && effort != 'off') 'reasoning_effort': effort,
+      if (streamEnabled) 'stream_options': {'include_usage': true},
+      // v1.2.0：工具调用（OpenAI function calling 协议）
+      if (toolsEnabled) ...{
+        'tools': _toolSchemas(),
+        'tool_choice': 'auto',
+      },
+    });
+
+    final uri = Uri.parse('${base.replaceAll(RegExp(r'/$'), '')}/chat/completions');
+    final req = await _http.postUrl(uri);
+    req.headers.set('content-type', 'application/json');
+    req.headers.set('authorization', 'Bearer $apiKey');
+    req.add(utf8.encode(body));
+    final res = await req.close().timeout(const Duration(seconds: 20));
+    if (res.statusCode != 200) {
+      final err = await res.transform(utf8.decoder).join();
+      // v1.4.0：错误消息保留完整上游响应（截断到 800 字，够定位问题）
+      throw Exception('HTTP ${res.statusCode}: '
+          '${err.length > 800 ? '${err.substring(0, 800)}…' : err}');
+    }
+
+    if (!streamEnabled) {
+      // 非流式：一次性读完整响应体，拆出 reasoning/content/usage 后按同一事件协议推送
+      final raw = await res.transform(utf8.decoder).join();
+      if (isCancelled != null && isCancelled()) {
+        throw const _Cancelled();
+      }
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      final choices = (j['choices'] as List?) ?? const [];
+      if (choices.isEmpty) throw Exception('上游返回空内容');
+      final msg = _cfgMap(choices.first['message']);
+      final rc = msg['reasoning_content'];
+      if (rc is String && rc.isNotEmpty) {
+        ttftMs ??= DateTime.now().difference(t0).inMilliseconds;
+        onEvent({'type': 'reasoning', 'content': rc});
+      }
+      final c = (msg['content'] ?? '') as String;
+      if (c.isNotEmpty) {
+        ttftMs ??= DateTime.now().difference(t0).inMilliseconds;
+        onEvent({'type': 'text_chunk', 'content': c});
+      }
+      if (c.isEmpty) throw Exception('上游返回空内容');
+      final u = j['usage'] != null
+          ? Map<String, dynamic>.from(j['usage'] as Map)
+          : {
+              'prompt_tokens': content.length + 18,
+              'completion_tokens': c.length,
+              'total_tokens': content.length + c.length + 18,
+            };
+      // v1.4.9：非流式同样注入计时（用时/首 token/速度）
+      final durMs = DateTime.now().difference(t0).inMilliseconds;
+      u['duration_ms'] = durMs < 1 ? 1 : durMs;
+      if (ttftMs != null && ttftMs > 0) {
+        u['time_to_first_token_ms'] = ttftMs;
+      }
+      final compTokens = ((u['completion_tokens'] ?? c.length) as num).toInt();
+      if (compTokens > 0 && durMs > 0) {
+        u['tokens_per_second'] =
+            (compTokens * 1000 / durMs * 10).roundToDouble() / 10;
+      }
+      await _finish(convId, content, c, rc is String && rc.isNotEmpty ? rc : null, u,
+          onEvent,
+          attachments: attachments, thinkingMs: ttftMs,
+          // v1.4.12：非流式无时序细节，正文单块
+          parts: [
+            {'kind': 'text', 'text': c}
+          ]);
+      final k0 = store.keys.where((k) => k['kid'] == kid).firstOrNull;
+      if (k0 != null) {
+        k0['lastErr'] = '';
+        if (k0['status'] == 'cooling') {
+          k0['status'] = 'available';
+          k0['cdUntil'] = null;
+        }
+        // v1.4.2：非流式成功同样记分
+        _noteKeyOk(kid, ttftMs);
+        store.markDirty();
+      }
+      return;
+    }
+
+    // SSE 解析 → 事件
+    final thinkingBuf = StringBuffer();
+    final replyBuf = StringBuffer();
+    // tool_calls 增量累积：index → {id, name, arguments}
+    final toolBuf = <int, Map<String, dynamic>>{};
+    Map<String, dynamic>? usage;
+    // v1.4.0：取消轮询——上游长时间不吐 token 时也能在 400ms 内响应停止
+    // （此前 await for 阻塞在等待下一行，停止后要等上游下一个 chunk 才生效）
+    Timer? cancelWatch;
+    if (isCancelled != null) {
+      cancelWatch = Timer.periodic(const Duration(milliseconds: 400), (t) {
+        if (isCancelled()) {
+          t.cancel();
+          try {
+            res.detachSocket().then((s) => s.destroy());
+          } catch (_) {}
+        }
+      });
+    }
+    try {
+      // v1.4.8：是否收到正常结束标记——上游"语速过快"时可能中途断流
+      // （EOF 但没有 [DONE]），旧实现把半截内容当正常完成落库（表现为
+      // 回复静默截断）。现在补上"上游连接提前结束"的标注。
+      var sawDone = false;
+      await for (final line in res
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())) {
+        if (isCancelled != null && isCancelled()) break;
+      if (!line.startsWith('data:')) continue;
+      final data = line.substring(5).trim();
+      if (data == '[DONE]') {
+        sawDone = true;
+        break;
+      }
+      try {
+        final j = jsonDecode(data) as Map<String, dynamic>;
+        if (j['usage'] != null) usage = Map<String, dynamic>.from(j['usage']);
+        final choices = (j['choices'] as List?) ?? const [];
+        if (choices.isEmpty) continue;
+        final delta = _cfgMap(choices.first['delta']);
+        final rc = delta['reasoning_content'];
+        if (rc is String && rc.isNotEmpty) {
+          thinkingBuf.write(rc);
+          _partsAppend(parts, 'thinking', rc);
+          ttftMs ??= DateTime.now().difference(t0).inMilliseconds;
+          onEvent({'type': 'reasoning', 'content': rc});
+        }
+        final c = delta['content'];
+        if (c is String && c.isNotEmpty) {
+          replyBuf.write(c);
+          _partsAppend(parts, 'text', c);
+          ttftMs ??= DateTime.now().difference(t0).inMilliseconds;
+          onEvent({'type': 'text_chunk', 'content': c});
+        }
+        // v1.2.0：工具调用增量（OpenAI delta.tool_calls）
+        final tcs = delta['tool_calls'];
+        if (tcs is List) {
+          for (final tc in tcs) {
+            if (tc is! Map) continue;
+            final idx = (tc['index'] as num?)?.toInt() ?? 0;
+            final e = toolBuf.putIfAbsent(
+                idx, () => {'id': '', 'name': '', 'arguments': ''});
+            if (tc['id'] != null) e['id'] = tc['id'].toString();
+            final fn = tc['function'];
+            if (fn is Map) {
+              if (fn['name'] != null) e['name'] = fn['name'].toString();
+              final args = fn['arguments'];
+              if (args != null) {
+                e['arguments'] = (e['arguments'] as String) + args.toString();
+              }
+            }
+          }
+        }
+      } catch (e) {
+        // v1.4.8：单行解析失败不再静默——记日志（截断问题可归因），
+        // 其余 chunk 照常处理
+        store.log('warn', 'llm',
+            'SSE 单行解析失败已跳过（长度 ${data.length}）: $e');
+      }
+      }
+      // v1.4.8：上游断流（EOF 未收到 [DONE]）——已生成内容照常落库保留，
+      // 但明确标注"内容可能不完整"，不再假装正常完成
+      if (!sawDone) {
+        store.log('warn', 'llm', '上游 SSE 连接提前结束（未收到 [DONE]）');
+        if (replyBuf.isNotEmpty) {
+          const note = '\n\n> ⚠️ 上游连接提前结束，以上内容可能不完整。';
+          replyBuf.write(note);
+          _partsAppend(parts, 'text', note);
+        }
+      }
+    } catch (e) {
+      // 取消轮询 detachSocket 会令 SSE 流报错断开——这是预期路径；
+      // 非取消状态下的真网络错误继续向上抛（换 Key 重试）
+      if (isCancelled == null || !isCancelled()) rethrow;
+    } finally {
+      cancelWatch?.cancel();
+    }
+    // v1.4.0：循环结束后若已取消（或取消轮询中断了流），带 partial 走取消路径
+    if (isCancelled != null && isCancelled()) {
+      throw _Cancelled(
+        // v1.4.2：partial 跨轮累积（prevText=前轮已生成文本），否则多轮工具
+        // 调用场景取消时前端显示的内容会被重取覆盖变少（实测"内容被吞"）
+        partial: '$prevText${replyBuf.toString()}',
+        thinking: thinkingBuf.isEmpty ? null : thinkingBuf.toString(),
+        toolCalls: (toolCallsSoFar == null || toolCallsSoFar.isEmpty)
+            ? null
+            : toolCallsSoFar,
+        parts: parts,
+      );
+    }
+
+    // —— 工具调用：执行并把结果回灌给上游，再取最终回答 ——
+    if (toolBuf.isNotEmpty && (isCancelled == null || !isCancelled())) {
+      final calls = toolBuf.entries.toList()
+        ..sort((a, b) => a.key.compareTo(b.key));
+      final executed = <Map<String, dynamic>>[];
+      final followUp = <Map<String, dynamic>>[
+        {
+          'role': 'assistant',
+          'content': replyBuf.isEmpty ? null : replyBuf.toString(),
+          'tool_calls': [
+            for (final e in calls)
+              {
+                'id': e.value['id'],
+                'type': 'function',
+                'function': {
+                  'name': e.value['name'],
+                  'arguments': e.value['arguments'],
+                },
+              }
+          ],
+        },
+      ];
+      for (final e in calls) {
+        if (isCancelled != null && isCancelled()) break;
+        final name = (e.value['name'] ?? '') as String;
+        final args = _parseArgs((e.value['arguments'] ?? '') as String);
+        // v1.4.0：at = 工具调用发生时已生成的文本长度（前端把卡片插入到该位置）
+        // v1.4.12：跨轮累计——旧实现只算本轮 replyBuf，第二轮起的工具卡 at
+        // 从 0 重算，前端按全局位置插入导致文本"跑到上面去"（实测）
+        final at = prevText.length + replyBuf.length;
+        // v1.4.12：有序 parts 记录工具调用（与 thinking/text 同序列）
+        parts.add({
+          'kind': 'tool',
+          'call': {
+            'id': e.value['id'],
+            'name': name,
+            'arguments': args,
+            'at': at,
+          },
+        });
+        onEvent({
+          'type': 'tool_call',
+          'name': name,
+          'arguments': args,
+          'id': e.value['id'],
+          'at': at,
+        });
+        final res = await _runTool(name, args);
+        // v1.4.0：工具附带的额外事件（switch_persona / switch_conv）实时推给前端
+        if (res['_event'] is Map) {
+          onEvent({
+            ...(res['_event'] as Map).cast<String, dynamic>(),
+          });
+        }
+        parts.last['call']['output'] = res['output'];
+        parts.last['call']['success'] = res['success'] == true;
+        onEvent({
+          'type': 'tool_result',
+          'id': e.value['id'],
+          'name': name,
+          'success': res['success'] == true,
+          'output': res['output'],
+          'at': at,
+        });
+        executed.add({
+          'name': name,
+          'arguments': args,
+          'output': res['output'],
+          'success': res['success'] == true,
+          'at': at,
+        });
+        followUp.add({
+          'role': 'tool',
+          'tool_call_id': e.value['id'],
+          'content': res['output'],
+        });
+      }
+      // 第二轮：带工具结果再问一次上游（流式）
+      return _streamFromProvider(
+        base: base,
+        apiKey: apiKey,
+        kid: kid,
+        model: model,
+        effort: effort,
+        convId: convId,
+        content: content,
+        searchCtx: searchCtx,
+        persona: persona,
+        attachments: attachments,
+        isCancelled: isCancelled,
+        onEvent: onEvent,
+        followUpMessages: followUp,
+        toolCallsSoFar: [
+          ...?toolCallsSoFar,
+          ...executed,
+        ],
+        round: round + 1,
+        // v1.4.2：跨轮累积文本（取消 partial 用）
+        prevText: '$prevText${replyBuf.toString()}',
+        partsSoFar: parts,
+      );
+    }
+
+    var reply = replyBuf.toString();
+    // 取消时保留已生成的部分内容
+    if (reply.isEmpty && (isCancelled == null || !isCancelled())) {
+      throw Exception('上游返回空内容');
+    }
+    // 尾部一次性补齐（避免超大块没推完）
+    final thinking = thinkingBuf.isEmpty ? null : thinkingBuf.toString();
+    final u = usage ??
+        {
+          'prompt_tokens': content.length + 18,
+          'completion_tokens': reply.length,
+          'total_tokens': content.length + reply.length + 18,
+        };
+    // v1.4.9：生成计时注入（落库 + done 事件带给前端——每条消息显示
+    // 用时与 token 速度）。上游 usage 里已有 total/首 token 时以实测覆盖。
+    final durMs = DateTime.now().difference(t0).inMilliseconds;
+    u['duration_ms'] = durMs < 1 ? 1 : durMs;
+    if (ttftMs != null && ttftMs > 0) {
+      u['time_to_first_token_ms'] = ttftMs;
+    }
+    final compTokens = ((u['completion_tokens'] ?? reply.length) as num).toInt();
+    if (compTokens > 0 && durMs > 0) {
+      u['tokens_per_second'] =
+          (compTokens * 1000 / durMs * 10).roundToDouble() / 10;
+    }
+    await _finish(convId, content, reply, thinking, u, onEvent,
+        attachments: attachments,
+        thinkingMs: ttftMs,
+        toolCalls: toolCallsSoFar,
+        parts: parts);
+    // Key 状态刷新：成功 → 已用统计
+    final k = store.keys.where((k) => k['kid'] == kid).firstOrNull;
+    if (k != null) {
+      k['lastErr'] = '';
+      if (k['status'] == 'cooling') {
+        k['status'] = 'available';
+        k['cdUntil'] = null;
+      }
+      // v1.4.2：成功记分（策略排序键 A/D/K 依赖）
+      _noteKeyOk(kid, ttftMs);
+      store.markDirty();
+    }
+  }
+
+  /// 用户消息内容：文本注入 + 图片走 OpenAI vision parts
+  dynamic _userContent(
+      String content, String searchCtx, List<String> attachments) {
+    final textBuf = StringBuffer();
+    if (searchCtx.isNotEmpty) textBuf.write('【搜索结果】\n$searchCtx\n\n');
+    textBuf.write(content);
+    final images = <String>[];
+    final texts = <String>[];
+    for (final a in attachments) {
+      final f = File('$workspaceDir/uploads/$a');
+      if (!f.existsSync()) continue;
+      final ext = a.split('.').last.toLowerCase();
+      if (['png', 'jpg', 'jpeg', 'webp', 'gif'].contains(ext)) {
+        images.add(a);
+      } else {
+        final c = f.readAsStringSync();
+        texts.add('【附件：$a】\n${c.length > 8000 ? c.substring(0, 8000) : c}');
+      }
+    }
+    for (final t in texts) {
+      textBuf.write('\n\n$t');
+    }
+    if (images.isEmpty) return textBuf.toString();
+    // OpenAI vision 格式
+    return [
+      {'type': 'text', 'text': textBuf.toString()},
+      for (final img in images)
+        {
+          'type': 'image_url',
+          'image_url': {
+            'url': 'data:image/${img.split('.').last};base64,'
+                '${base64Encode(File('$workspaceDir/uploads/$img').readAsBytesSync())}',
+          },
+        },
+    ];
+  }
+
+  /// 一次性文本补全（非流式）：总结/标题等功能模型任务专用。
+  /// 无可用 Key 或调用失败返回 null，调用方回退本地启发式。
+  Future<String?> _llmText(String prompt, String model) async {
+    final modelInfo = store.models
+        .where((m) => m['id'] == model)
+        .map(_cfgMap)
+        .firstOrNull;
+    // v1.4.5：同 streamChat——无提供商时不硬编码"网关"
+    final provName = (modelInfo?['prov'] ??
+            (store.providers.isNotEmpty
+                ? store.providers.first['name']
+                : ''))
+        as String;
+    final key = provName.isEmpty ? null : _pickKey(provName);
+    if (key == null) return null;
+    final base = (_providerOf(provName)?['base'] ?? '') as String;
+    if (base.isEmpty) return null;
+    try {
+      final body = jsonEncode({
+        'model': model,
+        'messages': [
+          {'role': 'user', 'content': prompt}
+        ],
+        'stream': false,
+        'temperature': 0.3,
+        'max_tokens': 256,
+      });
+      final uri = Uri.parse('${base.replaceAll(RegExp(r'/$'), '')}/chat/completions');
+      final req = await _http.postUrl(uri);
+      req.headers.set('content-type', 'application/json');
+      req.headers.set('authorization', 'Bearer ${key['realKey']}');
+      req.add(utf8.encode(body));
+      final res = await req.close().timeout(const Duration(seconds: 20));
+      if (res.statusCode != 200) return null;
+      final j =
+          jsonDecode(await res.transform(utf8.decoder).join()) as Map<String, dynamic>;
+      final choices = (j['choices'] as List?) ?? const [];
+      if (choices.isEmpty) return null;
+      final c = _cfgMap(choices.first['message'])['content'];
+      return c is String && c.trim().isNotEmpty ? c.trim() : null;
+    } catch (e) {
+      store.log('warn', 'llm', '功能模型任务失败（$model）: $e');
+      return null;
+    }
+  }
+
+  /// 该提供商下的 Key 总数（重试提示「已试 x/y」用）
+  int _keyCount(String prov) =>
+      store.keys.where((k) => k['prov'] == prov).length;
+
+  /// 网络类失败：连接失败 / 超时 / 上游 5xx —— 可原地重试
+  bool _isNetworkError(Object e) {
+    final s = e.toString().toLowerCase();
+    return e is SocketException ||
+        e is TimeoutException ||
+        s.contains('connection refused') ||
+        s.contains('connection reset') ||
+        s.contains('connection closed') ||
+        s.contains('timed out') ||
+        s.contains('timeout') ||
+        s.contains('socketexception') ||
+        s.contains('http 5') ||
+        s.contains('bad gateway') ||
+        s.contains('service unavailable') ||
+        s.contains('gateway time');
+  }
+
+  /// 工具调用最多几轮（防止上游死循环）
+  static const _maxToolRounds = 4;
+  /// 网络类失败最多重试次数（红色提示 [i/5]）
+  static const _maxNetRetry = 5;
+
+  /// 工具声明（OpenAI function calling 协议）
+  /// v1.4.0：默认工具全集（文件/终端/HTTP/计算/记忆/角色卡/会话/设备桥接）
+  List<Map<String, dynamic>> _toolSchemas() {
+    Map<String, dynamic> fn(String name, String desc, Map<String, dynamic> props,
+        {List<String>? req}) =>
+        {
+          'type': 'function',
+          'function': {
+            'name': name,
+            'description': desc,
+            'parameters': {
+              'type': 'object',
+              'properties': props,
+              if (req != null) 'required': req,
+            },
+          },
+        };
+    final fileNote = '（相对工作区的路径）';
+    return [
+      // —— 文件系统（工作区沙箱）——
+      fn('list_files', '列出目录内容', {
+        'path': {'type': 'string', 'description': '目录路径，默认 .'}
+      }),
+      fn('read_file', '读取文本文件内容', {
+        'path': {'type': 'string', 'description': '文件路径$fileNote'}
+      }, req: ['path']),
+      fn('read_file_part', '读取文件片段', {
+        'path': {'type': 'string', 'description': '文件路径'},
+        'offset': {'type': 'integer', 'description': '起始行（0 起）'},
+        'length': {'type': 'integer', 'description': '读取行数，默认 200'},
+      }, req: ['path']),
+      fn('create_file', '新建文件（已存在则报错）', {
+        'path': {'type': 'string'},
+        'content': {'type': 'string'},
+      }, req: ['path', 'content']),
+      fn('write_file', '写入/覆盖文件', {
+        'path': {'type': 'string'},
+        'content': {'type': 'string'},
+      }, req: ['path', 'content']),
+      fn('edit_file', '精确替换文件内容片段', {
+        'path': {'type': 'string'},
+        'old_string': {'type': 'string'},
+        'new_string': {'type': 'string'},
+      }, req: ['path', 'old_string', 'new_string']),
+      fn('delete_file', '删除文件或目录', {
+        'path': {'type': 'string'}
+      }, req: ['path']),
+      fn('move_file', '移动/重命名', {
+        'from': {'type': 'string'},
+        'to': {'type': 'string'},
+      }, req: ['from', 'to']),
+      fn('copy_file', '复制文件', {
+        'from': {'type': 'string'},
+        'to': {'type': 'string'},
+      }, req: ['from', 'to']),
+      fn('make_directory', '创建目录', {
+        'path': {'type': 'string'}
+      }, req: ['path']),
+      fn('file_exists', '检查文件/目录是否存在', {
+        'path': {'type': 'string'}
+      }, req: ['path']),
+      fn('file_info', '文件元信息（大小/修改时间/类型）', {
+        'path': {'type': 'string'}
+      }, req: ['path']),
+      fn('find_files', '按通配符查找文件', {
+        'pattern': {'type': 'string', 'description': '如 *.dart'},
+        'path': {'type': 'string', 'description': '起始目录，默认 .'},
+      }, req: ['pattern']),
+      fn('grep_search', '按正则搜索文件内容（含上下文行）', {
+        'pattern': {'type': 'string'},
+        'path': {'type': 'string', 'description': '起始目录，默认 .'},
+        'context': {'type': 'integer', 'description': '上下文行数，默认 2'},
+      }, req: ['pattern']),
+      fn('zip_files', '打包文件为 zip', {
+        'paths': {'type': 'array', 'items': {'type': 'string'}},
+        'output': {'type': 'string'},
+      }, req: ['paths', 'output']),
+      fn('unzip_files', '解压 zip 到目录', {
+        'file': {'type': 'string'},
+        'dest': {'type': 'string'},
+      }, req: ['file', 'dest']),
+      fn('download_file', '下载 URL 到工作区', {
+        'url': {'type': 'string'},
+        'path': {'type': 'string', 'description': '保存路径'},
+      }, req: ['url', 'path']),
+      // —— 终端 ——
+      fn('terminal', '在工作区执行 shell 命令（15 秒超时）', {
+        'command': {'type': 'string'}
+      }, req: ['command']),
+      fn('execute_shell', '执行 shell 命令（可指定超时秒数）', {
+        'command': {'type': 'string'},
+        'timeout': {'type': 'integer', 'description': '默认 15 秒'},
+      }, req: ['command']),
+      // —— 通用 ——
+      fn('calculate', '数学表达式计算（+-*/%^ 与函数）', {
+        'expression': {'type': 'string'}
+      }, req: ['expression']),
+      fn('http_request', '发起 HTTP 请求', {
+        'method': {'type': 'string', 'description': 'GET/POST/PUT/DELETE'},
+        'url': {'type': 'string'},
+        'headers': {'type': 'object'},
+        'body': {'type': 'string'},
+      }, req: ['url']),
+      fn('sleep', '等待指定秒数（≤30）', {
+        'seconds': {'type': 'number'}
+      }, req: ['seconds']),
+      // —— 记忆 ——
+      fn('save_memory', '保存重要信息到长期记忆（用户偏好/事实/结论等，随时可用）', {
+        'title': {'type': 'string', 'description': '简短标题'},
+        'content': {'type': 'string'},
+      }, req: ['content']),
+      fn('query_memory', '按关键词检索长期记忆', {
+        'query': {'type': 'string'}
+      }, req: ['query']),
+      fn('delete_memory', '删除一条记忆', {
+        'id': {'type': 'string'}
+      }, req: ['id']),
+      // —— 角色卡 ——
+      fn('list_character_cards', '列出全部角色卡', {}),
+      fn('get_character_card', '查看角色卡详情', {
+        'name': {'type': 'string'}
+      }, req: ['name']),
+      fn('set_active_character_card', '切换当前对话的角色卡', {
+        'name': {'type': 'string'}
+      }, req: ['name']),
+      fn('clear_active_character_card', '清除角色卡（用 default）', {}),
+      // —— 会话管理 ——
+      fn('list_chats', '列出全部会话', {}),
+      fn('find_chat', '按标题关键词查找会话', {
+        'query': {'type': 'string'}
+      }, req: ['query']),
+      fn('get_chat_messages', '读取某会话的消息', {
+        'conv_id': {'type': 'string'},
+        'limit': {'type': 'integer', 'description': '默认 50'},
+      }, req: ['conv_id']),
+      fn('create_new_chat', '新建会话', {
+        'title': {'type': 'string'}
+      }),
+      fn('update_chat_title', '修改会话标题', {
+        'conv_id': {'type': 'string'},
+        'title': {'type': 'string'},
+      }, req: ['conv_id', 'title']),
+      // —— 设备（经 App 原生桥接）——
+      fn('device_info', '设备信息（品牌/型号/系统版本）', {}),
+      fn('battery_status', '电池电量与充电状态', {}),
+      fn('clipboard_read', '读取剪贴板文本', {}),
+      fn('clipboard_write', '写入剪贴板文本', {
+        'text': {'type': 'string'}
+      }, req: ['text']),
+      fn('show_toast', '在设备上弹出 Toast 提示', {
+        'text': {'type': 'string'}
+      }, req: ['text']),
+      fn('notify', '发送系统通知', {
+        'title': {'type': 'string'},
+        'body': {'type': 'string'},
+      }, req: ['title']),
+      fn('press_key', '模拟按键（如 VOLUME_UP/HOME，需无障碍）', {
+        'key': {'type': 'string'}
+      }, req: ['key']),
+      fn('open_app', '启动已安装应用', {
+        'package': {'type': 'string', 'description': '包名或应用名'},
+      }, req: ['package']),
+      fn('list_installed_apps', '列出已安装应用', {}),
+      fn('input_text', '向当前输入框注入文本（需无障碍）', {
+        'text': {'type': 'string'}
+      }, req: ['text']),
+      fn('tap', '模拟点击屏幕坐标（需无障碍）', {
+        'x': {'type': 'integer'},
+        'y': {'type': 'integer'},
+      }, req: ['x', 'y']),
+      fn('swipe', '模拟滑动手势（需无障碍）', {
+        'x1': {'type': 'integer'}, 'y1': {'type': 'integer'},
+        'x2': {'type': 'integer'}, 'y2': {'type': 'integer'},
+      }, req: ['x1', 'y1', 'x2', 'y2']),
+    ];
+  }
+
+  /// v1.4.0：桥接工具执行（发前端 MethodChannel，等待 bridge_result）
+  Future<Map<String, dynamic>> _bridgeTool(
+      String tool, Map<String, dynamic> args) async {
+    final b = bridge;
+    if (b == null) {
+      return {'success': false, 'output': '原生桥接不可用（前端未连接 WS）'};
+    }
+    return b(tool, args);
+  }
+
+  /// v1.4.0：zip 打包（archive 库，工作区内）
+  Map<String, dynamic> _zipFiles(Map<String, dynamic> args) {
+    try {
+      final paths = (args['paths'] as List?)?.map((e) => e.toString()).toList() ?? const [];
+      final out = _safePath((args['output'] ?? 'archive.zip').toString());
+      final encoder = ZipFileEncoder();
+      encoder.create(out);
+      var n = 0;
+      for (final p in paths) {
+        final t = _safePath(p);
+        final e = FileSystemEntity.typeSync(t);
+        if (e == FileSystemEntityType.directory) {
+          encoder.addDirectory(Directory(t));
+        } else if (e == FileSystemEntityType.file) {
+          encoder.addFile(File(t));
+        }
+        n++;
+      }
+      encoder.close();
+      return {'success': true, 'output': '已打包 $n 项 → $out'};
+    } catch (e) {
+      return {'success': false, 'output': '打包失败: $e'};
+    }
+  }
+
+  /// v1.4.0：zip 解压（archive 库，工作区内）
+  Map<String, dynamic> _unzipFiles(Map<String, dynamic> args) {
+    try {
+      final zip = File(_safePath((args['file'] ?? '').toString()));
+      if (!zip.existsSync()) return {'success': false, 'output': 'zip 文件不存在'};
+      final dest = _safePath((args['dest'] ?? 'unpacked').toString());
+      Directory(dest).createSync(recursive: true);
+      final arc = ZipDecoder().decodeBytes(zip.readAsBytesSync());
+      extractArchiveToDiskSync(arc, dest);
+      return {'success': true, 'output': '已解压 ${arc.length} 项 → $dest'};
+    } catch (e) {
+      return {'success': false, 'output': '解压失败: $e'};
+    }
+  }
+
+  Map<String, dynamic> _parseArgs(String raw) {
+    if (raw.trim().isEmpty) return const {};
+    try {
+      final d = jsonDecode(raw);
+      if (d is Map) return Map<String, dynamic>.from(d);
+    } catch (_) {}
+    return {'raw': raw};
+  }
+
+  /// v1.4.0：工作区/终端前置校验的统一提示
+  Map<String, dynamic> _needWorkspace() => {
+        'success': false,
+        'output': '未绑定工作区：请在聊天界面点输入框旁的工作区按钮绑定后重试。'
+            '（未绑定工作区时 AI 不可调用工作区工具）'
+      };
+  Map<String, dynamic> _needTerminal() => {
+        'success': false,
+        'output': '终端未配置：请先到「设置 → 终端」选择 Termux 或下载内置终端。'
+            '（终端未配置时 AI 不可调用终端工具）'
+      };
+
+  /// 执行工具（默认全集；沙箱：文件路径必须落在工作区内）
+  /// v1.4.2：需要用户确认的写操作/危险工具清单
+  static const _confirmTools = {
+    'terminal', 'execute_shell', // 终端命令（可执行任意操作）
+    'write_file', 'delete_file', 'move_file', 'copy_file', 'mkdir',
+    'unzip_file', 'zip_files', // 文件系统写操作
+    'open_app', 'press_key', 'input_text', 'tap', 'swipe', // 设备操控
+    'notify', 'install_apk',
+  };
+
+  bool _needsConfirm(String tool) {
+    if (!_confirmTools.contains(tool)) return false;
+    // 设置门控：config.agent.tool_confirm（默认 true = 写操作需确认）
+    final agent = _cfgMap(store.config['agent']);
+    return (agent['tool_confirm'] ?? true) == true;
+  }
+
+  /// 本会话内用户已选「总是允许」的工具
+  final Set<String> _confirmSession = {};
+  bool _confirmAllowed(String tool) => _confirmSession.contains(tool);
+
+  Future<Map<String, dynamic>> _runTool(
+      String name, Map<String, dynamic> args) async {
+    try {
+      // ============ v1.4.11：内置扩展插件门控（Skills 页 → 插件 tab）============
+      // 插件关闭时对应工具不执行（回灌说明给模型，不静默失败）。
+      final pid = SkillRepo.pluginOfTool(name);
+      if (pid != null && !SkillRepo.pluginEnabled(store, pid)) {
+        return {
+          'success': false,
+          'output': '插件「${SkillRepo.nameOf(pid)}」当前未启用'
+              '（设置 → Skills 和插件 → 插件 中开启后重试）。',
+        };
+      }
+      // ============ v1.4.2：工具执行确认门控（工具执行确认门控）============
+      // 写操作/危险工具在执行前经前端确认弹窗（允许/拒绝/本会话总是允许）；
+      // 拒绝 → 工具结果为拒绝说明（回灌给模型），不执行。
+      if (_needsConfirm(name) && !_confirmAllowed(name)) {
+        final r = await _bridgeTool('tool_confirm', {
+          'tool': name,
+          'args': args,
+        });
+        if (r['success'] != true) {
+          return {
+            'success': false,
+            'output': '用户拒绝了本次 ${name} 工具执行。请继续其他工作，'
+                '不要重复尝试相同操作。',
+          };
+        }
+        if ((r['output'] ?? '') == 'always') {
+          _confirmSession.add(name); // 本会话内不再询问
+        }
+      }
+      // —— 桥接类（前端 MethodChannel 执行）——
+      const bridged = {
+        'device_info': 'device_info',
+        'battery_status': 'battery_status',
+        'clipboard_read': 'clipboard_read',
+        'clipboard_write': 'clipboard_write',
+        'show_toast': 'show_toast',
+        'notify': 'notify',
+        'press_key': 'press_key',
+        'open_app': 'open_app',
+        'list_installed_apps': 'list_installed_apps',
+        'input_text': 'input_text',
+        'tap': 'tap',
+        'swipe': 'swipe',
+      };
+      if (bridged.containsKey(name)) {
+        return _clipResult(await _bridgeTool(bridged[name]!, args));
+      }
+      switch (name) {
+        // ============ 终端 ============
+        case 'terminal':
+        case 'execute_shell':
+          if (!terminalReady) return _needTerminal();
+          final cmd = (args['command'] ?? '').toString();
+          if (cmd.isEmpty) return {'success': false, 'output': '缺少 command'};
+          final t = ((args['timeout'] ?? 15) as num).toInt().clamp(1, 60);
+          // v1.4.8：终端命令回显到前端终端页（此前 AI 跑的命令完全不可见）
+          void logTerm(String output) {
+            try {
+              terminalLogger?.call(cmd, output);
+            } catch (_) {}
+          }
+
+          // —— Termux 模式：经前端 RUN_COMMAND 转发（协议限制：拿不到输出，
+          //    输出在 Termux 会话窗口内）——
+          if (terminalMode == 'termux') {
+            final r = await _bridgeTool('termux_exec', {'command': cmd});
+            final ok = r['success'] == true;
+            final note = ok
+                ? '已转发 Termux 执行（RUN_COMMAND 协议不回传输出，'
+                    '请在 Termux 会话窗口查看结果）'
+                : 'Termux 转发失败：${r['output'] ?? '未知原因'}'
+                    '（检查 Termux 已安装且 allow-external-apps=true）';
+            logTerm(note);
+            return {'success': ok, 'output': note};
+          }
+
+          // —— 内置模式：服务端进程内执行（工作区沙箱）——
+          ProcessResult r;
+          var modeNote = '';
+          // v1.3.0：按调试器等级提权。root → su -c（触发管理器授权弹窗）；
+          // shizuku/dhizuku 的 binder 需 App 前台会话，服务端进程拿不到 →
+          // 如实降级为普通权限并附注，不假装提权成功。
+          if (debugLevel == 'root') {
+            r = await Process.run('su', ['-c', cmd],
+                    workingDirectory: workspaceDir)
+                .timeout(Duration(seconds: t));
+            modeNote = r.exitCode == 0 ? '（root 提权执行）' : '（root 提权失败，可能是管理器未授权）';
+          } else {
+            r = await Process.run('sh', ['-c', cmd],
+                    workingDirectory: workspaceDir)
+                .timeout(Duration(seconds: t));
+            if (debugLevel == 'shizuku' || debugLevel == 'dhizuku') {
+              modeNote = '（$debugLevel 模式：服务端进程无法使用其 binder，'
+                  '本次以普通权限执行）';
+            }
+          }
+          final out =
+              '${r.stdout}${r.stderr}'.trim();
+          logTerm(out.isEmpty
+              ? '(无输出，exit=${r.exitCode})$modeNote'
+              : '$out$modeNote');
+          return {
+            'success': r.exitCode == 0,
+            'output': out.isEmpty
+                ? '(无输出，exit=${r.exitCode})$modeNote'
+                : _clip('$out$modeNote'),
+          };
+        // ============ 文件系统（工作区沙箱） ============
+        case 'list_files':
+        case 'list_dir':
+          if (!workspaceBound) return _needWorkspace();
+          final p = (args['path'] ?? '.').toString();
+          final dir = Directory(_safePath(p));
+          if (!dir.existsSync()) return {'success': false, 'output': '目录不存在'};
+          final items = dir.listSync().map((e) {
+            final n = e.path.split('/').last;
+            return e is Directory ? '$n/' : n;
+          }).toList()
+            ..sort();
+          return {'success': true, 'output': _clip(items.join('\n'))};
+        case 'read_file':
+          if (!workspaceBound) return _needWorkspace();
+          final f = File(_safePath((args['path'] ?? '').toString()));
+          if (!f.existsSync()) return {'success': false, 'output': '文件不存在'};
+          return {'success': true, 'output': _clip(f.readAsStringSync())};
+        case 'read_file_part':
+          if (!workspaceBound) return _needWorkspace();
+          final f = File(_safePath((args['path'] ?? '').toString()));
+          if (!f.existsSync()) return {'success': false, 'output': '文件不存在'};
+          final lines = f.readAsLinesSync();
+          final off = ((args['offset'] ?? 0) as num).toInt().clamp(0, lines.length);
+          final len = ((args['length'] ?? 200) as num).toInt().clamp(1, 2000);
+          final end = (off + len).clamp(0, lines.length);
+          return {
+            'success': true,
+            'output': _clip(
+                '行 $off-${end - 1}/${lines.length}:\n${lines.sublist(off, end).join('\n')}'),
+          };
+        case 'create_file':
+          if (!workspaceBound) return _needWorkspace();
+          final f = File(_safePath((args['path'] ?? '').toString()));
+          if (f.existsSync()) return {'success': false, 'output': '文件已存在（用 write_file/edit_file 覆盖）'};
+          f.parent.createSync(recursive: true);
+          f.writeAsStringSync((args['content'] ?? '').toString());
+          return {'success': true, 'output': '已创建 ${f.path}'};
+        case 'write_file':
+          if (!workspaceBound) return _needWorkspace();
+          final f = File(_safePath((args['path'] ?? '').toString()));
+          f.parent.createSync(recursive: true);
+          f.writeAsStringSync((args['content'] ?? '').toString());
+          return {'success': true, 'output': '已写入 ${f.path}'};
+        case 'apply_file':
+          if (!workspaceBound) return _needWorkspace();
+          final f = File(_safePath((args['path'] ?? '').toString()));
+          f.parent.createSync(recursive: true);
+          f.writeAsStringSync((args['content'] ?? '').toString());
+          return {'success': true, 'output': '已应用变更到 ${f.path}'};
+        case 'edit_file':
+          if (!workspaceBound) return _needWorkspace();
+          final f = File(_safePath((args['path'] ?? '').toString()));
+          if (!f.existsSync()) return {'success': false, 'output': '文件不存在'};
+          final src = f.readAsStringSync();
+          final oldS = (args['old_string'] ?? '').toString();
+          final newS = (args['new_string'] ?? '').toString();
+          if (!src.contains(oldS)) {
+            return {'success': false, 'output': 'old_string 未在文件中找到'};
+          }
+          f.writeAsStringSync(src.replaceFirst(oldS, newS));
+          return {'success': true, 'output': '已替换（1 处）'};
+        case 'delete_file':
+          if (!workspaceBound) return _needWorkspace();
+          final t = _safePath((args['path'] ?? '').toString());
+          final e = FileSystemEntity.typeSync(t);
+          if (e == FileSystemEntityType.notFound) {
+            return {'success': false, 'output': '不存在'};
+          }
+          if (e == FileSystemEntityType.directory) {
+            Directory(t).deleteSync(recursive: true);
+          } else {
+            File(t).deleteSync();
+          }
+          return {'success': true, 'output': '已删除 $t'};
+        case 'move_file':
+          if (!workspaceBound) return _needWorkspace();
+          final from = _safePath((args['from'] ?? '').toString());
+          final to = _safePath((args['to'] ?? '').toString());
+          File(to).parent.createSync(recursive: true);
+          if (FileSystemEntityType.directory == FileSystemEntity.typeSync(from)) { Directory(from).renameSync(to); } else { File(from).renameSync(to); }
+          return {'success': true, 'output': '已移动到 $to'};
+        case 'copy_file':
+          if (!workspaceBound) return _needWorkspace();
+          final from = _safePath((args['from'] ?? '').toString());
+          final to = _safePath((args['to'] ?? '').toString());
+          File(to).parent.createSync(recursive: true);
+          File(from).copySync(to);
+          return {'success': true, 'output': '已复制到 $to'};
+        case 'make_directory':
+          if (!workspaceBound) return _needWorkspace();
+          final d = Directory(_safePath((args['path'] ?? '').toString()));
+          d.createSync(recursive: true);
+          return {'success': true, 'output': '已创建目录 ${d.path}'};
+        case 'file_exists':
+          if (!workspaceBound) return _needWorkspace();
+          final t = FileSystemEntity.typeSync(_safePath((args['path'] ?? '').toString()));
+          return {
+            'success': true,
+            'output': t == FileSystemEntityType.notFound
+                ? 'false'
+                : (t == FileSystemEntityType.directory ? 'true (目录)' : 'true (文件)'),
+          };
+        case 'file_info':
+          if (!workspaceBound) return _needWorkspace();
+          final e = FileSystemEntity.typeSync(_safePath((args['path'] ?? '').toString()));
+          if (e == FileSystemEntityType.notFound) return {'success': false, 'output': '不存在'};
+          final st = FileStat.statSync(_safePath((args['path'] ?? '').toString()));
+          return {
+            'success': true,
+            'output': '类型: ${e == FileSystemEntityType.directory ? '目录' : '文件'}\n'
+                '大小: ${st.size} 字节\n修改: ${st.modified}',
+          };
+        case 'find_files':
+          if (!workspaceBound) return _needWorkspace();
+          final pat = (args['pattern'] ?? '*').toString();
+          final start = (args['path'] ?? '.').toString();
+          final re = RegExp(
+              '^${RegExp.escape(pat).replaceAll(RegExp(r'\\\*'), '.*').replaceAll(RegExp(r'\\\?'), '.')}\$');
+          final found = <String>[];
+          void walk(Directory d) {
+            if (found.length > 200) return;
+            for (final e in d.listSync(followLinks: false)) {
+              final n = e.path.split('/').last;
+              if (e is Directory) {
+                if (n != '.git' && n != 'node_modules') walk(e);
+              } else if (re.hasMatch(n)) {
+                found.add(e.path.replaceFirst(_safePath(start), '.'));
+              }
+            }
+          }
+          final sd = Directory(_safePath(start));
+          if (!sd.existsSync()) return {'success': false, 'output': '目录不存在'};
+          walk(sd);
+          return {
+            'success': true,
+            'output': _clip(found.isEmpty ? '(无匹配)' : found.join('\n')),
+          };
+        case 'grep_search':
+        case 'grep_code':
+        case 'grep_context':
+          if (!workspaceBound) return _needWorkspace();
+          final pat = (args['pattern'] ?? '').toString();
+          if (pat.isEmpty) return {'success': false, 'output': '缺少 pattern'};
+          final start = (args['path'] ?? '.').toString();
+          final ctxN = ((args['context'] ?? 2) as num).toInt().clamp(0, 10);
+          final re = RegExp(pat, caseSensitive: false);
+          final hits = <String>[];
+          void walk(Directory d) {
+            if (hits.length > 100) return;
+            for (final e in d.listSync(followLinks: false)) {
+              if (hits.length > 100) return;
+              if (e is Directory) {
+                final n = e.path.split('/').last;
+                if (n != '.git' && n != 'node_modules') walk(e);
+              } else if (e.path.endsWith('.dart') ||
+                  e.path.endsWith('.txt') ||
+                  e.path.endsWith('.md') ||
+                  e.path.endsWith('.json') ||
+                  e.path.endsWith('.yaml') ||
+                  e.path.endsWith('.xml') ||
+                  e.path.endsWith('.kt') ||
+                  e.path.endsWith('.java') ||
+                  e.path.endsWith('.py') ||
+                  e.path.endsWith('.js') ||
+                  e.path.endsWith('.ts') ||
+                  e.path.endsWith('.sh') ||
+                  e.path.endsWith('.c') ||
+                  e.path.endsWith('.cpp') ||
+                  e.path.endsWith('.h')) {
+                try {
+                  final lines = File(e.path).readAsLinesSync();
+                  for (var i = 0; i < lines.length; i++) {
+                    if (re.hasMatch(lines[i])) {
+                      hits.add('${e.path.replaceFirst(_safePath(start), ".")}:${i + 1}: ${lines[i].trim()}');
+                      for (var j = 1; j <= ctxN; j++) {
+                        if (i + j < lines.length) hits.add('  ${i + j + 1}: ${lines[i + j]}');
+                      }
+                      if (hits.length > 100) break;
+                    }
+                  }
+                } catch (_) {}
+              }
+            }
+          }
+          final sd = Directory(_safePath(start));
+          if (!sd.existsSync()) return {'success': false, 'output': '目录不存在'};
+          walk(sd);
+          return {
+            'success': true,
+            'output': _clip(hits.isEmpty ? '(无匹配)' : hits.join('\n')),
+          };
+        case 'zip_files':
+          if (!workspaceBound) return _needWorkspace();
+          return _zipFiles(args);
+        case 'unzip_files':
+          if (!workspaceBound) return _needWorkspace();
+          return _unzipFiles(args);
+        case 'download_file':
+          if (!workspaceBound) return _needWorkspace();
+          final url = (args['url'] ?? '').toString();
+          if (url.isEmpty) return {'success': false, 'output': '缺少 url'};
+          final dest = _safePath((args['path'] ?? 'download.bin').toString());
+          try {
+            final req = await _http.getUrl(Uri.parse(url));
+            final res = await req.close().timeout(const Duration(seconds: 60));
+            if (res.statusCode != 200) {
+              return {'success': false, 'output': 'HTTP ${res.statusCode}'};
+            }
+            final bytes = await res.fold<List<int>>([], (a, b) => a..addAll(b));
+            File(dest).parent.createSync(recursive: true);
+            File(dest).writeAsBytesSync(bytes);
+            return {'success': true, 'output': '已下载 ${bytes.length} 字节 → $dest'};
+          } catch (e2) {
+            return {'success': false, 'output': '下载失败: $e2'};
+          }
+        // ============ 通用 ============
+        case 'calculate':
+          final expr = (args['expression'] ?? '').toString();
+          final v = _calc(expr);
+          return v == null
+              ? {'success': false, 'output': '无法计算: $expr'}
+              : {'success': true, 'output': '$expr = $v'};
+        case 'http_request':
+          return _clipResult(await _httpRequest(args));
+        case 'sleep':
+          final s = ((args['seconds'] ?? 1) as num).toDouble().clamp(0.1, 30);
+          await Future.delayed(Duration(milliseconds: (s * 1000).round()));
+          return {'success': true, 'output': '已等待 $s 秒'};
+        // ============ 记忆 ============
+        case 'save_memory':
+        case 'create_memory':
+          final content = (args['content'] ?? '').toString();
+          if (content.isEmpty) return {'success': false, 'output': '缺少 content'};
+          final m = {
+            'id': 'mem-${DateTime.now().millisecondsSinceEpoch}',
+            'content': content,
+            'title': (args['title'] ?? '').toString(),
+            'time': _now(),
+            'source': 'AI 自动保存',
+          };
+          store.memories.add(m);
+          store.markDirty();
+          return {'success': true, 'output': '已保存记忆（id=${m['id']}）'};
+        case 'query_memory':
+        case 'get_memory_by_title':
+          final q = (args['query'] ?? args['title'] ?? '').toString();
+          if (q.isEmpty) {
+            return {
+              'success': true,
+              'output': _clip(store.memories
+                  .map((m) => '[${m['id']}] ${m['content']}')
+                  .join('\n')),
+            };
+          }
+          final hits = store.memories
+              .where((m) =>
+                  (m['content'] as String).toLowerCase().contains(q.toLowerCase()) ||
+                  (m['title'] ?? '').toString().toLowerCase().contains(q.toLowerCase()))
+              .take(10)
+              .map((m) => '[${m['id']}] ${m['content']}')
+              .join('\n');
+          return {'success': true, 'output': _clip(hits.isEmpty ? '(无匹配记忆)' : hits)};
+        case 'delete_memory':
+          final id = (args['id'] ?? '').toString();
+          final before = store.memories.length;
+          store.memories.removeWhere((m) => m['id'] == id);
+          store.markDirty();
+          return {
+            'success': store.memories.length < before,
+            'output': store.memories.length < before ? '已删除' : '未找到 id=$id',
+          };
+        case 'update_memory':
+          final id = (args['id'] ?? '').toString();
+          final m = store.memories.where((m) => m['id'] == id).firstOrNull;
+          if (m == null) return {'success': false, 'output': '未找到 id=$id'};
+          if (args['content'] != null) m['content'] = args['content'];
+          store.markDirty();
+          return {'success': true, 'output': '已更新'};
+        // ============ 角色卡 ============
+        case 'list_character_cards':
+          return {
+            'success': true,
+            'output': _clip(store.personas
+                .map((p) => '[${p['id']}] ${p['name']}${(p['desc'] ?? '').toString().isNotEmpty ? '：${p['desc']}' : ''}')
+                .join('\n')),
+          };
+        case 'get_character_card':
+          final n = (args['name'] ?? '').toString();
+          final p = store.personas
+              .where((p) => p['name'] == n)
+              .firstOrNull;
+          if (p == null) return {'success': false, 'output': '角色卡 $n 不存在'};
+          return {'success': true, 'output': _clip(jsonEncode(p))};
+        case 'set_active_character_card':
+          final n = (args['name'] ?? '').toString();
+          final p = store.personas.where((p) => p['name'] == n).firstOrNull;
+          if (p == null) return {'success': false, 'output': '角色卡 $n 不存在'};
+          // 通知前端切换（前端收到 switch_persona 事件更新本地状态）
+          return {'success': true, 'output': '角色卡已切换为 ${p['name']}（下一条消息生效）', '_event': {'type': 'switch_persona', 'persona': p}};
+        case 'clear_active_character_card':
+          return {'success': true, 'output': '已清除角色卡（使用 default）', '_event': {'type': 'switch_persona', 'persona': null}};
+        // ============ 会话 ============
+        case 'list_chats':
+          return {
+            'success': true,
+            'output': _clip(store.conversations
+                .map((c) => '[${c['id']}] ${c['title']}（${(c['messages'] as List).length} 条消息）')
+                .join('\n')),
+          };
+        case 'find_chat':
+          final q = (args['query'] ?? '').toString().toLowerCase();
+          final hits = store.conversations
+              .where((c) => (c['title'] as String).toLowerCase().contains(q))
+              .map((c) => '[${c['id']}] ${c['title']}')
+              .join('\n');
+          return {'success': true, 'output': _clip(hits.isEmpty ? '(无匹配)' : hits)};
+        case 'get_chat_messages':
+          final c = store.convById((args['conv_id'] ?? '').toString());
+          if (c == null) return {'success': false, 'output': '会话不存在'};
+          final limit = ((args['limit'] ?? 50) as num).toInt().clamp(1, 500);
+          final msgs = (c['messages'] as List)
+              .cast<Map<String, dynamic>>()
+              .take(limit)
+              .map((m) => '${m['role'] == 'user' ? '用户' : '助手'}: ${m['content']}')
+              .join('\n---\n');
+          return {'success': true, 'output': _clip(msgs.isEmpty ? '(空会话)' : msgs)};
+        case 'create_new_chat':
+          final t = (args['title'] ?? '新对话').toString();
+          final c = store.createConversation(t);
+          return {'success': true, 'output': '已创建会话 [${c['id']}] $t'};
+        case 'update_chat_title':
+          final c = store.convById((args['conv_id'] ?? '').toString());
+          if (c == null) return {'success': false, 'output': '会话不存在'};
+          c['title'] = (args['title'] ?? c['title']).toString();
+          store.markDirty();
+          return {'success': true, 'output': '标题已改为「${c['title']}」'};
+        case 'switch_chat':
+          final c = store.convById((args['conv_id'] ?? '').toString());
+          if (c == null) return {'success': false, 'output': '会话不存在'};
+          return {'success': true, 'output': '已切换到「${c['title']}」', '_event': {'type': 'switch_conv', 'conversation_id': c['id']}};
+        default:
+          return {'success': false, 'output': '未知工具: $name'};
+      }
+    } catch (e) {
+      return {'success': false, 'output': '执行失败: $e'};
+    }
+  }
+
+  Map<String, dynamic> _clipResult(Map<String, dynamic> r) {
+    final o = r['output'];
+    if (o is String) r['output'] = _clip(o);
+    return r;
+  }
+
+  /// HTTP 请求工具
+  Future<Map<String, dynamic>> _httpRequest(Map<String, dynamic> args) async {
+    final method = ((args['method'] ?? 'GET') as String).toUpperCase();
+    final url = (args['url'] ?? '').toString();
+    if (url.isEmpty) return {'success': false, 'output': '缺少 url'};
+    try {
+      final uri = Uri.parse(url);
+      final req = await _http.openUrl(method, uri);
+      for (final e in ((args['headers'] ?? const {}) as Map).entries) {
+        req.headers.set(e.key.toString(), e.value.toString());
+      }
+      if (args['body'] != null && ['POST', 'PUT', 'PATCH'].contains(method)) {
+        req.add(utf8.encode(args['body'].toString()));
+      }
+      final res = await req.close().timeout(const Duration(seconds: 30));
+      final txt = await res.transform(utf8.decoder).join();
+      return {
+        'success': res.statusCode < 400,
+        'output': 'HTTP ${res.statusCode}\n${txt.length > 4000 ? '${txt.substring(0, 4000)}…' : txt}',
+      };
+    } catch (e) {
+      return {'success': false, 'output': '请求失败: $e'};
+    }
+  }
+
+  /// 安全数学表达式计算（+ - * / % ^ 括号与常用函数）
+  double? _calc(String expr) {
+    var s = expr
+        .replaceAll(RegExp(r'\s+'), '')
+        .replaceAll('×', '*').replaceAll('÷', '/')
+        .replaceAll('π', '3.141592653589793').replaceAll('pi', '3.141592653589793')
+        .replaceAll('e', '2.718281828459045');
+    if (!RegExp(r'^[0-9+\-*/%^().a-z]+$').hasMatch(s)) return null;
+    // 递归下降解析器（先声明后用的本地函数在 Dart 中不可引用，用 late 变量持有）
+    late final double? Function() parseExpr;
+    late final double? Function() parseTerm;
+    late final double? Function() parsePow;
+    late final double? Function() parseAtom;
+    int pos = 0;
+    parseExpr = () {
+      double? v = parseTerm();
+      while (pos < s.length && (s[pos] == '+' || s[pos] == '-')) {
+        final op = s[pos++];
+        final r = parseTerm();
+        if (v == null || r == null) return null;
+        v = op == '+' ? v + r : v - r;
+      }
+      return v;
+    };
+    parseTerm = () {
+      double? v = parsePow();
+      while (pos < s.length && (s[pos] == '*' || s[pos] == '/' || s[pos] == '%')) {
+        final op = s[pos++];
+        final r = parsePow();
+        if (v == null || r == null) return null;
+        v = op == '*' ? v * r : op == '/' ? (r == 0 ? null : v / r) : (r == 0 ? null : v % r);
+      }
+      return v;
+    };
+    parsePow = () {
+      double? v = parseAtom();
+      while (pos < s.length && s[pos] == '^') {
+        pos++;
+        final r = parseAtom();
+        if (v == null || r == null) return null;
+        v = math.pow(v, r).toDouble();
+      }
+      return v;
+    };
+    parseAtom = () {
+      if (pos < s.length && s[pos] == '(') {
+        pos++;
+        final v = parseExpr();
+        if (pos < s.length && s[pos] == ')') pos++;
+        return v;
+      }
+      if (pos < s.length && (s[pos] == '-' || s[pos] == '+')) {
+        final neg = s[pos++] == '-';
+        final v = parseAtom();
+        return v == null ? null : (neg ? -v : v);
+      }
+      final m = RegExp(r'^[0-9.]+').firstMatch(s.substring(pos));
+      if (m == null) return null;
+      pos += m.end;
+      return double.tryParse(m.group(0)!);
+    };
+    final r = parseExpr();
+    return (r != null && pos >= s.length) ? r : null;
+  }
+
+  /// 路径沙箱：解析后必须落在工作区内，防目录穿越
+  String _safePath(String p) {
+    final target = File('$workspaceDir/$p').absolute.path;
+    final root = Directory(workspaceDir).absolute.path;
+    if (!target.startsWith(root)) {
+      throw Exception('路径越界（必须在工作区内）');
+    }
+    return target;
+  }
+
+  String _clip(String s) => s.length > 6000
+      ? '${s.substring(0, 6000)}\n'
+          '…（输出过长已截断：仅保留前 6000 字符。请改用更精确的过滤条件、'
+          '参数或路径缩小输出范围后重试；也可以分批查询。'
+          '不要基于截断内容猜测其余部分。）'
+      : s;
+
+  /// v1.4.12：有序 parts 追加——同类连续块合并（思考流/正文流不断开），
+  /// 不同类（思考→正文→工具→正文…）自然分块，保序渲染互不覆盖。
+  void _partsAppend(
+      List<Map<String, dynamic>> parts, String kind, String delta) {
+    if (delta.isEmpty) return;
+    final last = parts.isNotEmpty ? parts.last : null;
+    if (last != null && last['kind'] == kind) {
+      last['text'] = ((last['text'] ?? '') as String) + delta;
+    } else {
+      parts.add({'kind': kind, 'text': delta});
+    }
+  }
+
+  Future<void> _finish(
+      String convId,
+      String content,
+      String reply,
+      String? thinking,
+      Map<String, dynamic> usage,
+      void Function(Map<String, dynamic>) onEvent,
+      {List<String> attachments = const [],
+      int? thinkingMs,
+      List<Map<String, dynamic>>? toolCalls,
+      // v1.4.12：有序内容块（thinking/text/tool 按时间序）
+      List<Map<String, dynamic>>? parts,
+      bool cancelled = false}) async {
+    // v1.4.2：只落库助手消息——用户消息已在 streamChat 开始时落库
+    // （appendUserTurn）。旧 appendExchange 会重复添加用户消息。
+    store.appendAssistantTurn(convId, reply,
+        thinking: thinking,
+        usage: usage,
+        thinkingMs: thinkingMs,
+        toolCalls: toolCalls,
+        parts: parts);
+    store.addUsage(usage['prompt_tokens'] as int,
+        usage['completion_tokens'] as int);
+    onEvent({
+      'type': 'done',
+      'content': reply,
+      'thinking': thinking,
+      'usage': usage,
+      'tool_calls': toolCalls ?? const [],
+      // v1.4.12：done 带有序内容块，前端以此为准重建消息（与落库一致）
+      if (parts != null && parts.isNotEmpty) 'parts': parts,
+      'conversation_id': convId,
+      // v1.4.2：取消路径的 done 带 cancelled（单一 done，前端只提示一次）
+      if (cancelled) 'cancelled': true,
+    });
+    await _autoTitle(convId, content);
+    await _maybeAutoSummary(convId);
+  }
+
+  /// 首条消息自动生成标题（设置真实生效）：
+  /// agent.title_model = 'auto' 时用首条消息截断（本地启发式）；
+  /// 指定模型时真实调用该模型生成 ≤12 字标题，失败回退截断。
+  Future<void> _autoTitle(String convId, String userText) async {
+    final agent = _cfgMap(store.config['agent']);
+    final titleModel = (agent['title_model'] ?? 'auto') as String;
+    final conv = store.convById(convId);
+    if (conv == null) return;
+    final cur = (conv['title'] ?? '') as String;
+    if (!cur.startsWith('新会话') || userText.trim().isEmpty) return;
+    if (titleModel == 'auto') return; // store.appendExchange 已做截断兜底
+    final t = await _llmText(
+        '请为下面这条用户消息生成一个不超过12个字的对话标题，只输出标题本身，不要引号、不要解释：\n$userText',
+        titleModel);
+    final title = (t ?? '').replaceAll(RegExp(r'["“”\n]'), '').trim();
+    if (title.isEmpty || title.length > 20) return;
+    conv['title'] = title.length > 12 ? '${title.substring(0, 12)}…' : title;
+    store.markDirty();
+    store.log('info', 'title', '已用 $titleModel 生成标题：${conv['title']}');
+  }
+
+  /// 自动总结（设置真实生效）：达到 token/条数阈值时生成总结写入记忆库。
+  /// agent.summary_model = 'auto' → 本地要点提取；指定模型 → 真实调用该
+  /// 模型生成总结，失败回退要点提取。
+  Future<void> _maybeAutoSummary(String convId) async {
+    final agent = _cfgMap(store.config['agent']);
+    final sum = _cfgMap(agent['summary']);
+    if (sum['enabled'] != true) return;
+    final conv = store.convById(convId);
+    if (conv == null) return;
+    final msgs = (conv['messages'] as List).cast<Map<String, dynamic>>();
+    var totalChars = 0;
+    for (final m in msgs) {
+      totalChars += ((m['content'] ?? '') as String).length;
+    }
+    final tokenHit = totalChars ~/ 2 >= (sum['threshold'] ?? 20000);
+    final countHit = sum['by_count'] == true &&
+        msgs.length >= (sum['count_threshold'] ?? 30);
+    if (!tokenHit && !countHit) return;
+    final title = (agent['summary_title'] ?? '对话总结') as String;
+    final summaryModel = (agent['summary_model'] ?? 'auto') as String;
+    String body;
+    if (summaryModel != 'auto') {
+      final transcript = msgs
+          .map((m) => '${m['role'] == 'user' ? '用户' : '助手'}：${m['content']}')
+          .join('\n');
+      final rules = (agent['summary_rules'] ?? '') as String;
+      final generated = await _llmText(
+          '请用中文将以下对话压缩为一份不超过200字的要点总结，直接输出总结内容'
+          '${rules.isNotEmpty ? '。总结要求：$rules' : ''}：\n$transcript',
+          summaryModel);
+      body = generated ?? _extractPoints(msgs);
+      if (generated != null) {
+        store.log('info', 'summary', '已用 $summaryModel 生成会话总结');
+      }
+    } else {
+      body = _extractPoints(msgs);
+    }
+    store.memories.add({
+      'id': 'sum-${DateTime.now().millisecondsSinceEpoch}',
+      'content': '[$title] 会话「${conv['title']}」（共 ${msgs.length} 条）：\n$body',
+      'time': _now(),
+      'source': '自动总结',
+    });
+    store.log('info', 'summary', '会话 $convId 触发自动总结（已写入记忆库）');
+    store.markDirty();
+  }
+
+  /// 本地要点提取（summary_model=auto 或 LLM 失败时的兜底）
+  String _extractPoints(List<Map<String, dynamic>> msgs) {
+    final points = <String>[];
+    for (var i = 0; i < msgs.length && points.length < 6; i += 2) {
+      final c = (msgs[i]['content'] ?? '') as String;
+      if (c.isEmpty) continue;
+      points.add(c.length > 40 ? '${c.substring(0, 40)}…' : c);
+    }
+    return points.join('\n');
+  }
+
+  static String _now() {
+    final t = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}';
+  }
+}
+
+extension _First<T> on Iterable<T> {
+  T? get firstOrNull => isEmpty ? null : first;
+}
+
+/// 用户取消生成（WS 收到 cancel）；携带已生成的部分内容，
+/// 取消时照常落库（用户要求：停止生成要保留已生成的东西）。
+/// v1.4.2：partial 跨轮累积（多轮工具调用时=前轮文本+本轮部分）；
+/// toolCalls=已执行完的工具（取消时一并落库，旧实现丢失）。
+class _Cancelled implements Exception {
+  final String partial;
+  final String? thinking;
+  final List<Map<String, dynamic>>? toolCalls;
+  // v1.4.12：有序内容块（取消时同样保留时序）
+  final List<Map<String, dynamic>>? parts;
+  const _Cancelled(
+      {this.partial = '', this.thinking, this.toolCalls, this.parts});
+}

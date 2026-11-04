@@ -1,0 +1,1979 @@
+/// AGN API client — v1.2.0 纯真实后端实现。
+///
+/// - 全部数据/聊天/终端/文件走 agn-server（REST + WS + JSON 持久化 + LLM 代理）。
+/// - **没有任何本地模拟兜底**：后端未连接时方法抛 [BackendNotConnected]，
+///   UI 显示明确错误（顶栏/设置页横幅 + 操作报错），绝不静默伪造数据。
+/// - 「App 自带后端」= 进程内启动真实 agn-server（回环 11828，数据在文档目录）；
+///   启动失败原因记录在 [embeddedError]，横幅可见，心跳定时器持续重试。
+///
+/// 注意：main_screen 对 stream 数据执行 `jsonDecode(data.toString())`，
+/// 因此事件必须以 JSON 字符串推送。
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:agn_server/bootstrap.dart' as server;
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
+import 'package:web_socket_channel/io.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+import '../models/agn_models.dart';
+
+class _NoMockHttpOverrides extends HttpOverrides {
+  // 不 override createHttpClient：基类默认返回未经 override 的真实 client
+}
+
+/// 后端未连接异常：所有数据/操作的诚实失败路径。
+class BackendNotConnected implements Exception {
+  final String detail;
+  BackendNotConnected([this.detail = '']);
+  @override
+  String toString() => detail.isEmpty
+      ? '后端未连接：请到「设置 → 后端」检查自带后端或远程地址'
+      : '后端未连接：$detail';
+}
+
+class ImportResult {
+  final bool ok;
+  final int conversations;
+  final int memories;
+  final int personas;
+  const ImportResult(
+      {required this.ok,
+      this.conversations = 0,
+      this.memories = 0,
+      this.personas = 0});
+}
+
+/// AGN API —— 与 agn-server 同协议的真实客户端。
+class AgnApi {
+  static AgnApi? _instance;
+
+  /// flutter_test 的 TestWidgetsFlutterBinding 会把全局 HttpOverrides 换成
+  /// _MockHttpOverrides（一切 HttpClient 返回 400）。v1.2.0 移除本地模拟后，
+  /// UI 必须在 widget 测试里打真实 agn-server —— 用 zone-local 空 override
+  /// 逃逸。生产环境 HttpOverrides.current == null，此包装零副作用。
+  static final HttpOverrides _realHttpOverrides = _NoMockHttpOverrides();
+
+  /// 真实 HttpClient（WS customClient 与 http 包共用，支持连接复用）
+  static HttpClient _newRealHttpClient() =>
+      _realHttpOverrides.createHttpClient(null);
+
+  static T _bypassHttpMock<T>(T Function() body) => HttpOverrides.runZoned<T>(
+      body,
+      createHttpClient: (ctx) => _newRealHttpClient());
+
+  /// 内嵌后端开关：main() 置 true 后，「App 自带后端」= 启动进程内真实
+  /// agn-server（数据持久化在 App 文档目录）。false（测试环境）时由测试
+  /// 自行 [configureRemote] 指向真实启动的 agn-server 实例。
+  static bool embeddedEnabled = false;
+  bool _embeddedStarting = false;
+  DateTime? _embeddedStartAt; // 启动开始时刻（卡死保险依据）
+
+  // ================= v1.4.6：前后端缝合（后端独立 isolate + 崩溃自愈） =================
+  /// 后端跑在独立 isolate：与 UI 的错误域隔离——后端任何未捕获异常不再能
+  /// 打崩整个 App（旧行为：后端炸 = 整个程序不可用）；isolate 退出后自动
+  /// 重建（退避重启），UI 只短暂显示"重连中"。局域网广播（broadcast_lan
+  /// → 监听 0.0.0.0）能力不变，由 isolate 内的 AgnServer 照常提供。
+  Isolate? _backendIso;
+  ReceivePort? _backendExitPort; // isolate 存活监视（onExit）
+  SendPort? _backendCtrlPort; // 主 → 子：'stop' 优雅停止（先落盘）
+  bool _backendDesired = false; // 期望后端运行（applyServerConfig/stopBackend 维护）
+  int _restartAttempts = 0; // 崩溃自愈退避计数（成功后清零）
+
+  /// v1.4.6：后端异常退出自动恢复中（UI 横幅/状态行显示）
+  final ValueNotifier<bool> backendRestarting = ValueNotifier<bool>(false);
+
+  /// 内嵌后端是否正在启动（UI 显示「自带后端启动中…」三态之一）
+  bool get backendStarting => _embeddedStarting;
+
+  factory AgnApi({String baseUrl = 'http://127.0.0.1:11828'}) =>
+      _instance ??= AgnApi._(baseUrl);
+
+  AgnApi._([this.baseUrl = 'http://127.0.0.1:11828']) {
+    _loadPersistedConfig();
+  }
+
+  String baseUrl;
+
+  /// 配置变更通知：设置页每次 patch 都会 bump（驱动主题/气泡/时间戳等实时生效）
+  final ValueNotifier<int> configRevision = ValueNotifier<int>(0);
+
+  /// v1.2.2：内嵌后端就绪通知。main() 启动时后端是**后台**拉起的（不阻塞
+  /// 首帧），MainScreen 先挂载、首次 ping 会失败 → 若无此通知，用户要等
+  /// 一个心跳周期才能自动连上（表现为"一直重连中，点重试才秒连"）。
+  /// boot 完成即置 true，MainScreen 监听后自动重连。
+  final ValueNotifier<bool> backendReady = ValueNotifier<bool>(false);
+
+  // ===================== 后端连接（v1.2.0） =====================
+  /// 非空时所有数据/聊天走真实 agn-server（REST + WS）。
+  String? _remoteBase;
+  WebSocketChannel? _remoteWs;
+  bool get useRemote => _remoteBase != null;
+
+  /// 当前连接地址（横幅/后端页状态行显示用）
+  String? get remoteBase => _remoteBase;
+
+  /// 内嵌后端启动失败原因（null = 无）。UI 横幅显示，绝不静默回退模拟。
+  String? embeddedError;
+
+  /// v1.4.0：内嵌后端数据目录（工作区/rootfs 在其下 workspace/ 子目录）
+  String? dataDirPath;
+
+  /// 连接状态描述（横幅/设置页用）
+  /// v1.4.1：区分三态——启动中 / 已连接 / 失败原因；远程模式带完整地址。
+  String get connectionDetail {
+    if (backendStarting) return '自带后端启动中…';
+    // v1.4.6：后端崩溃自愈中（isolate 已退出、退避重启进行时）
+    if (backendRestarting.value) return '后端异常退出，自动恢复中…';
+    if (useRemote) return '已连接 $_remoteBase';
+    if (embeddedError != null) return '内嵌后端启动失败：$embeddedError';
+    return '后端未连接（自带后端启动中或远程地址未配置）';
+  }
+
+  /// 由设置页调用：host+port → 启用远程；null → 断开。
+  void configureRemote(String? host, int? port) {
+    if (host == null || host.isEmpty || port == null || port == 0) {
+      _remoteBase = null;
+      try {
+        _remoteWs?.sink.close();
+      } catch (_) {}
+      _remoteWs = null;
+      return;
+    }
+    _remoteBase = 'http://$host:$port';
+    embeddedError = null;
+  }
+
+  String get _remoteWsUrl => (_remoteBase ?? '')
+      .replaceFirst('http', 'ws')
+      .replaceFirst('https', 'wss');
+
+  /// 连接超时（设置页「后端 → 连接超时」真实生效，秒）
+  int get timeoutSeconds =>
+      ((_config['server'] ?? const {}) as Map)['timeout'] as int? ?? 10;
+
+  /// 心跳间隔（设置页「后端 → 心跳间隔」真实生效，秒）
+  int get heartbeatSeconds =>
+      ((_config['server'] ?? const {}) as Map)['heartbeat'] as int? ?? 15;
+
+  /// 启动时自动连接后端（设置页开关；false = 启动不自动拉起，等手动连接）
+  bool get autoConnect =>
+      ((_config['server'] ?? const {}) as Map)['auto_connect'] as bool? ?? true;
+
+  /// 所有数据方法的诚实守卫：未连接直接抛错，不伪造数据。
+  void _ensure() {
+    if (!useRemote) throw BackendNotConnected(embeddedError ?? '');
+  }
+
+  /// v1.3.0：公开的原始请求（调试器页的 rootfs 安装进度轮询等长任务用）。
+  /// body 传 null 即 GET 语义；失败抛异常由调用方处理。
+  Future<dynamic> httpRaw(String method, String path, [Object? body]) =>
+      _http(method, path, body);
+
+  Future<dynamic> _http(String method, String path, [Object? body]) async {
+    final base = _remoteBase!;
+    final uri = Uri.parse('$base$path');
+    final r = await _bypassHttpMock(() async {
+      Future<http.Response> f;
+      switch (method) {
+        case 'POST':
+          f = http.post(uri,
+              body: jsonEncode(body ?? {}),
+              headers: {'content-type': 'application/json'});
+        case 'PUT':
+          f = http.put(uri,
+              body: jsonEncode(body ?? {}),
+              headers: {'content-type': 'application/json'});
+        case 'PATCH':
+          f = http.patch(uri,
+              body: jsonEncode(body ?? {}),
+              headers: {'content-type': 'application/json'});
+        case 'DELETE':
+          f = http.delete(uri);
+        default:
+          f = http.get(uri);
+      }
+      return f.timeout(Duration(seconds: timeoutSeconds));
+    });
+    if (r.statusCode >= 400) {
+      throw Exception('agn-server $method $path -> ${r.statusCode}');
+    }
+    return r.body.isEmpty ? null : jsonDecode(r.body);
+  }
+
+  /// 远程会话 JSON → Conversation（服务端 camelCase → 模型字段）
+  Conversation _convFromRemote(Map<String, dynamic> j) => Conversation(
+        id: (j['id'] ?? '') as String,
+        title: (j['title'] ?? '') as String,
+        group: (j['group'] ?? '') as String,
+        createdAt: (j['createdAt'] ?? '') as String,
+        updatedAt: (j['updatedAt'] ?? '') as String,
+        messages: ((j['messages'] as List?) ?? [])
+            .map((m) => ChatMessage.fromJson({
+                  'id': m['id'],
+                  'role': m['role'],
+                  'content': m['content'],
+                  'timestamp': m['timestamp'] ?? '',
+                  'thinking': m['thinking'],
+                  'thinking_ms': m['thinking_ms'],
+                  'usage': m['usage'],
+                  if (m['attachments'] != null) 'attachments': m['attachments'],
+                  // v1.2.5：工具调用随消息落库——此前漏映射，导致生成中的
+                  // 工具卡片在 done 后重取会话时被"吞掉"
+                  if (m['tool_calls'] != null) 'tool_calls': m['tool_calls'],
+                  // v1.4.0：分支快照随消息恢复（重启后分支仍可切换）
+                  if (m['alts'] != null) 'alts': m['alts'],
+                  if (m['branch_snapshots'] != null)
+                    'branch_snapshots': m['branch_snapshots'],
+                }))
+            .toList(),
+      );
+
+  ApiKeyInfo _keyFromRemote(Map<String, dynamic> j) => ApiKeyInfo(
+        kid: (j['kid'] ?? '') as String,
+        dname: (j['dname'] ?? '') as String,
+        realKey: (j['realKey'] ?? '') as String,
+        prov: (j['prov'] ?? '') as String,
+        status: (j['status'] ?? 'available') as String,
+        cdDur: (j['cdDur'] ?? 60) as int,
+        rpm: (j['rpm'] ?? 0) as int,
+        tpm: (j['tpm'] ?? 0) as int,
+        util: (j['util'] as num?)?.toDouble(),
+        tftt: (j['tftt'] as num?)?.toInt(),
+        tb: (j['tb'] as num?)?.toDouble() ?? 0,
+        bb: (j['bb'] as num?)?.toDouble() ?? 0,
+        req: (j['req'] ?? 0) as int,
+        lastErr: (j['lastErr'] ?? '') as String,
+        coolUntil: (j['cdUntil'] as num?)?.toInt() ?? 0,
+      );
+
+  /// 同步远程 Key 池到本地镜像（供网关 UI 渲染）
+  Future<void> _syncRemoteKeys() async {
+    if (!useRemote) return;
+    try {
+      final d = await _http('GET', '/api/keys') as Map<String, dynamic>;
+      _recycled = (d['recycled'] as int?) ?? _recycled;
+      _keys
+        ..clear()
+        ..addAll(((d['keys'] as List?) ?? const [])
+            .map((k) => _keyFromRemote(Map<String, dynamic>.from(k)))
+            .toList());
+    } catch (_) {}
+  }
+
+  /// 远程 Key 池同步（公开包装，供 UI 手动刷新）
+  Future<void> syncRemoteKeys() async => _syncRemoteKeys();
+
+  /// 根据 config.server 段应用后端模式（后端页保存后 / 启动时调用）：
+  /// - start_local=true 且允许内嵌 → 启动进程内真实 agn-server（回环端口）
+  /// - start_local=false → 连接外部设备上的 agn-server
+  /// - 内嵌启动失败 → 记录 [embeddedError]（横幅可见），心跳定时器重试
+  /// v1.2.0：改为 async（main 启动时可 await 内嵌就绪）；不再回退本地模拟。
+  Future<void> applyServerConfig() async {
+    final cfg = (_config['server'] ?? {}) as Map<String, dynamic>;
+    final startLocal = (cfg['start_local'] ?? true) as bool;
+    // 广播范围：局域网 = 监听所有网卡（默认仅本机回环）
+    final loopbackOnly = !((cfg['broadcast_lan'] ?? false) as bool);
+    if (startLocal) {
+      // 测试/非内嵌环境：连接目标由测试自行 configureRemote，不在此处理
+      if (!embeddedEnabled) return;
+      // v1.4.1：_embeddedStarting 卡死保险——若上次启动超过 12s 仍未返回
+      // （如 platform channel 卡住），强制复位，否则后端开关永远无法再启。
+      if (_embeddedStarting &&
+          _embeddedStartAt != null &&
+          DateTime.now().difference(_embeddedStartAt!) >
+              const Duration(seconds: 12)) {
+        _embeddedStarting = false;
+      }
+      if (_embeddedStarting) return;
+      // v1.4.6（缝合）：就绪判据 = isolate 存活 + 地址已就位。子 isolate 的
+      // AgnServer 静态状态主 isolate 不可见，不能再引用 server.AgnServer.running。
+      if (_backendIso != null && _remoteBase != null) return; // 内嵌已就绪
+      if (_backendIso == null && _remoteBase != null) {
+        _remoteBase = null; // isolate 已死但地址残留（旧 bug 的残留态）
+      }
+      _embeddedStarting = true;
+      _embeddedStartAt = DateTime.now();
+      try {
+        final docs = await _docFile('agn-data-placeholder');
+        final dir = '${docs!.parent.path}/agn-data';
+        dataDirPath = dir;
+        // v1.4.0：广播端口可配置（server.broadcast_port，默认 11828）
+        final port = (cfg['broadcast_port'] as num?)?.toInt() ?? 11828;
+        _backendDesired = true;
+        final bound = await _spawnBackendIsolate(
+            dir: dir, port: port, loopbackOnly: loopbackOnly);
+        _remoteBase = 'http://127.0.0.1:$bound';
+        embeddedError = null;
+        _restartAttempts = 0;
+        backendRestarting.value = false;
+        backendReady.value = true; // 就绪通知（MainScreen 自动重连）
+        // v1.4.2：全量数据同步放后台——不再阻塞 backendReady（启动提速：
+        // 旧实现 boot 串行等 6 路同步完成才放行主界面，实测多花 2-3 秒）
+        unawaited(syncAllRemoteData());
+      } catch (e) {
+        // 内嵌启动失败：如实记录（横幅显示原因），设置页提供重试按钮。
+        embeddedError = '$e';
+        _remoteBase = null;
+      } finally {
+        _embeddedStarting = false;
+        _embeddedStartAt = null;
+      }
+      return;
+    }
+    // v1.4.0：切到远程模式时停掉内嵌服务（释放端口，避免占用）
+    await _killBackendIsolate();
+    _backendDesired = false;
+    final host = (cfg['remote_addr'] ?? '') as String;
+    final port = (cfg['remote_port'] ?? 0) as int;
+    if (!useRemote || _remoteBase != 'http://$host:$port') {
+      configureRemote(host, port);
+      // v1.4.2：远程数据同步同样后台化（不阻塞启动放行）
+      if (useRemote) unawaited(syncAllRemoteData());
+    }
+  }
+
+  /// v1.4.6：在独立 isolate 中拉起 agn-server，等待 ready 回传端口。
+  /// isolate 崩溃（onExit）→ 若期望后端运行则按退避（1s×2^n，上限 30s）
+  /// 自动重建——UI 无感恢复，这就是"后端炸了整个程序也能用"的保障。
+  Future<int> _spawnBackendIsolate(
+      {required String dir, required int port, required bool loopbackOnly}) {
+    final readyPort = ReceivePort();
+    final exitPort = ReceivePort();
+    _backendExitPort = exitPort;
+    final ready = Completer<int>();
+
+    readyPort.listen((m) {
+      final map = Map<String, dynamic>.from(m as Map);
+      if (map['type'] == 'ctrl') {
+        _backendCtrlPort = map['port'] as SendPort;
+      } else if (map['type'] == 'error' && !ready.isCompleted) {
+        ready.completeError(StateError((map['message'] ?? '') as String));
+      } else if (map['type'] == 'ready' && !ready.isCompleted) {
+        ready.complete((map['port'] as num).toInt());
+      }
+    });
+    exitPort.listen((_) {
+      // isolate 退出（崩溃 / stop 指令自毁）。清理并按需自愈重启。
+      _backendIso = null;
+      _backendCtrlPort = null;
+      if (_backendDesired && !ready.isCompleted) {
+        ready.completeError(StateError('后端 isolate 在就绪前退出'));
+        return;
+      }
+      if (_backendDesired) {
+        // 崩溃自愈：退避重启（成功后 _restartAttempts 归零）
+        _restartAttempts++;
+        final delay = Duration(
+            seconds: (1 << (_restartAttempts - 1)).clamp(1, 30));
+        backendRestarting.value = true;
+        backendReady.value = false;
+        unawaited(Future.delayed(delay, () {
+          if (_backendDesired && _backendIso == null) {
+            unawaited(applyServerConfig());
+          }
+        }));
+      }
+    });
+
+    return Isolate.spawn(
+      _backendIsolateMain,
+      _BackendBootMsg(
+        dataDir: dir,
+        port: port,
+        loopbackOnly: loopbackOnly,
+        reply: readyPort.sendPort,
+      ),
+      onExit: exitPort.sendPort,
+    ).then((iso) {
+      _backendIso = iso;
+      return ready.future.timeout(const Duration(seconds: 12),
+          onTimeout: () =>
+              throw StateError('后端 isolate 启动超时（12s 未就绪）'));
+    });
+  }
+
+  /// v1.4.6：优雅停止内嵌 isolate（先发 stop 落盘，再 kill 兜底）
+  Future<void> _killBackendIsolate() async {
+    _backendDesired = false;
+    backendRestarting.value = false;
+    final ctrl = _backendCtrlPort;
+    final iso = _backendIso;
+    _backendIso = null;
+    _backendCtrlPort = null;
+    if (iso != null) {
+      try {
+        ctrl?.send('stop');
+      } catch (_) {}
+      // 给 800ms 优雅窗口（Store flush 最多 800ms 防抖 + AgnServer.stop）
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      iso.kill(priority: Isolate.beforeNextEvent);
+    }
+    _backendExitPort?.close();
+    _backendExitPort = null;
+  }
+
+  /// v1.4.0：关闭内嵌后端（后端页开关 → 关）。停止服务 + 断连 + 通知 UI。
+  Future<void> stopBackend() async {
+    await _killBackendIsolate();
+    _remoteBase = null;
+    embeddedError = null;
+    backendReady.value = false;
+    try {
+      _remoteWs?.sink.close();
+    } catch (_) {}
+    _remoteWs = null;
+  }
+
+  // ===================== 终端真实执行 / 工作区文件 =====================
+
+  /// 终端执行命令：agn-server 沙箱 bash（cwd 由终端设置指定，服务端校验
+  /// 必须落在沙箱内）。未连接抛 [BackendNotConnected]，执行失败返回错误文本。
+  Future<String?> execCommand(String cmd, {String? cwd}) async {
+    _ensure();
+    try {
+      final d = await _http('POST', '/api/terminal', {
+        'cmd': cmd,
+        if (cwd != null && cwd.trim().isNotEmpty) 'cwd': cwd.trim(),
+      }) as Map<String, dynamic>;
+      return (d['output'] ?? '') as String;
+    } catch (e) {
+      return '执行失败: $e';
+    }
+  }
+
+  /// 工作区文件列表（未连接抛 [BackendNotConnected]）
+  Future<List<Map<String, dynamic>>?> workspaceList(
+      [String path = '.']) async {
+    _ensure();
+    final d = await _http(
+            'GET', '/api/files?path=${Uri.encodeQueryComponent(path)}')
+        as Map<String, dynamic>;
+    return (d['entries'] as List)
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+  }
+
+  Future<String?> fileRead(String path) async {
+    _ensure();
+    final d = await _http(
+            'GET', '/api/files/read?path=${Uri.encodeQueryComponent(path)}')
+        as Map<String, dynamic>;
+    return (d['content'] ?? '') as String;
+  }
+
+  Future<bool> fileWrite(String path, String content) async {
+    _ensure();
+    try {
+      await _http('POST', '/api/files/write', {'path': path, 'content': content});
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> fileDelete(String path) async {
+    _ensure();
+    try {
+      await _http('DELETE', '/api/files?path=${Uri.encodeQueryComponent(path)}');
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 新建文件夹（POST /api/files/mkdir）
+  Future<bool> fileMkdir(String path) async {
+    _ensure();
+    try {
+      await _http('POST', '/api/files/mkdir', {'path': path});
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 重命名 / 移动（POST /api/files/rename）
+  Future<bool> fileRename(String from, String to) async {
+    _ensure();
+    try {
+      await _http('POST', '/api/files/rename', {'from': from, 'to': to});
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 导出整个工作区为 zip（GET /api/files/export），返回 zip 字节
+  Future<List<int>?> workspaceExport() async {
+    _ensure();
+    try {
+      final uri = Uri.parse('$_remoteBase/api/files/export');
+      final r = await _bypassHttpMock(
+              () => http.get(uri).timeout(const Duration(seconds: 60)));
+      if (r.statusCode >= 400) return null;
+      return r.bodyBytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 真实上传附件到后端 workspace/uploads/。返回存储文件名（带时间戳前缀防冲突）。
+  Future<String?> attachmentUpload(String name, List<int> bytes) async {
+    _ensure();
+    try {
+      final stored = 'up-${DateTime.now().millisecondsSinceEpoch}-'
+          '${name.replaceAll(RegExp(r'[^\w.\-\u4e00-\u9fa5]'), '_')}';
+      final uri = Uri.parse(
+          '$_remoteBase/api/files/upload?name=${Uri.encodeQueryComponent(stored)}');
+      final r = await _bypassHttpMock(() => http
+          .post(uri, body: bytes,
+              headers: {'content-type': 'application/octet-stream'})
+          .timeout(const Duration(seconds: 30)));
+      if (r.statusCode >= 400) return null;
+      return stored;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 真实聊天 WS。未连接抛 [BackendNotConnected]。
+  /// 每次返回**新**连接：main_screen 重连/重挂载时先关旧连接再取新，
+  /// 复用已关闭的 channel 会抛 "Stream has already been listened to"。
+  WebSocketChannel connectWs() {
+    _ensure();
+    final ws = IOWebSocketChannel.connect(
+      '$_remoteWsUrl/ws',
+      customClient: _newRealHttpClient(),
+    );
+    _remoteWs = ws; // cancel 转发始终指向最新连接
+    return ws;
+  }
+
+  /// 远程聊天 socket（惰性创建；供 cancel 转发）
+  WebSocketChannel remoteSocket() => connectWs();
+
+  void invalidateRemoteSocket() {
+    _remoteWs = null;
+  }
+
+  Duration timeout = const Duration(seconds: 5);
+
+  static AgnApi get instance => _instance ??= AgnApi._();
+
+  Map<String, dynamic> _config = {};
+
+  // ===================== API Key 池（网关字段） =====================
+  final List<ApiKeyInfo> _keys = [];
+  int _recycled = 0;
+
+  List<ApiKeyInfo> get apiKeys => List.unmodifiable(_keys);
+  int get recycledCount => _recycled;
+
+  /// 添加 Key（支持每行一个；行内 "名字 Key" 空格分隔）。真实持久化到服务端。
+  Future<int> addApiKeys(String prov, String raw) async {
+    _ensure();
+    final d = await _http('POST', '/api/keys', {'prov': prov, 'raw': raw})
+        as Map<String, dynamic>;
+    await _syncRemoteKeys();
+    return (d['added'] ?? 0) as int;
+  }
+
+  Future<void> deleteApiKey(String kid) async {
+    _ensure();
+    await _http('DELETE', '/api/keys/$kid');
+    await _syncRemoteKeys();
+  }
+
+  /// 移动所有无效 Key 至回收站（真实落库）
+  Future<int> recycleInvalidKeys() async {
+    _ensure();
+    final d = await _http('POST', '/api/keys/recycle') as Map<String, dynamic>;
+    _recycled = (d['recycled'] ?? 0) as int;
+    await _syncRemoteKeys();
+    return _recycled;
+  }
+
+  Future<void> updateApiKey(String kid, {String? dname, String? realKey}) async {
+    _ensure();
+    await _http('PATCH', '/api/keys/$kid', {
+      if (dname != null) 'dname': dname,
+      if (realKey != null) 'realKey': realKey,
+    });
+    await _syncRemoteKeys();
+  }
+
+  /// v1.4.2：手动解除 Key 冷却/隔离（解除冷却端点）
+  Future<void> releaseKeyCooldown(String kid) async {
+    _ensure();
+    try {
+      await _http('DELETE', '/api/keys/$kid/cooldown', null);
+    } catch (_) {}
+    await _syncRemoteKeys();
+  }
+
+  /// 远程网关数据同步（提供商 + 模型目录，GET /api/providers | /api/models）
+  Future<void> syncGateway() async {
+    if (!useRemote) return;
+    try {
+      final p = await _http('GET', '/api/providers') as Map<String, dynamic>;
+      providers
+        ..clear()
+        ..addAll(((p['providers'] as List?) ?? const [])
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList());
+      final m = await _http('GET', '/api/models') as Map<String, dynamic>;
+      models
+        ..clear()
+        ..addAll(((m['models'] as List?) ?? const [])
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList());
+    } catch (_) {}
+  }
+
+  // —— 提供商 CRUD（真实持久化）——
+  Future<Map<String, dynamic>?> createProvider(
+      String name, String base, String proto,
+      {int rpmLimit = 60, int tpmLimit = 15000}) async {
+    _ensure();
+    try {
+      final d = await _http('POST', '/api/providers', {
+        'name': name,
+        'base': base,
+        'proto': proto,
+        'rpmLimit': rpmLimit,
+        'tpmLimit': tpmLimit,
+      }) as Map<String, dynamic>;
+      await syncGateway();
+      return d;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> updateProvider(String id, Map<String, dynamic> patch) async {
+    _ensure();
+    try {
+      await _http('PATCH', '/api/providers/$id', patch);
+      await syncGateway();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> deleteProvider(String id) async {
+    _ensure();
+    try {
+      await _http('DELETE', '/api/providers/$id');
+      await syncGateway();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// v1.4.5：提供商余额（网关 quota 轮询）。服务端启动即探测并每
+  /// 10 分钟自动刷新；[refresh]=true 时先触发一轮立即探测再读缓存。
+  /// 返回 {balances: {provName: {...}}, probing: bool}；未连接返回空。
+  Future<Map<String, dynamic>> fetchProviderBalances(
+      {bool refresh = false}) async {
+    _ensure();
+    try {
+      if (refresh) {
+        await _http('POST', '/api/providers/balance/refresh');
+      }
+      final d = await _http('GET', '/api/providers/balance')
+          as Map<String, dynamic>;
+      return d;
+    } catch (_) {
+      return {'balances': <String, dynamic>{}, 'probing': false};
+    }
+  }
+
+  /// 模型启停 / 编辑（PATCH /api/models/<id>）
+  /// v1.2.3：id 可能含斜杠（如 deepseek-ai/DeepSeek-V3），必须编码，
+  /// 否则路径被拆段 → 404 → 上层误报"后端未连接"
+  Future<bool> updateModel(String id, Map<String, dynamic> patch) async {
+    _ensure();
+    try {
+      await _http('PATCH', '/api/models/${Uri.encodeComponent(id)}', patch);
+      await syncGateway();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 添加自定义模型（POST /api/models，v1.2.0）
+  Future<bool> addModel(
+      {required String id,
+      required String prov,
+      bool effort = false,
+      bool vision = false,
+      int ctx = 32768}) async {
+    _ensure();
+    try {
+      await _http('POST', '/api/models',
+          {'id': id, 'prov': prov, 'effort': effort, 'vision': vision, 'ctx': ctx});
+      await syncGateway();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 删除模型（DELETE /api/models/<id>，v1.2.0）
+  /// v1.2.3：id 含斜杠时必须编码（同 updateModel）
+  Future<bool> deleteModel(String id) async {
+    _ensure();
+    try {
+      await _http('DELETE', '/api/models/${Uri.encodeComponent(id)}');
+      await syncGateway();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // ===================== 通用 =====================
+
+  /// 生成取消：通知服务端中止 SSE 流
+  /// v1.4.1：取消必须带会话 id——旧版发裸 {type:'cancel'}，后端置全局
+  /// 取消标志且永不清理，停止一次后该端所有后续发送被立即取消（P0）。
+  void cancelGeneration({String? conversationId}) {
+    try {
+      _remoteWs?.sink
+          .add(jsonEncode({'type': 'cancel', 'conversation_id': conversationId}));
+    } catch (_) {}
+  }
+
+  /// 后端就绪后同步全部远程数据（Key 池 / 提供商 / 模型 / 角色卡 / 记忆 / 注入 / 日志）
+  Future<void> syncAllRemoteData() async {
+    if (!useRemote) return;
+    await Future.wait([
+      _syncRemoteKeys(),
+      syncGateway(),
+      loadPersonas(),
+      loadMemories(),
+      loadInjects(),
+      loadDebugLogs(),
+    ]);
+  }
+
+  /// 真实健康检查（GET /api/health）；未配置后端地址 → false
+  Future<bool> ping() async {
+    if (!useRemote) return false;
+    try {
+      await _http('GET', '/api/health');
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // ===================== 对话 =====================
+  Future<List<Conversation>> getConversations() async {
+    _ensure();
+    final d = await _http('GET', '/api/conversations') as Map<String, dynamic>;
+    unawaited(_syncRemoteKeys());
+    return (d['conversations'] as List)
+        .map((c) => _convFromRemote(Map<String, dynamic>.from(c)))
+        .toList();
+  }
+
+  Future<Conversation> createConversation(String title) async {
+    _ensure();
+    final d = await _http('POST', '/api/conversations', {'title': title})
+        as Map<String, dynamic>;
+    return _convFromRemote(d);
+  }
+
+  Future<Conversation> getConversation(String id) async {
+    _ensure();
+    try {
+      final d =
+          await _http('GET', '/api/conversations/$id') as Map<String, dynamic>;
+      return _convFromRemote(d);
+    } catch (_) {
+      throw Exception('Conversation not found');
+    }
+  }
+
+  Future<void> deleteConversation(String id) async {
+    _ensure();
+    try {
+      await _http('DELETE', '/api/conversations/$id');
+    } catch (_) {}
+  }
+
+  Future<void> deleteMessage(String convId, String msgId) async {
+    _ensure();
+    try {
+      await _http('DELETE', '/api/conversations/$convId/messages/$msgId');
+    } catch (_) {}
+  }
+
+  /// 追加一条已有消息到会话（创建分支用；POST /messages）
+  Future<void> appendMessage(String convId, ChatMessage msg) async {
+    _ensure();
+    try {
+      await _http('POST', '/api/conversations/$convId/messages', {
+        'role': msg.role,
+        'content': msg.content,
+        if (msg.thinking != null) 'thinking': msg.thinking,
+        if (msg.usage != null)
+          'usage': {
+            'prompt_tokens': msg.usage!.promptTokens,
+            'completion_tokens': msg.usage!.completionTokens,
+            'total_tokens': msg.usage!.totalTokens,
+          },
+      });
+    } catch (_) {}
+  }
+
+  Future<void> updateGroup(String convId, String group) async {
+    _ensure();
+    try {
+      await _http('PATCH', '/api/conversations/$convId', {'group': group});
+    } catch (_) {}
+  }
+
+  // —— 网关数据（服务端同步的镜像）——
+  final List<Map<String, dynamic>> providers = [];
+  final List<Map<String, dynamic>> models = [];
+  final Map<String, dynamic> stats = {};
+  final Map<String, dynamic> strategy = {};
+
+  String providerName(String id) {
+    for (final p in providers) {
+      if (p['id'] == id) return p['name'] as String;
+    }
+    return id;
+  }
+
+  /// 模型显示名：提供商短名 / 模型名（如 商汤/gpt-5.2）
+  String modelLabel(String modelId) {
+    for (final m in models) {
+      if (m['id'] == modelId) {
+        final short = providerName(m['prov'] as String).split(' ').first;
+        return '$short/$modelId';
+      }
+    }
+    return modelId;
+  }
+
+  // ---------- 角色卡 ----------
+  /// {id, name, emoji, color, desc, prompt, character_setting, opening_statement, ...}
+  final List<Map<String, dynamic>> personas = [];
+
+  /// 当前激活的角色卡名（聊天页输入框左下角显示）
+  String activePersonaName = 'default';
+
+  /// 从服务端加载角色卡（GET /api/personas）
+  Future<void> loadPersonas() async {
+    if (!useRemote) return;
+    try {
+      final d = await _http('GET', '/api/personas') as Map<String, dynamic>;
+      personas
+        ..clear()
+        ..addAll(((d['personas'] as List?) ?? const [])
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList());
+    } catch (_) {}
+  }
+
+  /// 新建角色卡（POST /api/personas 真实落库；v1.4.0 扩展字段）
+  Future<Map<String, dynamic>?> addPersona(
+      {required String name,
+      String emoji = '',
+      String desc = '',
+      String prompt = '',
+      int color = 0xFFA5B4FC,
+      String characterSetting = '',
+      String openingStatement = '',
+      String otherContentChat = '',
+      String otherContentVoice = '',
+      String advancedCustomPrompt = '',
+      String marks = '',
+      List<String> tags = const []}) async {
+    _ensure();
+    try {
+      final d = await _http('POST', '/api/personas', {
+        'name': name,
+        'emoji': emoji,
+        'desc': desc,
+        'prompt': prompt,
+        'color': color,
+        'character_setting': characterSetting,
+        'opening_statement': openingStatement,
+        'other_content_chat': otherContentChat,
+        'other_content_voice': otherContentVoice,
+        'advanced_custom_prompt': advancedCustomPrompt,
+        'marks': marks,
+        'tags': tags,
+      }) as Map<String, dynamic>;
+      personas.add(Map<String, dynamic>.from(d));
+      return d;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 编辑角色卡（PATCH /api/personas/<id>）
+  Future<bool> updatePersona(String id, Map<String, dynamic> patch) async {
+    _ensure();
+    try {
+      await _http('PATCH', '/api/personas/$id', patch);
+      await loadPersonas();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 删除角色卡（DELETE /api/personas/<id>）
+  Future<bool> deletePersona(String id) async {
+    _ensure();
+    try {
+      await _http('DELETE', '/api/personas/$id');
+      personas.removeWhere((e) => e['id'] == id);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // ---------- 记忆库 ----------
+  /// {id, content, time, source}
+  final List<Map<String, dynamic>> memories = [];
+
+  // ---------- v1.4.0：手动注入提示词分类 ----------
+  /// {id, name, content, enabled}
+  final List<Map<String, dynamic>> injects = [];
+
+  Future<void> loadInjects() async {
+    if (!useRemote) return;
+    try {
+      final d = await _http('GET', '/api/injects') as Map<String, dynamic>;
+      injects
+        ..clear()
+        ..addAll(((d['injects'] as List?) ?? const [])
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList());
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>?> addInject(String name, String content,
+      {bool enabled = true}) async {
+    _ensure();
+    try {
+      final d = await _http('POST', '/api/injects',
+          {'name': name, 'content': content, 'enabled': enabled})
+          as Map<String, dynamic>;
+      injects.add(Map<String, dynamic>.from(d));
+      return d;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> updateInject(String id, Map<String, dynamic> patch) async {
+    _ensure();
+    try {
+      await _http('PATCH', '/api/injects/$id', patch);
+      await loadInjects();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> deleteInject(String id) async {
+    _ensure();
+    try {
+      await _http('DELETE', '/api/injects/$id');
+      injects.removeWhere((e) => e['id'] == id);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // ---------- v1.4.0：模型自动获取（OOBE/网关，带 apikey 拉上游 /models）----------
+  Future<List<Map<String, dynamic>>> fetchUpstreamModels(
+      String base, String key) async {
+    _ensure();
+    final d = await _http('POST', '/api/models/fetch',
+        {'base': base, 'key': key}) as Map<String, dynamic>;
+    if (d['error'] != null) throw Exception(d['error']);
+    return ((d['models'] as List?) ?? const [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  }
+
+  /// v1.4.0：消息落库（alts / branch_snapshots 持久化）
+  Future<bool> persistMessage(
+      String convId, String msgId, Map<String, dynamic> patch) async {
+    _ensure();
+    try {
+      await _http('PATCH', '/api/conversations/$convId/messages/$msgId', patch);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 从服务端加载记忆（GET /api/memories）
+  Future<void> loadMemories() async {
+    if (!useRemote) return;
+    try {
+      final d = await _http('GET', '/api/memories') as Map<String, dynamic>;
+      memories
+        ..clear()
+        ..addAll(((d['memories'] as List?) ?? const [])
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList());
+    } catch (_) {}
+  }
+
+  /// 添加记忆（POST /api/memories 真实落库）
+  Future<bool> addMemory(String content,
+      {String source = '手动添加'}) async {
+    _ensure();
+    try {
+      final d = await _http('POST', '/api/memories',
+          {'content': content, 'source': source}) as Map<String, dynamic>;
+      memories.add(Map<String, dynamic>.from(d));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 删除记忆（DELETE /api/memories/<id>）
+  Future<bool> deleteMemory(String id) async {
+    _ensure();
+    try {
+      await _http('DELETE', '/api/memories/$id');
+    } catch (_) {
+      return false;
+    }
+    memories.removeWhere((e) => e['id'] == id);
+    return true;
+  }
+
+  // ---------- 调试器 ----------
+  /// {time, level, tag, message}
+  final List<Map<String, dynamic>> debugLogs = [];
+
+  /// 该模型是否原生支持思考深度调节
+  bool modelSupportsEffort(String modelId) {
+    for (final m in models) {
+      if (m['id'] == modelId) return m['effort'] == true;
+    }
+    return false;
+  }
+
+  /// 策略 dry-run：POST /api/strategy/dry-run 用真实 Key 池演算
+  Future<List<Map<String, dynamic>>> strategyDryRun(String modelId) async {
+    _ensure();
+    final d = await _http('POST', '/api/strategy/dry-run', {'model': modelId})
+        as Map<String, dynamic>;
+    return ((d['candidates'] as List?) ?? const [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  }
+
+  /// 导出网关配置（提供商 / Key 池 / 模型目录 / 网关参数）为 JSON 字符串
+  Future<String?> exportGatewayConfig() async {
+    try {
+      await _syncRemoteKeys(); // 确保 Key 池镜像最新
+      final data = <String, dynamic>{
+        'exported_at': DateTime.now().toIso8601String(),
+        'providers': providers,
+        'keys': _keys.map((k) => k.toJson()).toList(),
+        'models': models,
+        'gateway':
+            (configSnapshot['gateway'] ?? <String, dynamic>{}) as Map<String, dynamic>,
+      };
+      return const JsonEncoder.withIndent('  ').convert(data);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 导入网关配置 JSON（真实合并：提供商/Key/模型/网关参数写入后端）
+  /// 返回成功导入的条目数；格式错误返回 -1
+  /// [legacy] = 旧版导入：仅采纳提供商/Key/模型，保留当前全局设置（含冷却/鉴权）
+  Future<int> importGatewayConfig(String jsonText, {bool legacy = false}) async {
+    Map<String, dynamic> data;
+    try {
+      final decoded = jsonDecode(jsonText);
+      if (decoded is! Map<String, dynamic>) return -1;
+      data = decoded;
+    } catch (_) {
+      return -1;
+    }
+    // v1.4.0：旧版 gateway.json 原格式自动识别——
+    // 特征：顶层 default_cooldown_secs / max_attempts，或 providers[].base_url
+    // + keys[].key。归一化成 AGN 格式（providers/keys/models/gateway）再导入。
+    final isLegacyGatewayConfig = data['default_cooldown_secs'] != null ||
+        (data['providers'] is List &&
+            (data['providers'] as List).isNotEmpty &&
+            (data['providers'] as List).first is Map &&
+            ((data['providers'] as List).first as Map)['base_url'] != null);
+    if (isLegacyGatewayConfig) {
+      data = _normalizeAgConfig(data);
+    }
+    var imported = 0;
+    // 提供商
+    for (final p in (data['providers'] as List?) ?? const []) {
+      if (p is! Map) continue;
+      final m = Map<String, dynamic>.from(p);
+      if (m['id'] != null && providers.any((e) => e['id'] == m['id'])) {
+        if (await updateProvider(m['id'] as String, m)) imported++;
+      } else if ((await createProvider(
+              (m['name'] ?? '未命名') as String,
+              (m['base'] ?? '') as String,
+              (m['proto'] ?? 'openai') as String,
+              rpmLimit: (m['rpmLimit'] as num?)?.toInt() ?? 60,
+              tpmLimit: (m['tpmLimit'] as num?)?.toInt() ?? 15000)) !=
+          null) {
+        imported++;
+      }
+    }
+    // Key 池
+    for (final k in (data['keys'] as List?) ?? const []) {
+      if (k is! Map) continue;
+      final m = Map<String, dynamic>.from(k);
+      final key = (m['real_key'] ?? m['realKey'] ?? '') as String;
+      if (key.isEmpty) continue;
+      await addApiKeys((m['prov'] ?? '未知') as String, key);
+      imported++;
+    }
+    // 模型目录
+    for (final m0 in (data['models'] as List?) ?? const []) {
+      if (m0 is! Map) continue;
+      final m = Map<String, dynamic>.from(m0);
+      final id = (m['id'] ?? '') as String;
+      if (id.isEmpty) continue;
+      if (models.any((e) => e['id'] == id)) {
+        if (await updateModel(id, m)) imported++;
+      } else {
+        if (await addModel(
+            id: id,
+            prov: (m['prov'] ?? '网关') as String,
+            effort: m['effort'] == true,
+            ctx: (m['ctx'] as num?)?.toInt() ?? 32768)) {
+          imported++;
+        }
+      }
+    }
+    // 网关参数（旧版导入跳过：保留当前全局设置）
+    if (!legacy && data['gateway'] is Map) {
+      await patchConfig(
+          {'gateway': Map<String, dynamic>.from(data['gateway'] as Map)});
+      imported++;
+    }
+    return imported;
+  }
+
+  /// 旧版 gateway.json → AGN 导入格式归一化。
+  ///
+  /// 旧版结构：providers[{name, base_url, protocol, keys[{key, display_name}],
+  /// models[{id, enabled, context_length}], aliases}]，全局参数
+  /// default_cooldown_secs / max_attempts / max_hold_secs。
+  Map<String, dynamic> _normalizeAgConfig(Map<String, dynamic> sak) {
+    final provs = <Map<String, dynamic>>[];
+    final keys = <Map<String, dynamic>>[];
+    final models = <Map<String, dynamic>>[];
+    for (final p in (sak['providers'] as List?) ?? const []) {
+      if (p is! Map) continue;
+      final pm = Map<String, dynamic>.from(p);
+      final name = (pm['name'] ?? '未命名') as String;
+      provs.add({
+        'id': pm['id'] ?? name,
+        'name': name,
+        'base': pm['base_url'] ?? '',
+        'proto': (pm['protocol'] ?? 'openai') as String,
+      });
+      for (final k in (pm['keys'] as List?) ?? const []) {
+        if (k is! Map) continue;
+        final km = Map<String, dynamic>.from(k);
+        final key = (km['key'] ?? '') as String;
+        if (key.isEmpty) continue;
+        keys.add({'real_key': key, 'dname': km['display_name'] ?? '', 'prov': name});
+      }
+      for (final m in (pm['models'] as List?) ?? const []) {
+        if (m is! Map) continue;
+        final mm = Map<String, dynamic>.from(m);
+        final id = (mm['id'] ?? '') as String;
+        if (id.isEmpty) continue;
+        models.add({
+          'id': id,
+          'prov': name,
+          'on': mm['enabled'] != false,
+          'ctx': (mm['context_length'] as num?)?.toInt() ?? 32768,
+        });
+      }
+    }
+    return {
+      'providers': provs,
+      'keys': keys,
+      'models': models,
+      'gateway': {
+        if (sak['default_cooldown_secs'] != null)
+          'cooldown': (sak['default_cooldown_secs'] as num).toInt(),
+        if (sak['max_attempts'] != null)
+          'max_retry': (sak['max_attempts'] as num).toInt(),
+        if (sak['max_hold_secs'] != null)
+          'hold': (sak['max_hold_secs'] as num).toInt(),
+      },
+    };
+  }
+
+  // ===================== 调试日志（远程真实日志） =====================
+  /// GET /api/logs 拉取服务端真实运行日志
+  Future<void> loadDebugLogs() async {
+    if (!useRemote) return;
+    try {
+      final d = await _http('GET', '/api/logs') as Map<String, dynamic>;
+      debugLogs
+        ..clear()
+        ..addAll(((d['logs'] as List?) ?? const [])
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList());
+    } catch (_) {}
+  }
+
+  // ===================== 配置（即时保存，无需点击） =====================
+  /// 常用配置段（后端 config 顶层分组）——启动早期/后端未达时补空段，
+  /// 避免 UI 侧 `as Map<String, dynamic>` 在 const {} 上炸类型
+  static const _configSections = [
+    'general', 'agent', 'server', 'gateway', 'stats', 'terminal', 'waifu',
+  ];
+
+  /// v1.4.2：启动提速——直读内嵌后端持久化文件（agn-data/agn_data.json）的
+  /// config 段（毫秒级），主题/语言/字号在 SplashGate 期间即时生效；
+  /// 后端起来后再 getConfig() 以服务端为准覆盖。远程模式无本地文件则跳过。
+  Future<void> loadCachedConfig() async {
+    try {
+      final docs = await _docFile('agn-data-placeholder');
+      if (docs == null) return;
+      final f = File('${docs.parent.path}/agn-data/agn_data.json');
+      if (!f.existsSync()) return;
+      final j = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+      final c = j['config'];
+      if (c is Map && c.isNotEmpty) {
+        _config = Map<String, dynamic>.from(c);
+        configRevision.value++;
+      }
+    } catch (_) {/* 缓存读取失败不影响启动 */}
+  }
+
+  /// 当前配置快照（同步读取；UI 用于实时读取如上下文上限等）
+  Map<String, dynamic> get configSnapshot {
+    final out = Map<String, dynamic>.from(_config);
+    for (final k in _configSections) {
+      final v = out[k];
+      out[k] = v is Map ? Map<String, dynamic>.from(v) : <String, dynamic>{};
+    }
+    return out;
+  }
+
+  Future<Map<String, dynamic>> getConfig() async {
+    _ensure();
+    final d = await _http('GET', '/api/config') as Map<String, dynamic>;
+    _config = d;
+    unawaited(applyServerConfig());
+    configRevision.value++;
+    return Map.from(_config);
+  }
+
+  /// 局部更新配置并即时持久化（设置页每次点击即刻生效）。
+  /// 返回 true=已同步到后端；false=后端未连接/写入失败（本地乐观合并，
+  /// UI 即时反馈，重进设置页会以服务端为准）。
+  Future<bool> patchConfig(Map<String, dynamic> patch) async {
+    var ok = false;
+    if (useRemote) {
+      try {
+        final d = await _http('PATCH', '/api/config', patch)
+            as Map<String, dynamic>;
+        _config = d;
+        ok = true;
+      } catch (_) {
+        _mergeInto(_config, patch);
+      }
+    } else {
+      _mergeInto(_config, patch);
+    }
+    unawaited(applyServerConfig());
+    unawaited(_persistConfig());
+    configRevision.value++; // 通知 UI（主题/外观实时生效）
+    return ok;
+  }
+
+  Future<void> updateConfig(Map<String, dynamic> config) async {
+    if (useRemote) {
+      try {
+        final d = await _http('PUT', '/api/config', config)
+            as Map<String, dynamic>;
+        _config = d;
+      } catch (_) {
+        _config = config;
+      }
+    } else {
+      _config = config;
+    }
+    unawaited(applyServerConfig());
+    unawaited(_persistConfig());
+  }
+
+  void _mergeInto(Map<String, dynamic> base, Map<String, dynamic> patch) {
+    patch.forEach((key, value) {
+      if (value is Map<String, dynamic> &&
+          base[key] is Map<String, dynamic>) {
+        _mergeInto(base[key] as Map<String, dynamic>, value);
+      } else {
+        base[key] = value;
+      }
+    });
+  }
+
+  static const _configFileName = 'agn_shell_settings.json';
+
+  Future<File?> _docFile(String name) async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      return File('${dir.path}/$name');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// v1.4.8：每对话工作区记忆文件（ConvWorkspaceStore 用，静态直调）
+  static Future<File?> _docFileForConvWs() async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      return File('${dir.path}/conv_ws.json');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<File?> _configFile() => _docFile(_configFileName);
+
+  Future<void> _loadPersistedConfig() async {
+    try {
+      final f = await _configFile();
+      if (f == null || !f.existsSync()) return;
+      final decoded = jsonDecode(await f.readAsString());
+      if (decoded is Map<String, dynamic>) {
+        _mergeInto(_config, decoded);
+        // 启动恢复配置后应用后端模式（上次若选了远程后端则自动连接）
+        if (autoConnect) unawaited(applyServerConfig());
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistConfig() async {
+    try {
+      final f = await _configFile();
+      if (f != null) {
+        await f.writeAsString(jsonEncode(_config));
+      }
+    } catch (_) {}
+  }
+
+  // ===================== 输入草稿（跨启动恢复） =====================
+  /// 聊天输入草稿：全屏输入与普通输入框共用一份，写入文件即时持久化。
+  static const _draftFileName = 'agn_shell_draft.txt';
+  String _draft = '';
+  Future<void> _draftWriteChain = Future.value();
+
+  Future<String> loadDraft() async {
+    // 每次都读盘（无缓存）：聊天页重挂载（重启/恢复）都应拿到最新草稿；
+    // 缓存位会让同进程内的第二次恢复拿到旧值（v1.2.0 修复）
+    try {
+      final f = await _docFile(_draftFileName);
+      if (f != null && f.existsSync()) {
+        _draft = await f.readAsString();
+      }
+    } catch (_) {}
+    return _draft;
+  }
+
+  /// 保存草稿（写盘串行化，避免并发写同一文件；无 Timer，测试安全）
+  void saveDraft(String text) {
+    _draft = text;
+    _draftWriteChain = _draftWriteChain.then((_) async {
+      try {
+        final f = await _docFile(_draftFileName);
+        await f?.writeAsString(_draft);
+      } catch (_) {}
+    });
+  }
+
+  // ===================== 常用语（全屏输入浮窗用，跨启动持久化） =====================
+  /// {id, content}
+  final List<Map<String, dynamic>> snippets = [];
+  bool _snippetsLoaded = false;
+  Future<void> _snippetWriteChain = Future.value();
+  static const _snippetsFileName = 'agn_shell_snippets.json';
+
+  Future<void> ensureSnippetsLoaded() async {
+    if (_snippetsLoaded) return;
+    _snippetsLoaded = true;
+    try {
+      final f = await _docFile(_snippetsFileName);
+      if (f != null && f.existsSync()) {
+        final decoded = jsonDecode(await f.readAsString());
+        if (decoded is List) {
+          snippets
+            ..clear()
+            ..addAll(decoded.whereType<Map>().map(Map<String, dynamic>.from));
+          return;
+        }
+      }
+    } catch (_) {}
+    if (snippets.isEmpty) {
+      snippets.addAll([
+        {'id': 's1', 'content': '请帮我检查这段代码的边界情况和潜在 bug'},
+        {'id': 's2', 'content': '总结一下上面的内容，用要点列出'},
+        {'id': 's3', 'content': '继续'},
+      ]);
+      persistSnippets();
+    }
+  }
+
+  void persistSnippets() {
+    _snippetWriteChain = _snippetWriteChain.then((_) async {
+      try {
+        final f = await _docFile(_snippetsFileName);
+        await f?.writeAsString(jsonEncode(snippets));
+      } catch (_) {}
+    });
+  }
+
+  /// 判断会话是否为“新会话”（没有任何消息）
+  bool isNewConversation(Conversation c) => c.messages.isEmpty;
+
+  // ===================== 网关 =====================
+  /// 网关数据（提供商 + Key 池 + 模型目录）= 服务端真实数据镜像
+  Future<Map<String, dynamic>> getGateway() async {
+    _ensure();
+    await syncGateway();
+    return {
+      'providers': providers,
+      'keys': _keys,
+      'models': models,
+      'recycled': _recycled,
+      'auth': {'enabled': false, 'keys': <String>[]},
+    };
+  }
+
+  /// Key 状态列表（GET /api/key-status 真实数据）
+  Future<List<KeyStatusInfo>> getKeyStatus() async {
+    _ensure();
+    final d = await _http('GET', '/api/key-status') as Map<String, dynamic>;
+    return ((d['status'] as List?) ?? const [])
+        .map((e) => KeyStatusInfo(
+              providerName: (e['prov'] ?? '') as String,
+              keyId: (e['kid'] ?? '') as String,
+              keyLabel: '',
+              status: (e['status'] ?? 'unused') as String,
+            ))
+        .toList();
+  }
+
+  // ===================== 技能 =====================
+  Future<List<SkillInfo>> getSkills() async {
+    _ensure();
+    final d = await _http('GET', '/api/skills') as Map<String, dynamic>;
+    return (d['skills'] as List)
+        .map((s) => SkillInfo(
+              name: (s['name'] ?? '') as String,
+              description:
+                  ((s['description'] ?? s['desc']) ?? '') as String,
+              version: (s['version'] ?? '1.0.0') as String,
+              enabled: (s['enabled'] ?? true) as bool,
+              source: (s['source'] ?? '') as String,
+              prompt: (s['prompt'] ?? '') as String,
+            ))
+        .toList();
+  }
+
+  /// v1.4.11：内置技能仓库（GET /api/skill-repo）
+  Future<List<SkillInfo>> getSkillRepo() async {
+    _ensure();
+    final d = await _http('GET', '/api/skill-repo') as Map<String, dynamic>;
+    return (d['skills'] as List)
+        .map((s) => SkillInfo(
+              name: (s['name'] ?? '') as String,
+              description: (s['desc'] ?? '') as String,
+              version: '1.0.0',
+              enabled: false,
+              source: 'repo',
+              prompt: (s['prompt'] ?? '') as String,
+            ))
+        .toList();
+  }
+
+  /// v1.4.11：安装技能（POST /api/skills upsert，默认关闭）
+  Future<void> addSkill({
+    required String name,
+    required String desc,
+    required String prompt,
+    String source = 'file',
+  }) async {
+    _ensure();
+    await _http('POST', '/api/skills',
+        {'name': name, 'desc': desc, 'prompt': prompt, 'source': source});
+  }
+
+  /// v1.4.11：删除技能（DELETE /api/skills/<name>）
+  Future<void> deleteSkill(String name) async {
+    _ensure();
+    await _http('DELETE', '/api/skills/$name', null);
+  }
+
+  /// 技能开关（PATCH /api/skills/<name> 真实持久化）
+  Future<bool> toggleSkill(String name, bool enabled) async {
+    _ensure();
+    try {
+      await _http('PATCH', '/api/skills/$name', {'enabled': enabled});
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // ===================== 内置插件（v1.4.11） =====================
+
+  /// 内置扩展插件列表：[{id,name,desc,enabled}]
+  Future<List<Map<String, dynamic>>> getPlugins() async {
+    _ensure();
+    final d = await _http('GET', '/api/plugins') as Map<String, dynamic>;
+    return (d['plugins'] as List)
+        .map((p) => Map<String, dynamic>.from(p as Map))
+        .toList();
+  }
+
+  /// 插件开关（PATCH /api/plugins/<id>，持久化 config.plugins）
+  Future<void> togglePlugin(String id, bool enabled) async {
+    _ensure();
+    await _http('PATCH', '/api/plugins/$id', {'enabled': enabled});
+  }
+
+  // ===================== 模型 =====================
+  Future<List<ModelInfo>> getModels() async {
+    _ensure();
+    await syncGateway();
+    return [
+      for (final m in models)
+        if (m['on'] != false) // 禁用的模型不出现在选择列表
+          ModelInfo(
+            id: m['id'] as String,
+            provider: providerName(m['prov'] as String),
+            contextLength: m['ctx'] as int? ?? 128000,
+            supportsImages: true,
+          ),
+    ];
+  }
+
+  // ===================== 统计 =====================
+  Future<Map<String, dynamic>> getStats() async {
+    _ensure();
+    final d = await _http('GET', '/api/stats') as Map<String, dynamic>;
+    final out = {
+      'total_prompt_tokens': d['total_prompt_tokens'],
+      'total_completion_tokens': d['total_completion_tokens'],
+      'total_tokens': d['total_tokens'],
+      'total_requests': d['total_requests'],
+      'successful_requests': d['successful_requests'],
+      'failed_requests': d['failed_requests'],
+      'usage_log': (d['usage_log'] as List?) ?? const [],
+    };
+    _lastTotalTokens = (out['total_tokens'] as num?)?.toInt() ?? 0;
+    return out;
+  }
+
+  // ---------- 会话级统计基线（stats.reset_on_new_chat 真实生效） ----------
+  int _lastTotalTokens = 0;
+  int _sessionBaselineTokens = 0;
+
+  /// 新开会话时调用：开启「新会话清零当前会话统计」后，把当前累计值记为基线，
+  /// 统计页的「本次会话」= 累计 − 基线；未开启则基线保持 0（自启动累计）。
+  void noteNewSession() {
+    final on = ((_config['stats'] ?? const {}) as Map)['reset_on_new_chat'] == true;
+    if (on) _sessionBaselineTokens = _lastTotalTokens;
+  }
+
+  /// 本次会话 tokens（累计 − 基线，至少为 0）
+  int get sessionTokens =>
+      (_lastTotalTokens - _sessionBaselineTokens).clamp(0, 1 << 62);
+
+  /// 清零统计（POST /api/stats/reset 真实生效）
+  Future<bool> resetStats() async {
+    _ensure();
+    try {
+      await _http('POST', '/api/stats/reset');
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // ===================== 数据管理（数据页：导出/清空/恢复默认） =====================
+
+  /// 清空所有对话（DELETE /api/conversations）
+  Future<int> clearConversations() async {
+    _ensure();
+    try {
+      final d =
+          await _http('DELETE', '/api/conversations') as Map<String, dynamic>;
+      return (d['cleared'] ?? 0) as int;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// 恢复默认设置（POST /api/config/reset）
+  Future<bool> resetConfig() async {
+    _ensure();
+    try {
+      await _http('POST', '/api/config/reset');
+      await getConfig();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 导出全部数据为 JSON（服务端真实数据）
+  Future<Map<String, dynamic>> exportAllData() async {
+    final cfg = await getConfig();
+    return {
+      'version': '1.2.0',
+      'exported_at': DateTime.now().toIso8601String(),
+      'config': cfg,
+      'conversations': [
+        for (final c in (await getConversations()))
+          {
+            'id': c.id,
+            'title': c.title,
+            'group': c.group,
+            'createdAt': c.createdAt,
+            'updatedAt': c.updatedAt,
+            'messages': [
+              for (final m in c.messages)
+                {
+                  'role': m.role,
+                  'content': m.content,
+                  if (m.thinking != null) 'thinking': m.thinking,
+                  if (m.usage != null)
+                    'usage': {
+                      'prompt_tokens': m.usage!.promptTokens,
+                      'completion_tokens': m.usage!.completionTokens,
+                      'total_tokens': m.usage!.totalTokens,
+                    },
+                },
+            ],
+          },
+      ],
+      'personas': personas,
+      'memories': memories,
+    };
+  }
+
+  /// 导入备份数据。
+  /// - config：整体覆盖（恢复设置的既有语义）
+  /// - conversations / memories / personas：按 [mergePolicy] 真实合并
+  ///   'skip'      跳过已存在项（对话按标题、记忆按内容、角色卡按名称匹配）
+  ///   'overwrite' 用备份替换已存在项
+  ///   'keep_both' 全部追加（可能产生重复）
+  Future<ImportResult> importAllData(Map<String, dynamic> data,
+      {String mergePolicy = 'skip'}) async {
+    var convN = 0, memN = 0, perN = 0;
+    try {
+      if (data['config'] is Map) {
+        await updateConfig(Map<String, dynamic>.from(data['config'] as Map));
+      }
+      // —— 对话（按标题判重） ——
+      final existingConvs = await getConversations();
+      for (final c in (data['conversations'] as List?) ?? const []) {
+        final m = Map<String, dynamic>.from(c as Map);
+        final title = (m['title'] ?? '') as String;
+        final dup = existingConvs.where((e) => e.title == title).firstOrNull;
+        if (dup != null && mergePolicy == 'skip') continue;
+        if (dup != null && mergePolicy == 'overwrite') {
+          await deleteConversation(dup.id);
+        }
+        final created =
+            await createConversation(title.isEmpty ? '导入的对话' : title);
+        for (final msg in (m['messages'] as List?) ?? const []) {
+          final mm = Map<String, dynamic>.from(msg as Map);
+          await appendRemoteMessage(
+              created.id,
+              mm['role'] as String? ?? 'user',
+              mm['content'] as String? ?? '',
+              thinking: mm['thinking'] as String?,
+              usage: mm['usage'] is Map
+                  ? Map<String, dynamic>.from(mm['usage'] as Map)
+                  : null);
+        }
+        convN++;
+      }
+      // —— 记忆（按内容判重） ——
+      for (final mem in (data['memories'] as List?) ?? const []) {
+        final mm = Map<String, dynamic>.from(mem as Map);
+        final content = (mm['content'] ?? '') as String;
+        if (content.trim().isEmpty) continue;
+        final dup = memories.where((e) => e['content'] == content).firstOrNull;
+        if (dup != null && mergePolicy == 'skip') continue;
+        if (dup != null && mergePolicy == 'overwrite') {
+          await deleteMemory(dup['id'] as String);
+        }
+        await addMemory(content, source: (mm['source'] ?? '导入') as String);
+        memN++;
+      }
+      // —— 角色卡（按名称判重） ——
+      for (final p in (data['personas'] as List?) ?? const []) {
+        final pm = Map<String, dynamic>.from(p as Map);
+        final name = (pm['name'] ?? '') as String;
+        final dup = personas.where((e) => e['name'] == name).firstOrNull;
+        if (dup != null && mergePolicy == 'skip') continue;
+        if (dup != null && mergePolicy == 'overwrite') {
+          await deletePersona(dup['id'] as String);
+        }
+        await addPersona(
+          name: name,
+          emoji: (pm['emoji'] ?? '🤖') as String,
+          desc: (pm['desc'] ?? '') as String,
+          prompt: (pm['prompt'] ?? '') as String,
+          color: (pm['color'] as int?) ?? 0xFFA5B4FC,
+        );
+        perN++;
+      }
+      return ImportResult(
+          ok: true,
+          conversations: convN,
+          memories: memN,
+          personas: perN);
+    } catch (_) {
+      return const ImportResult(ok: false);
+    }
+  }
+
+  /// 远程追加一条消息（导入用）
+  Future<void> appendRemoteMessage(String convId, String role, String content,
+      {String? thinking, Map<String, dynamic>? usage}) async {
+    _ensure();
+    try {
+      await _http('POST', '/api/conversations/$convId/messages', {
+        'role': role,
+        'content': content,
+        if (thinking != null) 'thinking': thinking,
+        if (usage != null) 'usage': usage,
+      });
+    } catch (_) {}
+  }
+
+  /// 清空记忆库（DELETE /api/memories）
+  Future<int> clearMemories() async {
+    _ensure();
+    try {
+      final d = await _http('DELETE', '/api/memories') as Map<String, dynamic>;
+      memories.clear();
+      return (d['cleared'] ?? 0) as int;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// 清空调试日志（POST /api/logs/clear）
+  Future<bool> clearDebugLogs() async {
+    _ensure();
+    try {
+      await _http('POST', '/api/logs/clear');
+      debugLogs.clear();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // ===================== 网关设置（冷却/重试/路由/鉴权） =====================
+
+  /// IP 限流状态（提供商名 → 解除 epoch 秒）。GET /api/gateway 的 ip_limited；
+  /// 网关自动检测：同源 Key 短窗内接连 429 → 按公网 IP 限流（全提供商同冷）
+  final Map<String, int> ipLimited = {};
+
+  /// IP 限流全局剩余秒数（0 = 未限流；取所有提供商中最大剩余）
+  int get ipLimitedLeft {
+    if (ipLimited.isEmpty) return 0;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    var maxLeft = 0;
+    for (final until in ipLimited.values) {
+      final left = until - now;
+      if (left > maxLeft) maxLeft = left;
+    }
+    return maxLeft;
+  }
+
+  /// 读取网关设置（GET /api/gateway；失败回退 config.gateway 镜像）
+  /// 顺带解析 ip_limited 到 [ipLimited]
+  Future<Map<String, dynamic>> getGatewaySettings() async {
+    if (useRemote) {
+      try {
+        final g = await _http('GET', '/api/gateway') as Map<String, dynamic>;
+        ipLimited
+          ..clear()
+          ..addAll(((g['ip_limited'] as Map?) ?? const {})
+              .map((k, v) => MapEntry(k as String, (v as num).toInt())));
+        return g;
+      } catch (_) {}
+    }
+    return Map<String, dynamic>.from(
+        (_config['gateway'] ?? <String, dynamic>{}) as Map<String, dynamic>);
+  }
+
+  /// 保存网关设置（PATCH /api/gateway）
+  Future<bool> patchGatewaySettings(Map<String, dynamic> patch) async {
+    if (useRemote) {
+      try {
+        await _http('PATCH', '/api/gateway', patch);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+    _patchConfigLocalGateway(patch);
+    return true;
+  }
+
+  /// 未连接时网关设置先并入本地配置镜像（连接后随 config 同步）——乐观更新
+  void _patchConfigLocalGateway(Map<String, dynamic> patch) {
+    _mergeInto(_config, {'gateway': patch});
+    unawaited(_persistConfig());
+  }
+}
+
+// ================= v1.4.6：内嵌后端 isolate 入口 =================
+
+/// 子 isolate 启动参数（Isolate.spawn 要求顶层可传输对象）
+class _BackendBootMsg {
+  final String dataDir;
+  final int port;
+  final bool loopbackOnly;
+  final SendPort reply;
+  const _BackendBootMsg({
+    required this.dataDir,
+    required this.port,
+    required this.loopbackOnly,
+    required this.reply,
+  });
+}
+
+/// 内嵌后端 isolate 入口（顶层函数）。
+/// - 启动 AgnServer（局域网广播能力随 loopbackOnly 配置照常生效）
+/// - ready 后回传实际端口；监听 'stop' 指令做优雅停止（flush 落盘 + 关服务）
+/// - 未捕获异常留在本 isolate（errorsAreFatal）→ onExit → 主 isolate 自愈重启，
+///   与 UI 的错误域完全隔离——这就是"后端炸了整个程序也不挂"的实现。
+void _backendIsolateMain(_BackendBootMsg msg) {
+  final ctrl = ReceivePort();
+  msg.reply.send({'type': 'ctrl', 'port': ctrl.sendPort});
+  server.AgnServer.start(
+          dataDir: msg.dataDir,
+          port: msg.port,
+          loopbackOnly: msg.loopbackOnly)
+      .then((bound) {
+    msg.reply.send({'type': 'ready', 'port': bound});
+  }).catchError((Object e) {
+    msg.reply.send({'type': 'error', 'message': '$e'});
+    Isolate.current.kill();
+  });
+  ctrl.listen((m) {
+    if (m == 'stop') {
+      // 优雅停止：先落盘（AgnServer.stop 内置 flush）再自毁
+      server.AgnServer.stop().whenComplete(() => Isolate.current.kill());
+    }
+  });
+}
+
+/// v1.4.8：AI 工具执行的终端回显总线。
+/// 后端 terminal/execute_shell 工具执行（terminal_log WS 事件）与
+/// Termux 转发命令由这里统一推给终端页显示（"AI 在终端执行的东西
+/// 在终端页能看到"——此前 AI 跑的命令终端页完全不可见）。
+class TerminalLogBus {
+  TerminalLogBus._();
+
+  /// 最近 100 条 {cmd, output}；终端页未打开时暂存，打开后回放。
+  static final ValueNotifier<List<Map<String, String>>> events =
+      ValueNotifier<List<Map<String, String>>>([]);
+
+  static void push(String cmd, String output) {
+    final list = [...events.value, {'cmd': cmd, 'output': output}];
+    events.value = list.length > 100 ? list.sublist(list.length - 100) : list;
+  }
+
+  /// 终端页打开时取走全部暂存（避免重复显示）
+  static List<Map<String, String>> drain() {
+    final l = events.value;
+    events.value = [];
+    return l;
+  }
+}
+
+// ============ v1.4.8：每对话工作区绑定记忆 ============
+
+/// 每个对话独立记住自己的工作区绑定 {convId: {name, path}}；
+/// 切换对话时恢复该对话的绑定，无记录则视为未绑定（工作区页提示新建）。
+class ConvWorkspaceStore {
+  ConvWorkspaceStore._();
+
+  static Map<String, Map<String, String>>? _cache;
+  static File? _file;
+
+  static Future<Map<String, Map<String, String>>> load() async {
+    if (_cache != null) return _cache!;
+    try {
+      final docs = await AgnApi._docFileForConvWs();
+      _file = docs;
+      if (docs != null && docs.existsSync()) {
+        final j = jsonDecode(docs.readAsStringSync()) as Map<String, dynamic>;
+        _cache = {
+          for (final e in j.entries)
+            if (e.value is Map)
+              e.key: {
+                for (final f in (e.value as Map).entries)
+                  '${f.key}': '${f.value}',
+              },
+        };
+      }
+    } catch (_) {}
+    _cache ??= {};
+    return _cache!;
+  }
+
+  static Future<void> save(String convId, Map<String, String>? ws) async {
+    final m = await load();
+    if (ws == null || ws.isEmpty) {
+      m.remove(convId);
+    } else {
+      m[convId] = ws;
+    }
+    try {
+      final docs = _file ?? await AgnApi._docFileForConvWs();
+      _file = docs;
+      docs?.writeAsStringSync(jsonEncode(m));
+    } catch (_) {}
+  }
+}

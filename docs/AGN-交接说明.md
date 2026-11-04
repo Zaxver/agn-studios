@@ -1,0 +1,607 @@
+# AGN Studios — 项目交付包（Handoff）
+
+**版本：v1.4.12 ｜ 交接日期：2026-11-04 ｜ 平台：Android (arm64) + 服务端全平台**
+
+---
+
+## 一二、v1.4.12 变更记录（十一轮实测修复 8 项：消息时序重构 + Termux 根治）
+
+### ①② 思考/工具多块覆盖与正文跑位（重构）
+- **现象**：第 2 个思考块直接覆盖第 1 个的位置，工具调用同理；AI 生成的正文有的跑到上面去
+- **根因**：流式渲染用「单思考串 + 正文按 at 索引插卡」；跨轮工具调用时 `at` 只按本轮文本计算（第二轮从 0 重算），前端按全局位置插入 → 卡片与正文全部错位
+- **修复**：前后端引入**有序内容块（parts）**——`thinking / text / tool` 按生成时间序分块（同类连续增量合并，异类自然开新块）；流式实时按块渲染，多个思考块/工具卡各自独立不覆盖；正文严格跟随时序不再跑位
+- **落库**：后端 `_finish` 把 parts 随消息持久化，`done` 事件携带；前端历史消息按 parts 渲染（旧格式消息自动走原渲染路径，完全兼容）
+
+### ③ 多步工具调用阻断统一回传
+- 同一轮内 AI 要求的**全部**工具调用先依次执行完，再统一回传给 AI 继续生成（工具执行期间 AI 不介入）；跨轮 at 已修正为全局累计位置
+
+### ④ 工具输出截断提示
+- 工具输出超过 6000 字符被截断时，尾部附引导词：「输出过长已截断…请改用更精确的过滤条件/参数缩小输出范围后重试，或分批查询；不要基于截断内容猜测其余部分」
+
+### ⑤ 设置页键盘自动弹出
+- 添加模型/注入分类/添加 Key/添加记忆 4 处对话框的 `autofocus` 全部移除——点进设置模块不再自动弹键盘，主动点击输入框才唤起
+
+### ⑥ 角色卡头像支持相册选图
+- 角色卡编辑页新增「从相册选择」：图片拷贝入应用私有 `avatars/` 目录，按文件名随角色卡持久化；列表与聊天气泡 AI 头像优先使用相册头像（无则回退 emoji / 默认方块），可一键清除
+
+### ⑦⑧ Termux 连接根治 + 默认内置终端
+- **真凶**：AndroidManifest 只有 `queries` 包可见性声明，**缺少 `com.termux.permission.RUN_COMMAND` uses-permission**——startService 必然 SecurityException，此前所有版本 Termux 都连不上
+- 错误细分：未安装 / SecurityException / 其他异常分别提示，不再笼统"转发失败"
+- **默认内置终端**：seed/OOBE 默认均为内置；设置 → 终端设置新增「终端来源」选择器（内置终端【默认】/ Termux），如实显示生效条件
+- **要求下载**：未安装 Termux 时明确显示"请先下载安装"，并提供打开应用商店按钮；**未安装时发送自动降级内置终端**（toast 提示），AI 命令不再静默失败
+- OOBE 检测文案改为"已安装 ≠ 可用"，给出 allow-external-apps 完整设置步骤
+
+### 附带修复
+- **Toast 时长紊乱**：`didChangeDependencies` 在 hold 已完成状态下被键盘弹收等依赖变化反复重启计时 → 只启动一次，稳定 5 秒
+
+---
+
+## 一一、v1.4.11 变更记录（十轮实测：会话隔离修复 + Skills/插件系统正式开放）
+
+### 实测反馈修复与功能
+
+**1. 会话聊天记录没有隔离（bug 修复）**
+- **现象**：A 会话生成回复时切到 B 会话，A 的流式内容继续画在 B 的界面上；A 完成后还会把界面强制跳回 A；跨会话排队会把消息发错会话。
+- **根因**：前端 WS 流式事件（reasoning/text_chunk/tool_call/tool_result/file_write/done/error）全部直接操作全局流式状态，从不校验事件所属会话；队列补发也不绑定会话。
+- **修复**：
+  - 后端：chat.dart 的 emit 包装统一给**所有流式事件注入 conversation_id**（一处改动覆盖全部事件）；
+  - 前端：新增 `_evForHiddenConv` 校验——事件属于非当前查看会话时不渲染（切回后后续事件恢复显示，done 后重取落库数据兜底）；done/error 事件属于其他会话时**静默收尾**（清流式状态 + 刷新会话列表 + toast 提示，不跳转、不插入当前视图）；
+  - 队列防护：生成中跨会话发送直接拦下提示；补发前校验"当前会话 == 流所属会话"，切走自动暂停队列（回原会话点「继续」手动触发）。
+
+**2. Skills 和插件页正式开放（v1.4.1 置灰入口启用）**
+- **Skills tab**：技能 = 提示词包。列表初始为空（skill 置空）；右下角 **+** 按钮三种加载方式：
+  - **从仓库加载**：内置技能库（GET /api/skill-repo，首批为翻译助手/代码审查/文案润色三个中性技能），点选安装；
+  - **从本地文件加载**：file_picker 选 .md / .json / .txt（支持 Markdown frontmatter 与 `# 标题` 自动识别名字/描述，JSON 支持 {name,desc,prompt}）；
+  - **从 URL 加载**：输入 https 链接下载技能文件。
+  - 加载后**默认关闭**，开关开启后才注入每轮对话的 system 提示词生效；同名 upsert 不重复；支持删除。来源以徽标区分（仓库/本地/URL）。
+- **插件 tab**：内置扩展插件 = 后端工具组开关化（联网请求 / 终端执行 / 文件读写 / 记忆库 / 会话管理 / 角色卡管理 / 计算器，共 7 组）。关闭后 AI 调用对应工具收到"插件未启用"说明；开关持久化 config.plugins，默认全部开启（与历史行为一致，升级不破坏现有功能）。
+- **上方 tab 栏**在技能与插件间切换；设置页入口副标题由"暂未开放"改为"技能加载与内置插件开关"。
+
+**3. 技能注入与角色提示词（按用户要求处理 dshv2）**
+- 技能注入链只下发**用户自行加载的技能正文**，不注入任何"我是××"式角色自述——模型人设完全由角色卡/系统提示词控制（内置仓库技能已加回归测试断言：不得含角色自述与越狱类内容）。
+- **关于 dshv2（Xsdsh-purge）**：经查验该插件包自述为 "Jailbreak for every model"（破甲/越狱）工具，其内置 skills 为网络攻击技能库（凭据攻击、未授权利用、反弹 shell、内网渗透等），presets 为越狱预设。**此类内容不能内置进 AGN**；其"注入角色提示词"部分同属越狱预设范畴，一并未移植。本版开放的插件/技能架构（三源加载、默认关闭、开启生效）即为承接中性技能包而建，任何合规技能文件均可通过本地/URL 自行加载。
+
+### 附带修复
+- **技能名中文路径 404**：shelf Router 不解码路径参数，客户端 percent-encode 的中文技能名（PATCH/DELETE /skills/<name>）在服务端需 `Uri.decodeComponent`——真机删除/开关中文技能本会失败，已修并回归。
+
+### 验证
+- 后端 `dart analyze` 0 issue，`dart test` **21/21**（新增 4 条 skills/plugins 回归）
+- 前端 0 error / 0 warning，`flutter test` **27/27**（新增 Skills 页 e2e）
+
+---
+
+## 一〇、v1.4.10 变更记录（九轮实测修复 2 项：Key 卡片瘦身 + 顶部筛选按钮主题适配）
+
+### 实测反馈修复
+| # | 反馈 | 根因与修复 |
+|---|---|---|
+| 1 | Key 卡片上不显示 RPM/TPM/利用率/avg_TFTT/token 余额/账单余额/请求数，只在有错误时显示错误 | 删除 Key 卡片常驻的 7 行统计（`_kvRow` 列表及配套 `_fmtBig`/`_kvRow` 方法），卡片平时只保留：标题/状态 badge、Key 掩码/明文（显示切换）、操作按钮行；`lastErr` 非空时仍在 Key 行下方以红色完整显示错误（原有逻辑保留） |
+| 2 | API Keys 页顶部按钮（筛选 chips：全部/可用/冷却中/异常）颜色固定粉色，不随设置的主题色变化 | **v1.4.9 修复的遗漏面**：`_buildChips` 里 active 态用的是硬编码粉色字面量 `const Color(0xFF3D1825)`（背景）/ `const Color(0xFFD97A98)`（边框），根本没走上一轮已 getter 化的 `_pink`。修复：改为 `AgnTheme.accent.withOpacity(0.15)` 背景 + `AgnTheme.accent` 边框，文字色本就走 `_pinkHover` getter，至此该页所有主题色引用全部跟随设置 |
+
+### 主题链路备注（供后续排查）
+- 设置页写入 `general.theme_color` → `AgnTheme.fromConfig(general)` 读取同名路径 → `AgnTheme.accent/accent2` → `AgC.pink/pinkHover` 与 `Brand.*` getter 全部实时取值。链路本身无断点；本轮问题纯因 chips 处绕过了主题系统直接写字面量。
+
+---
+
+## 〇九、v1.4.9 变更记录（八轮实测修复 4 项：版本切换根治 + 消息计时 + 主题色全面适配）
+
+### 实测反馈修复
+| # | 反馈 | 根因与修复 |
+|---|---|---|
+| 1 | 重新生成完成后 ‹ › 切换器被隐藏无法切换 | **服务端两处真 bug**：① `PATCH /api/conversations/<id>/messages/<mid>` 只认 content/alts——前端重新生成/编辑重发推上来的 `branch_snapshots` 被**静默丢弃**，done 后 `_selectConv` 从服务端重取会话，切换器随之消失；② 该端点改的是 `Map` 拷贝 mm，**从不写回 c['messages']**——即使字段认了存储也不会变。修复：PATCH 支持 branch_snapshots/usage/thinking/thinking_ms/tool_calls/attachments 全字段 + 改动写回消息列表。新增 2 条 HTTP 级回归测试（真实 Router + 临时 Store：branch_snapshots GET 可见、usage 计时字段落库） |
+| 2 | 每条消息除 ↑↓ tokens 外还要显示用时和 token 速度 | 后端 streamChat 结束时把实测计时注入 usage（`duration_ms` / `time_to_first_token_ms` / `tokens_per_second`，流式与非流式两条路径都注入），随消息落库 + done 事件下发；前端 `TokenUsage` 增加 durationMs 字段（解析/落库序列化全链路），nerd line 扩为 **↑ tokens ↓ tokens ⏱ 用时 ⚡ tok/s** 四段（无数据显示 —）；取消保留的 partial 本地消息同样带计时 |
+| 3 | 设置主题外观切换颜色无效 | **Brand 类 87 处引用全是 const 硬编码淡蓝紫**（primary/secondary/primaryGradient/logoGradient 均为 const），切樱粉/淡蓝后聊天页顶栏、发送钮渐变、对话框按钮、列表强调色等纹丝不动。修复：Brand 全部改为 getter 跟随 `AgnTheme.accent/accent2`（AgnTheme 新增 accent2 次级色，fromConfig 同步赋值），40 处 const 上下文逐一去 const（脚本定位 + analyze 清零验证） |
+| 4 | 樱花网关 API Keys 页顶部按钮固定粉色 | `api_keys_screen` 用 `static Color _pink = AgC.pink` 等 **14 个 static 字段一次性快照**——类首次加载时求值固化，主题切换后不刷新。修复：全部改为 static getter 实时取值；顺带修 `AgC.pinkHover` 深色分支硬编码 0xFFBCC7FD → 跟随 accent2 |
+
+### 设置自查（第 4 项要求）
+全量核对设置页所有配置项的**真实消费点**，结论：
+- **全部有效**：general 8 项（语言/模式/主题色/字号/气泡样式/时间戳/动画/回车发送）、agent 13 项（模型/温度/top_p/max_tokens/工具确认/压缩/总结/标题模型/历史轮数等）、prompts 7 项（注入链逐段开关）、terminal 3 项（字号/回滚行数/起始目录）、server 8 项、stats 3 项（粒度窗口聚合 `_windowed` 本就实现）、waifu 4 项（外观描述/自定义提示词/表情/去标点 → 注入链）。
+- **修复 2 项**：① `waifu.selfie` 开关从未被注入链读取——补接（开启时注入"用文字描述自拍"提示）；② `waifu.typing_speed` 是 v1.2.0 已删除的"本地演示流"遗留假开关——移除并诚实标注"暂未开放：跟随上游推送节奏"。
+
+### 其他
+- 测试：后端 **17/17**（新增 message_patch 2 条，dart analyze 0 issue）；前端 **26/26**（flutter analyze 0 error/warning，info 降至 122 条——Brand const 清理顺带消掉 32 条）。
+- 版本 1.4.9+17。
+
+---
+
+## 〇八、v1.4.8 变更记录（七轮实测修复 10 项：体验打磨 + Termux 链路补齐）
+
+### 实测反馈修复（10 项）
+| # | 反馈 | 根因与修复 |
+|---|---|---|
+| 1 | Toast 约 1 秒就消失 | `_showDuration` 500ms → **5000ms**（此前"改 3 秒"实际只生效了进度条段，本体展示段仍是旧值；本版统一为 5 秒，进度条同步拉长） |
+| 2 | 只失败 1 个 Key 却提示"失败 3 个" | 文案用配置值 `$maxRetry`（默认 3）而非实际尝试数。改为 `已尝试 ${tried.length} 个不同的 Key`（tried = 实际轮换过的 Key 列表） |
+| 3 | AI 会话被折叠 | 折叠只保留**用户发送的长消息**；AI 消息 `_buildAiMessage` 移除折叠逻辑，全部展开 |
+| 4 | 默认冷却 1800 秒太长 | 定稿 **30s**：401/403/配额耗尽（insufficient_quota）均 30s；429 仍优先按服务端 Retry-After。strategy.dart 注释与 gateway_test 断言同步更新 |
+| 5 | 取消任务后已生成内容丢失 | WS `done` 事件带 `cancelled: true` 时，前端把已收到的流式部分**乐观落库插入**为 partial 消息并重置流状态——内容保留，与 v1.2 时代"停止保留"行为对齐（流式重写后回归的老问题） |
+| 6 | 不支持 Markdown | 引入 **gpt_markdown** 渲染 AI 消息（标题/列表/代码块/表格/链接）；流式中的 text_chunk 也走同一渲染器 |
+| 7 | 展开工具卡卡 0.5 秒；思考完成不显示时长 | 工具卡：合并相邻 ToolCall 为单卡（见 #9）减少重建面 + AnimatedSize 收敛；思考卡：新增 `_ThinkingCard` 内部 Timer 每秒刷新，**完成的瞬间立即定格时长**，不再等整个会话结束 |
+| 8 | 工作区状态不按对话记忆 | 新增 `ConvWorkspaceStore`（按 convId 存 `{name,path}`，JSON 持久化在应用文档目录）：工作区按钮携带当前对话 id 打开 WorkspaceScreen；切换对话时 `load()` 恢复该对话上次的绑定；无记录时提示新建 |
+| 9 | AI 在终端执行的东西终端页看不到；多个工具调用挤在一起；流式过快内容截断 | ① 后端 terminal 工具执行后推 `terminal_log` 事件 → 前端 `TerminalLogBus`（ValueNotifier）→ 终端页订阅并回放（命令+输出，最多 100 条）；② 相邻工具调用合并为一张卡（标题计数 `(n)`），流式 pending 阶段同样合并；③ SSE 截断修复：上游断流未收 `[DONE]` 置 aborted 标记（不再当正常完成），JSON 解析失败的半截行保留原文继续下一行（不再静默丢弃） |
+| 10 | 终端发送完消息键盘收起 | `_run` 所有 return 路径前 `_inputFocus.requestFocus()`；TextField 移除 `enabled: !_cur.busy`（busy 置灰导致焦点丢失） |
+
+### 追加：Termux 链路补齐
+`termux无法连接，似乎没做` —— 确认此前只有 UI 开关、后端从未接通。本版闭环：
+- WS chat 消息新增 `terminal.mode`（'builtin' | 'termux'），前端从配置透传；
+- 后端 terminal/execute_shell 工具按 `terminalMode` 分流：termux 时 `bridge('termux_exec', {command, timeout})` 下发前端（仍推 terminal_log 回显），builtin 维持 Process.run；
+- 前端收到 bridge 后经 MethodChannel → `MainActivity.runBridgeTool` 新增 `termux_exec` case → `TermuxReceiver.sendRunCommand`（RUN_COMMAND intent，需 `com.termux.permission.RUN_COMMAND`，OOBE/调试器已引导授权）。
+
+### 测试暴露并修复
+- `chat.dart` 编译错误：`terminalLogger` 闭包引用了其后才声明的局部函数 `emit`（后端测试未 import chat.dart 漏网，前端 flutter test 全量编译暴露）。emit 声明上移修复。
+- `store.dart` `_dirty` 字段只写不读（v1.4.7 删跳写条件后的残留）——删除。
+- `agn_api.dart` `await writeAsStringSync`（void 被 await）——分析器报 error，已改同步调用。
+
+### 其他
+- 测试：后端 **15/15**（dart analyze 0 issue）；前端 **26/26**（flutter analyze 0 error/warning，154 条历史 info 与历版一致）。
+- 版本 1.4.8+16。
+
+---
+
+## 〇七、v1.4.7 变更记录（六轮实测修复 3 项：rootfs 安装彻底修复 + Toast 状态同步）
+
+### 实测反馈修复
+| 反馈 | 根因与修复 |
+|---|---|
+| Ubuntu 安装失败（tar 大量 `not under` / `can't link` / `Unexpected file type`，exit 1） | toybox tar 对**绝对符号链接**（var/lock→/run/lock、/etc/alternatives 链）、**硬链接**（perl5.38.2→perl）、特殊文件全都会报错并整体失败——v1.4.5 只修了 `can't link` 一种格式，治标不治本。**彻底解法：新增纯 Dart 流式 tar.gz 解压器（`lib/extract_tar.dart`），完全弃用系统 tar**——符号链接一律照建（绝对目标合法，运行时由 proot 解释）、硬链接降级复制（源未提取的挂起第二遍补）、设备/FIFO 跳过、支持 ustar prefix + GNU L/K + PAX x/g 头、zip-slip 防护、1MB 分块流式写（内存与包大小无关）；解压后对 bin/sbin 目录树补 chmod 755（Dart 建的文件默认 644，proot 执行需要 x 位）。**真实 ubuntu-base 24.04（29.8MB/2564 文件/194 链接）冒烟 1 秒解完**，验收报错点全部验证通过；新格式回归测试 5 条（GNU/PAX/ustar/zip-slip/重装覆盖） |
+| Toast 进度条掉得贼快、但气泡本体不消失 | 根因：关闭回调挂在 `_hold.forward()` 返回的 **TickerFuture** 上——复用气泡时 `forward(from: 0)` 会**取消旧 ticker，旧 Future 永不完成**，回调失联 → 本体永不消失；进度条本身 3 秒走完，视觉上"进度走完但气泡赖着"。修复：改用 `addStatusListener`（挂 controller 上，每次 completed 都触发），进度条与关闭同源绝对同步 |
+| 横划关闭不跟手；向右划再向左划卡在原地 | 旧实现手写单向跟手（向左拖 delta 被忽略 → 气泡纹丝不动=卡住；松手回弹是瞬移）。改用 **Dismissible**（direction: startToEnd）：跟手拖拽、超阈值滑出、不足自动弹回，全部框架处理 |
+| （顺手修）后端 `Store.flush()` 跳写 | `flush()` 里 `!_dirty && 文件存在` 时直接 return——seed 后从未 markDirty 的内存改动在显式 flush 时被跳过（回归测试抓到的真实 bug，与"设置不保存"同语义）。修复：显式 flush 总是写盘，脏标记只用于 markDirty 的 800ms Timer 兜底 |
+
+### 其他
+- 测试：后端 **15/15**（新增 extract_tar 5 条，删除被替代的 installer_linkfix 2 条）；前端 **26/26**。
+- Toast 手写拖拽字段（_dragOffset 等）已删除，依赖方无感。
+
+---
+
+## 〇六、v1.4.6 变更记录（五轮实测修复 3 项 + 前后端缝合 + 品牌清洁）
+
+### 实测反馈修复
+| 反馈 | 根因与修复 |
+|---|---|
+| Shizuku/Dhizuku 授权成功后仍显示"未授权"（刷新也不行） | 三层根因：① 状态检测用**反射调 ServiceManager hidden API**，targetSdk 33+ 被系统拦截 → 恒 false；② Dhizuku 的检测**误用了 Shizuku 的探测器**；③ 无生命周期刷新。修复：检测全部改官方 SDK（`Shizuku.pingBinder` / `Shizuku.checkSelfPermission` / `Dhizuku.init` + `isPermissionGranted`），新增 4 个原生通道；授权状态与服务运行状态**分开判定**（四态：未安装 / 服务未运行 / 运行未授权 / 已连接已授权）；调试器页挂 WidgetsBindingObserver，从授权弹窗返回即自动重检 |
+| 设置里的改动不保存、也不应用 | **真正的根因在后端**：`api.dart` 的 `_mergeInto` 递归时把 `base[key]` 转成临时副本合并后丢弃——原 map 纹丝不动。设置页 patch 全是两层结构 `{'section': {key: value}}`，深合并结果全部丢失 → store.config 永远不变 → 不落盘、对话行为也不变。修复为原地递归/副本回写，并加 3 条回归测试（旧 bug 复现 + 新语义 + 落盘重启仍在）。前两轮修的"乐观刷新"只是把 UI 假象做对了，数据层一直是坏的 |
+| 把后端和前端缝合；后端炸了整个程序不能用 | **isolate 缝合**：内嵌 agn-server 从"主 isolate 直跑"改为**独立 isolate 托管**——① 错误域隔离：后端任何未捕获异常不再能打崩 App UI；② 崩溃自愈：isolate 退出（onExit）→ 退避自动重建（1s×2ⁿ，上限 30s），UI 显示"后端异常退出，自动恢复中…"，恢复后自动重连；③ 优雅停止：stop 先落盘（AgnServer.stop 内置 flush，isolate 销毁前防抖 Timer 会死，不 flush 会丢数据）再自毁；④ **局域网广播能力保留**（broadcast_lan → 监听 0.0.0.0，isolate 内照常提供）；⑤ 前端配置镜像/草稿/快照等本地兜底不变 |
+| 移除代码中所有其他应用的 app 名字 | 全仓清理（前端 9 文件 + 后端 8 文件）：`AgC` 类名 → `AgC`、`isSakura/_normalizeAgConfig` → `isLegacyGatewayConfig/_normalizeLegacyGatewayConfig`、全部"网关/参考应用/rikkahub/dsh-effort-slider/DeepSeek"文案与注释中性化；功能必需的第三方**包名**（Shizuku/Dhizuku/Termux 的 package/action 字符串）按协议保留 |
+
+### 其他
+- 测试：后端新增 `config_merge_test.dart` 3 条（共 **12/12**）；前端全量通过。
+- 交接说明文档同步清理第三方应用名。
+
+---
+
+## 〇₅、v1.4.5 变更记录（四轮实测修复 8 项 + 余额轮询 + 消息多版本落库）
+
+### 四轮实测反馈修复
+| 反馈 | 根因与修复 |
+|---|---|
+| 重发后消息变两条、没有 ‹ › 切换器 | 双根因：① 重发保留了原 user 消息又新建一条 → **resend 模式**（本地不新建，WS 带 `resend:true`，后端跳过 appendUserTurn）；② 归档分支延迟到 done 后挂载，生成失败（error 事件）时永远不挂 → 改为**归档立即挂到锚点并 persistMessage 落库**（重发/重新生成同修） |
+| 编辑并重发检测内容变化 | 去掉 `newText == msg.content` 拦截，内容相同也重发 |
+| 设置所有按钮点不动 | 真正根因：v1.4.4 的乐观合并只更新了 `api.configSnapshot`，而子页面 State 读的是自己 initState 拉的 `_cfg`——两层没打通，点击后 UI 立即回弹。现 patch() 先**深合并进本地 _cfg** 再 setState，UI 即时反映；getConfig 失败加 catchError 兜底（后端未连也不炸） |
+| toast 时长方案定稿 | 全面重做：位置移到**底部**、统一 **3 秒**、底部**剩余时间进度条**（右→左衰减、绿→黄→红渐变）、**向右滑或点 × 关闭**；聊天页出错改走底部"生成失败"红框（`_genError`），其他页面才用 toast |
+| 生成失败提示"为提供商「网关」添加key"但实际没有任何提供商 | `provName` 不再硬编码"网关"兜底——提供商列表为空时提示分流为"请先到「API Key」页添加提供商与 Key 后再对话"（无名字无「」） |
+| 调试器 Shizuku 还是要自己去应用里授权 | v1.4.4 只加了原生通道但**调试器页没接**——授权按钮还是 openApp。现调 `requestShizukuPermission()/requestDhizukuPermission()` 直接弹对方授权窗；server 未运行时打开对方应用并给出"点启动后回来重试"引导；granted 后自动刷新状态 |
+| 下载终端报 tar can't link ... Permission denied | Android toybox tar 在部分文件系统（FUSE/SELinux）上硬链接被拒。解压失败时解析 `can't link 'a' -> 'b'` 错误行，**把硬链接降级为复制文件**（功能等价）；其他错误（磁盘满等）照旧报失败不静默。回归测试 2 条 |
+| （打包要求）SDK 版本 | minSdk=**33**（Android 13）· compileSdk=**37**（Android 17，SDK 目录 android-37.0 已安装）· targetSdk=**36**（Android 16） |
+
+### 大工程续作
+- **网关 — 余额轮询**：新 `lib/balance.dart`——对每个提供商取可用 Key 探测 one-api 系（樱花/中转主流）`/dashboard/billing/subscription`（总额度）+ `/dashboard/billing/usage`（当月已用），服务端启动即探测并**每 10 分钟自动刷新**；端点 `GET /api/providers/balance`、`POST /api/providers/balance/refresh`；网关"提供商"详情卡新增余额行（已用/总额 USD，≤10% 余量变黄）+ 手动刷新按钮，不支持的上游显示"上游不支持查询"。
+- **参考应用 — 消息多版本**：v1.4.0 的分支机制即多版本（重发/编辑/重新生成产生版本快照，锚点消息 ‹ › 切换），本轮修复其失效根因并**全部落库持久化**（编辑重发的归档此前仅内存级，重启即丢），切换器改为"版本 x/y"明确语义。
+- 未做（下轮候选）：参考应用 MCP 支持、JS 工具包、语音双向；网关余额的 OpenAI 官方新端点。
+- 测试：后端新增 2 条 tar 链接修复回归，**9/9** 通过；前端 **26/26** 通过。
+- **构建注意**：compileSdk 37 需 `platforms;android-37.0`（sdkmanager 安装，AGP 9 自动解析）；minSdk 26→**33**。
+
+---
+
+## 〇₄、v1.4.4 变更记录（三轮实测修复 12 项 + Anthropic 协议互译 + 模型组）
+
+### 三轮实测反馈修复
+| 反馈 | 修复 |
+|---|---|
+| 设置所有东西点不动 | 根因：patch 后 UI 刷新依赖 getConfig() 网络往返，后端未连时该调用抛异常 → 无 setState。改 patch() 立即乐观刷新 |
+| 设置选项"还是按钮不像 tab" | `_chips` 重做成**真 tab 栏**：整行底部贯穿分割线、选中项文字高亮 + 底部 2.5px 指示条（参考应用 顶栏 tab 同款观感） |
+| toast 还是太短 | 默认 6s→8s、错误 10s→15s；支持滑动关闭 + 点按关闭 |
+| OOBE 相机点授权无反应 | `isPermanentlyDenied` 时不再静默——引导直达应用设置页手动开启 |
+| 悬浮窗授权返回不立即显示完成 | OOBE 挂 WidgetsBindingObserver，resumed 时自动刷新全部权限状态 |
+| Shizuku/Dhizuku 要弹对方授权窗 | 接入官方 SDK（dev.rikka.shizuku:api 13.1.5 + dev.kdrag0n.dhizuku:api 3.0）+ Manifest provider + `Shizuku.requestPermission`——server 运行时直接弹"是否允许 xxx 使用 Shizuku" |
+| OOBE 断点续传 | 每步进入写 `oobe_progress`，中途关闭下次从断开步骤继续；完成时清档 |
+| OOBE 某步未完成下一步置灰 | 每步 `_canProceed` 判定：权限全授/模式 ✓/终端 ✓/电池豁免/APIKey 保存 ✓；置灰时显示条件 + 「跳过此步 →」逃生口 |
+| 配置终端没有下载按钮 | 显式「下载并安装 Ubuntu rootfs」按钮 + 进度条 + 失败原因持久显示 |
+| OOBE 完成后还要手动开局域网广播 | `_finish()` 自动 `patchConfig({'server': {'broadcast_lan': true}})` |
+| 网关提供商没加号 | 根因：空态页只有"点击上方"文案而上方没有按钮——空态页补居中新建按钮 + AppBar 提供商 tab 常驻「+」 |
+| （确认）进入应用重连已修好 | — |
+
+### 大工程续作
+- **网关 — Anthropic 协议互译**：新增 `lib/gateway.dart` 对外 `/v1/*` 端点（此前 agn-server 根本没有对外网关 API）——`POST /v1/chat/completions`（OpenAI 兼容转发，SSE 流式透传）、`POST /v1/messages`（Anthropic Messages ↔ OpenAI 完整互译：system 提取、text/image/tool_use/tool_result blocks、SSE 事件流转换 message_start/content_block_delta/message_delta/message_stop）、`GET /v1/models`（含模型组条目）。路由走排序键策略引擎，失败分类冷却 + 换 Key 重试。已重编 AOT 并冒烟（/v1/models 标准 JSON、无 Key 时规范 503 错误）。
+- **网关 — 模型组管理**：`config.gateway.groups`（组名 → 成员模型列表），请求组名时组内游标轮换（负载分散）；网关设置 tab 新增"模型组"卡（新建/编辑/删除，从模型目录勾选成员）+ "对外 API"说明卡。
+- **策略引擎共享化**：`lib/strategy.dart`（排序键评分/冷却分类/到期恢复），gateway.dart 与 llm.dart 同源。
+- 测试：后端新增 4 条网关回归（冷却分类/排序轮换/Anthropic→OpenAI/OpenAI→Anthropic），**7/7** 通过；前端 **26/26** 通过（OOBE 测试改用「跳过此步」适配置灰逻辑）。
+- **构建注意**：minSdk 24→**26**（Dhizuku API 要求；Android 8.0+）；依赖 `io.github.iamr0s:Dhizuku-API:2.5.4`（2.6.0 要求 compileSdk 37 故未采用）。Shizuku/Dhizuku 弹窗需对方 server 已运行——未运行时 OOBE 给出引导文案。
+
+---
+
+## 〇₃、v1.4.2/v1.4.3 变更记录（二轮实测修复 9 项 + 网关完整策略引擎 + 工具执行确认门控）
+
+### 二轮验收修复（9 项）
+
+| # | 反馈 | 修复 |
+|---|---|---|
+| 1 | 颜色等选项"点不动，只能打字" | `_chips` 全面重写为 **参考应用 式顶栏横滚按钮条**（选中填充高亮、大命中区），删除 SegmentedButton/下拉两种旧形态；主题色按钮带色块圆点 |
+| 2 | toast 太短看不见 | 默认 3.5s→**6s**；错误类 `error:true` **10s**；rootfs 安装失败原因**持久显示**（终端页红框 SelectableText，可长按复制） |
+| 3 | 进 app 弹"重连中"约 4 秒 | 根因=boot 串行等 6 路数据同步 + 配置拉取完成才放行。改为：**本地直读 agn_data.json 配置（毫秒级）→ 后端启动 → 立即放行主界面**，全量同步/配置拉取转后台 |
+| 4 | 后端已连接横幅贴边 | 左右留白 12px |
+| 5 | 新建工作区不输名字 / 只能建一个 | 新建弹**命名对话框**（非法字符/重名校验）；**多工作区**：绑定列表 binds 持久化 + AppBar 切换按钮（列表/新建/导入/长按删除/点击切换），解绑当前自动切下一个 |
+| 6 | rootfs 下载慢 + 安装失败看不见原因 | **四镜像自动回退**（清华→中科大→阿里→官方）+ gzip 头完整性校验 + 镜像切换实时提示 + 失败原因持久红框 |
+| 7 | 停止后 1-2 秒消息整条被吞 | 三层根因修复：① 用户消息改在**请求开始即落库**（幂等 appendUserTurn），取消/失败永不丢用户消息；② 取消 done 只发**一次**且带 cancelled（旧发两个 → toast 提示两遍）；③ partial **跨轮累积**（多轮工具调用取消时前轮文本不丢）+ 已执行工具一并落库。新增 e2e 回归用例 |
+| 8 | 顶栏钥匙还要点两次 | 直接 push 完整网关控制台（三 tab 底部导航） |
+| 9 | 侧滑栏长按菜单不跟手 | 菜单出现在**手指按下位置**（屏幕边界自动翻转），不再固定右侧 |
+
+### v1.4.3：网关完整策略引擎（移植 sakura strategy.rs/state.rs/stats.rs）
+
+| 能力 | 说明 |
+|---|---|
+| **排序键策略** | `config.gateway.strategy.sort`（≤3 个，顺序即优先级）：A 成功率 / B rpm 余量 / C tpm 余量 / D 首字延迟 / K 综合可用度（平滑成功率×容量余量）；游标轮换（路由成功 +1）+ 稳定排序；空排序=旧轮换行为兼容。网关设置 tab 可视化点选 |
+| **冷却分类**（mark_cooldown/mark_rate_limited/mark_invalid） | 401/403/鉴权错误→**invalid 30 分钟隔离**；429→Retry-After 头→per-key cdDur→全局默认，body 含 quota/余额耗尽→invalid；408/5xx/网络错误→**5s 短冷却**；invalid 同样到期自动恢复 |
+| **换 Key 轮换统计** | `stats.rotations`（按提供商）——客户端无感的上游失败次数 |
+| **小时桶统计** | `stats.hourly`（s/f/t，24 滑动桶自动 prune） |
+| **手动解除冷却** | Key 卡片「解除冷却」按钮 + DELETE /api/keys/<kid>/cooldown |
+| **路由 dry-run** | POST /api/gateway/dry-run：按策略引擎完整走一遍候选构建（不真实请求、不外泄 Key） |
+
+### v1.4.3：工具执行确认门控（移植 operit ToolPermissionSystem）
+
+- **写操作/危险工具执行前弹窗确认**：terminal/execute_shell、write_file/delete_file/move_file/mkdir/zip 等、open_app/press_key/input_text/tap/swipe 设备操控、notify
+- 弹窗三选项：**允许（仅本次）/ 本会话总是允许 / 拒绝**（拒绝结果回灌给模型，60s 无操作默认拒绝；后端 bridge 超时对此类弹窗放宽到 70s）
+- 设置 → Agent → **工具执行确认** 开关（agent.tool_confirm，默认开）
+- 复用 WS bridge 机制（tool_confirm 事件 → 前端浮层 → bridge_result 回传）
+
+**测试**：后端 3/3 + 前端 26/26（新增「停止生成保留部分内容」P0 回归）全部通过；analyze 0 error 0 warning。**版本**：`1.4.3+11`。
+
+---
+
+## 〇₂、v1.4.1 变更记录（实测验收修复批：P0 缺陷 × 4 + UI 交互 9 项）
+
+### P0（严重 / 数据安全）
+
+| # | 缺陷 | 根因与修复 | 位置 |
+|---|---|---|---|
+| 1 | **后端开关不可恢复**：关闭「App 自带后端」再打开，11828 永不可达，仅重启恢复（已致真实用户清数据） | 就绪判定原来只看 `_remoteBase` 残留地址（关闭开关不清空）→ 改为以 **`AgnServer.running`** 为唯一判据 + 12s 启动保险（防卡死）+ `/health` 探测确认；设置页后端条目加三态行：启动中（转圈）/ 失败（重试按钮）/ 已连接（显示地址） | `agn_api.dart`（applyServerConfig 重写）、`settings_screen.dart` |
+| 2 | **停止生成后再发送全部执行为取消** | 后端 `__last__` 全局取消毒药：cancel 无 conversation_id 时置 `_cancelByConv['__last__']=true` 永不清除 → `_isCancelled` 对所有无标志会话恒 true。**删除该机制**：取消必须携带 conversation_id，只取消对应会话；前端 `cancelGeneration` 同步带会话 id。e2e 新增回归用例（停止→再发送必须正常出字） | `agn-server/lib/chat.dart`、`agn_api.dart` |
+| 3 | **网关上游失败 `type '_Map<dynamic, dynamic>' is not a subtype of Map<String, dynamic>`** | `defaultConfig()` 内层嵌套字面量在 dynamic 上下文推断为 `Map<String, Object>`，`const {}` 为 `Map<dynamic,dynamic>`——全新安装（未走 JSON round-trip）首次聊天 `as` 必崩。全量安全化：`_cfgMap()` helper 统一转换（llm/api/store 四处 as 全替换）、内层字面量显式 `<String, dynamic>{}`、`gatewayConfig` getter 加非 Map 分支。新增全新安装 cast 回归测试 3 条 | `agn-server` 全部 lib 文件 + `test/cast_regression_test.dart` |
+| 4 | **Key 冷却显示 10 亿秒** | `coolUntil - nowMs ~/ 1000` 运算符优先级：`~/` 先算（毫秒时间戳 − 秒级时间戳 ≈ 1.79 万亿当秒显示）→ 先 `~/ 1000` 再相减 | `agn_models.dart` |
+
+### UI 交互修复（验收报告逐条）
+
+| # | 验收问题 | 修复 | 位置 |
+|---|---|---|---|
+| 5 | 设置页未 tab 化 | 三 tab（通用 / Agent / 其他）+ 连接横幅常驻；分组：通用=语言/主题/角色卡/Waifu/数据/后端；Agent=API Keys/模型/上下文/提示词/记忆库/Skills/终端；其他=调试器/WebUI/Token统计/关于 | `settings_screen.dart` |
+| 6 | API Keys 需二次点击进完整页 | Agent tab「API Keys（网关）」tile **直达**网关控制台（底部导航三 tab），中间页 `_ApiKeysSettingsPage` 删除 | `settings_screen.dart` |
+| 7 | 侧滑栏调试器按钮进错页 | drawer push 的是旧 `DebuggerScreen`（工具页遗留）→ 改 `DebugScreen`（四 tab：权限/调试/电池优化/终端）；旧类删除 | `main_screen.dart`、`tools_screens.dart` |
+| 8 | 聊天框工作区/终端按钮冗余 | 输入区第二行两个按钮删除（顶栏入口保留） | `main_screen.dart` |
+| 9 | 远程后端文案缺地址 | 显示 `远程后端 <host>:<port>`；未配置时显示「（未配置地址）」 | `settings_screen.dart` |
+| 10 | 数字输入无范围校验（压缩阈值可填 10%） | `_NumField` 即时校验：onChanged 红字提示 + 失焦/提交超范围自动修正并提示（压缩阈值 50~95 等全部数字项生效） | `settings_screen.dart` |
+| 11 | Skills 仅文案未视觉置灰 | `_tile` 加 `disabled` 参数：整卡降透明度 + 禁用点击 + 点击 toast「暂未开放」 | `settings_screen.dart` |
+| 12 | `/v1/models` 等未知路由 404 返回纯文本 | 404 fallback 改 JSON：`{"error":{"code":"not_found","path":"..."}}` | `agn-server/lib/bootstrap.dart` |
+| 13 | IP 限流不可见 | API Key 板限流横幅下新增各被限流提供商明细行（名称 + 剩余秒实时递减） | `api_keys_screen.dart` |
+
+### 构建后测试暴露并修复（2 个真实缺陷）
+
+| 问题 | 根因与修复 |
+|---|---|
+| 网关设置 tab 底部（导入导出/回收站）不可达 | `GatewaySettingsContent` 内部 ListView 为 `shrinkWrap + NeverScrollable`（原设计嵌在已删除的设置中间页滚动容器里），并入 IndexedStack 后外层无滚动 → 补 `SingleChildScrollView` |
+| 提供商 tab 可能锁死「暂无提供商」 | IndexedStack 常驻构建（设置 tab 并入后），首帧时远程提供商未同步、空列表不重建 → `_ProvidersTab` 与 ApiKeysBoard 对齐：initState 拉取 `syncGateway` 后刷新 |
+
+**测试**：前端 25 条 e2e（含「停止→再发送」P0 回归、设置/网关三 tab 结构、直达网关页断言）+ 后端 3 条 cast 回归全部通过；`flutter analyze` / `dart analyze` 0 error 0 warning。
+**版本**：`1.4.1+9`（versionCode 顺延，覆盖安装正常升级）。
+
+---
+
+## 〇、v1.4.0 变更记录（24 项需求批：OOBE 重做 · 真分支 · 注入链 · 网关对齐樱花）
+
+### 启动与基础
+
+| # | 变更 | 位置 |
+|---|---|---|
+| 1 | **启动重连提速**：后端就绪（boot 完成或 30s 兜底）前挂 SplashGate 启动页，不再进主界面看「重连中」2 秒；boot 完成即自动连上 | `main.dart`（_SplashGate） |
+| 2 | **停止生成保留内容（根治）**：取消标志改按会话 id 关联（旧按 WS 连接 Expando，心跳重连即丢）；SSE 循环 400ms 轮询取消并 detachSocket；前端 1.2s 兜底重取 | `llm.dart`、`chat.dart`、`main_screen.dart` |
+| 3 | **思考深度 6 档**：off/low/medium/high/xhigh/max（Ultra 更名 max）；off 时思考按钮灭态；off 不下发 reasoning_effort | `main_screen.dart`（_EffortPanel） |
+| 4 | **后端去内置**：seed 清空 providers/models，全部用户自加；默认角色卡仅 `default`（无头像全空字段） | `store.dart` |
+| 5 | **后端开关真实启停**：设置→后端 开关 = stop/重启内嵌服务（秒点开启不再报「后端未连接」）；**广播端口可配置**（server.broadcast_port，改动自动重启生效） | `agn_api.dart`、`settings_screen.dart` |
+
+### 聊天体验
+
+| # | 变更 | 位置 |
+|---|---|---|
+| 6 | **重发=真分支**：重发/编辑/重新生成 → 该消息之后的内容归档为 branchSnapshots 挂锚点消息（持久化），主分支重新生成；消息下 ‹ i/n › 切换分支（1=归档分支，0=主分支） | `agn_models.dart`、`api.dart`、`main_screen.dart` |
+| 7 | **工具卡片插入调用时位置**：tool_call/result 事件带 `at`（当前已生成文本长度），前端按 at 拆段插卡（非消息末尾）；卡片可折叠（输出 4 行预览）；落库消息带 at | `llm.dart`、`main_screen.dart`、`agn_models.dart` |
+| 8 | **侧滑栏长按对话**：showMenu 右键样式（归档 / 分支复制 / 删除+AlertDialog 确认），非底部弹出；抽屉列表过滤归档组 | `main_screen.dart` |
+| 9 | **终端按钮联动**：终端未配置时按钮置灰 + AI 侧 terminal 工具前置校验；工作区未绑定时 AI 不可调用工作区工具 | `main_screen.dart`、`llm.dart` |
+| 10 | **工作区绑定/解绑/文件管理器**：未绑定→「新建工作区」（内部 dataDir 或外部自选路径，可新建文件夹）/「导入现有」；已绑定→文件管理器（.. 不越过根 + 新建/重命名/删除/预览 + 右上解绑确认）；输入框左侧文件夹按钮显示绑定名 | `workspace_screen.dart`（重写）、`main_screen.dart` |
+
+### 网关对齐
+
+| # | 变更 | 位置 |
+|---|---|---|
+| 11 | **IP 限流自动检测**：3 秒窗内两把不同 Key 先后 429 → 判定按 IP 限流，全提供商 Key 同步冷却；GET /gateway 带 ip_limited；恢复自动解锁 | `llm.dart`、`store.dart`、`agn_api.dart` |
+| 12 | **API Key 板精简**：删除每 Key「状态」「智能冷却」行；失败消息完整显示（SelectableText 不截断）；冷却带剩余秒数倒计时（每秒刷新，归零自动重取恢复）；顶部 IP 限流横幅 | `api_keys_screen.dart` |
+| 13 | **导航收敛**：设置 API Keys 页只留「打开网关控制台」→ 底部导航 2 tab（API Key/提供商），模型 tab 移除并入「模型设置」；Key 失败消息全量透传 | `settings_screen.dart`、`gateway_screen.dart` |
+| 14 | **导入网关原格式**：gateway.json（providers[].base_url/keys[].key/models[]）自动识别并归一化导入（提供商/Key/模型/冷却参数） | `agn_api.dart`（_normalizeAgConfig） |
+
+### OOBE 与调试器
+
+| # | 变更 | 位置 |
+|---|---|---|
+| 15 | **OOBE 七步重做**：欢迎→基础权限（通知/存储/相机/悬浮窗逐项授权）→工作模式（Normal/Shizuku/Dhizuku + DeviceOwner/ROOT 分段，选择即自动调起授权）→配置终端（内置 Ubuntu 下载进度/Termux）→电池优化+自启动→APIKey（base/keys 多行/自动拉模型/识图标注/rpm/tpm）→完成 | `oobe_screen.dart`（重写 728 行） |
+| 16 | **调试器页对齐**：Device Owner 一键激活（Root/Shizuku 执行 dpm set-device-owner，失败回退 adb 指引）；rootfs 链接统一 24.04.3（24.04.2 已被 Ubuntu 官方下架） | `debug_screen.dart` |
+
+### 设置页大改
+
+| # | 变更 | 位置 |
+|---|---|---|
+| 17 | **主题系统**：AppC/AgC 语义色层（60+ 硬编码色收口，12 文件批量替换），浅色完整配色/OLED 纯黑/主题色（+樱粉）全 app 即时生效 | `agn_theme.dart`（重写） |
+| 18 | **分段控件**：≤4 项选择全改 SegmentedButton（选项1|选项2|选项3），>4 项自动下拉；**数字输入全改输入框**（_sliderNum 内部重写为 _NumField，11 处调用自动生效） | `settings_screen.dart` |
+| 19 | **每模型上下文**：全局上下文长度滑条移除；模型目录卡片内逐模型 ctx 输入框；**压缩阈值改百分比 50%~95%**（auto_compress.threshold_pct，按模型 ctx×pct） | `settings_screen.dart`、`llm.dart` |
+| 20 | **提示词注入链**：设置→提示词：UA→工具→系统→角色卡→人设→手动注入 六段开关（可配置项给输入框）+ rikkahub 同款 11 变量说明 + 手动注入分类管理（类名+内容增删改启停） | `settings_screen.dart`、`agn_api.dart`、`llm.dart`（buildSystem/resolveVars） |
+| 21 | **工具全集（operit 移植）**：文件系统 17 个（含 grep/find/zip）、桥接 12 个（设备信息/电池/剪贴板/通知/按键/触屏）、calculate 递归解析器、http_request、记忆 5、角色卡 4、会话 6 等 ~45 个工具声明 | `llm.dart`（_toolSchemas/_runTool） |
+| 22 | **角色卡 operit 全字段**：角色设定/开场白/附加信息/高级自定义提示词/标记/标签 全屏编辑页；default 卡无头像 | `tools_screens.dart`、`store.dart`、`api.dart` |
+| 23 | **数据导出去 GPT**：ChatGPT 兼容格式移除（导出/导入均仅 AGN 格式） | `settings_screen.dart` |
+| 24 | **语言可点 / Skills 置灰**：语言页改分段控件真实切换 MaterialApp locale（flutter_localizations）；Skills/插件页整体置灰不可操作 | `settings_screen.dart`、`main.dart` |
+
+### 已修真 bug（测试暴露）
+
+| 问题 | 根因与修复 |
+|---|---|
+| OOBE 第二组模式分段控件崩溃 | selected 空集合触发 SegmentedButton 断言 → `emptySelectionAllowed: true`（五模式分两组必有一组空选中，真机必崩级） |
+| 工作区页 _ConstMap 强转崩溃 | `(x ?? const {}) as Map<String,dynamic>` 运行时 _TypeError → Map.from |
+| 网关底部导航越界 | 删模型 tab 后 destinations 循环仍 `< 3` → 按 _tabLabels.length |
+| 空模型目录 SegmentedButton 断言 | _chips 空列表兜底返回提示文本 |
+| 设置 locale 后 MaterialApp 缺 delegates | 补 flutter_localizations 三 delegate（真机英文切换必崩级） |
+| OOBE 权限查询插件缺失崩页 | _refreshPerms try/catch 降级 |
+
+**测试**：23 条 e2e（含真后端链路）+ 1 条 boot 全部通过；测试基建同步 v1.4.0（空 seed 自建 商汤提供商/Key/gpt-5.2 模型）。
+
+## 〇₁、v1.2.0 变更记录（架构级：移除全部本地模拟）
+
+**核心原则：界面不再有"假数据兜底"。** 后端没连接 → 功能直接报错并显示"后端未连接"横幅；
+自带后端打开 → 进程内启动真实 agn-server，一切功能真实可用（聊天/终端/工作区/记忆/Key 池）。
+
+| # | 变更 | 位置 |
+|---|---|---|
+| 1 | **前端移除全部本地模拟**：AgnApi 删除 MockWsChannel/mockReply/内存 store/demoSeed 等，全部方法只走真实后端；未连接抛 `BackendNotConnected` | `agn_api.dart`（2180→1140 行） |
+| 2 | **后端移除演示流回退**：无可用 Key/上游全失败 → WS error 事件（"未配置可用 Key…请到 API Key 页添加"），不再返回编造回复 | `agn-server/lib/llm.dart`、`store.dart` |
+| 3 | **模型可自建/删除**：后端新增 `POST /api/models`、`DELETE /api/models/<id>`；网关「模型」tab 加"添加模型"入口与卡片删除（此前只有种子默认模型，无法添加） | `agn-server/lib/api.dart`、`gateway_screen.dart` |
+| 4 | **连接状态可见化**：设置页顶部后端连接横幅（真实 ping）；聊天页离线横幅显示内嵌启动失败原因；终端/工作区未连接时显示明确错误 | `settings_screen.dart`、`main_screen.dart`、`terminal_screen.dart`、`workspace_screen.dart` |
+| 5 | **测试全部真实化**：23 条用例改为真 agn-server（进程内启动）+ 假 OpenAI SSE 上游，聊天链路=前端→后端→上游全真实；`LiveTestWidgetsFlutterBinding`（FakeAsync 假微任务永不 flush，真实 IO 无法推进）；HttpOverrides runZoned 逃逸 flutter_test 的 HttpClient 拦截 | `test/`、`llm.dart`、`agn_api.dart` |
+| 6 | **真实 bug 修复**：WS 重连复用已关闭 channel（"Stream already listened"）；dispose 窗口 defunct setState（订阅未取消）；loadDraft 缓存位导致二次进入不恢复草稿 | `agn_api.dart`、`main_screen.dart` |
+| 7 | **修复启动卡灰屏**：内嵌后端与配置拉取原被 await 在 `runApp` 之前（无超时），一旦启动慢/挂起首帧永不出现。改为 runApp 后后台拉起并全部加超时（15s/10s） | `main.dart` |
+| 8 | **工具调用打通**：后端新增 OpenAI function calling 支持（请求带 tools、解析 `delta.tool_calls` 增量、沙箱内执行 terminal/list_dir/read_file/write_file、结果回灌上游再生成最终回答，最多 4 轮）；done 事件带真实 tool_calls | `agn-server/lib/llm.dart` |
+| 9 | 保留自 v1.1.1 的修复：tok/s 墙钟精度、file_picker 13.x、网关导入 UTF-8 等 | 见交接历史 |
+
+### v1.3.0（新功能：调试器页面）
+
+设置 → 其他 → **调试器**，四个 tab：
+
+| Tab | 内容 |
+|---|---|
+| 权限 | 存储（所有文件）/ 悬浮窗 / 位置 / 相机 / 麦克风 / 通知：逐项状态（✓/✕）与一键申请（悬浮窗跳系统设置，其余 permission_handler） |
+| 调试 | 调试器等级下拉：**Normal**（✓ 无需操作）/ **Shizuku**（三态：已连接✓（binder 探测）/ 未授权⚠️ / 未安装✕ + 授权/安装按钮）/ **Dhizuku/Owner**（Shizuku 同款三态 + Device Owner 三态 + 申请为所有者（弹窗给 adb 命令与结果）；Dhizuku 与 Owner 任一完全授权即隐藏另一个）/ **ROOT**（Magisk类/KernelSU类/APatch类 三态 + 授权按钮（触发管理器授权弹窗）） |
+| 电池优化 | 自启动（小米/华为/OPPO/vivo/三星/一加 自启动页逐个适配，失败回退应用详情）/ 无限制电池用量（PowerManager 检测 + 系统豁免弹窗） |
+| 终端 | 终端选项下拉：**Termux**（安装检测 + 连接（官方 RUN_COMMAND 协议）+ 保活显示）/ **内置 Ubuntu 终端**（未安装✕ + 下载并安装按钮：后端 /api/tools/install-rootfs 下载 Ubuntu base rootfs 并 tar 解压，带进度条） |
+
+**工具调用联动**：聊天请求携带调试器等级 → 后端 terminal 工具按等级执行：
+`root` → `su -c`（真实提权，触发管理器授权）；`shizuku/dhizuku` → 服务端进程拿不到 binder，如实降级普通权限并在结果附注（不假装提权）。
+
+原生通道 `agn/system`（MainActivity.kt）：包检测/打开三方 App/Root 检测（su+管理器包名）/Device Owner/Shizuku server binder 探测/悬浮窗/电池豁免/自启动厂商适配/Termux RUN_COMMAND。已随 v1.3.0 APK 编译通过。
+
+### v1.2.5（回归修复批：会话与工具卡片）
+
+| 问题 | 根因与修复 |
+|---|---|
+| 工具调用方框生成完成后被吞掉 | 两层根因：① 前端 `_convFromRemote` 漏映射 `tool_calls` 字段 → 重取会话时丢弃；② **后端会话 id 为空**（`appendExchange` 在 convId 为空时把自动生成的 id 覆盖成 ''）→ `GET /api/conversations/<空>` 恒 404 → done 后重取必然失败。后端已在 done 事件回传真实 conversation_id，前端用它刷新 |
+| （同链路）ToolCall 字段不匹配 | 落库字段为 `output`，模型只读 `result` → 兼容两者 |
+
+### v1.2.4（回归修复批：3 项）
+
+| 问题 | 根因与修复 |
+|---|---|
+| 最近图片点击仍不能添加 | 三层根因：① `onPicked` 为同步签名，`_attachPickedFile` 的任何异常（Isolate 读取/上传）变成无人 await 的 Future 被静默吞掉 → 改异步签名并 await，错误必提示；② 部分 ROM `asset.file` 返回 `content://` URI，File API 读不了 → 统一走 `originBytes` 落临时文件；③ Isolate 读取失败自动回退主线程重试 |
+| 启动仍提示"重连中" | `backendReady` 在 MainScreen 挂载前就已置 true——ValueNotifier 只在**变化**时通知，挂载后注册的 listener 永远收不到 → 挂载后立即补查当前值 |
+| 模型名含斜杠删不掉且误报"后端未连接" | id 如 `deepseek-ai/DeepSeek-V3` 未编码，URL 被拆段 404 → 前端 `Uri.encodeComponent` + 后端补 `Uri.decodeComponent`（shelf_router 1.1.5 不解码参数，已实测 add/patch/delete 全通）；误导文案一并修正 |
+
+### v1.2.3（交互修复批：7 项）
+
+| 问题 | 修复 |
+|---|---|
+| 重启后一直"重连中"，需手动点重试 | 内嵌后端后台拉起完成即通知 UI 自动重连（backendReady） |
+| 停止生成不保留已生成内容 | 后端取消时把**部分内容照常落库**并推给前端 |
+| 重发不是分支而是直接追加 | 重新生成 = 旧回复保留为分支，消息头部 **‹ 2/2 ›** 左右切换查看 |
+| 编辑只是载入输入框 | 编辑 = **弹窗修改** → 删除该消息及其后所有 → 重发修正文字（原附件随消息重传） |
+| 附件/最近图片/文件选择无反应 | 选择与读取失败**明确提示**（不再静默吞）；Isolate 读取失败回退主线程；onlyAll 相册空结果回退 |
+| 两个 toast 叠加致不消失/过短 | 退出动画中的气泡不可复用（修永不关闭）；复用时正确重置计时 |
+| 工具调用无专属卡片不显示 | 生成中实时渲染**专属圆角卡片**（含结果）；done 后 tool_calls（含 output）随消息落库显示 |
+
+### v1.2.2（真机反馈修复批：12 项）
+
+| 问题 | 修复 |
+|---|---|
+| 默认（仅本机）模式连接失败，改广播才可连 | 内嵌后端回环绑定失败**自动回退监听所有网卡** |
+| 设置改了没反应且无提示 | patchConfig 返回真实结果，失败时提示「设置保存失败」 |
+| 设置里没有添加模型入口 | 设置 → API Keys → **添加模型**（直达网关模型 tab） |
+| 收起输入法后点其他按钮仍弹键盘 | 顶栏/抽屉等操作先强制失焦 |
+| 侧滑栏滑不出来 | 空白点击层从 translucent 改 deferToChild，不再吞边缘手势 |
+| toast 只显示约 1 秒 | 新提示**复用同一气泡**（更新文案+重新计时），默认 3.5s |
+| 无 Key 时模型轮廓显示黄色 | 空池 → 无颜色（黄=冷却语义不再误用） |
+| 搜索开关弹提示 | 移除（状态由图标高亮表达） |
+| 推理等级滑块 4 档与设置 6 档不一致 | 统一 4 档（low/medium/high/Ultra），修初始档错位 |
+| 最近图片不是真正的最近 | 相册列表强制按**创建时间倒序** + onlyAll 聚合相册 |
+| 上传大附件卡死约 4 秒 | 文件读取移入后台 Isolate |
+| 附件移除叉太小 | 点击区扩大 + 图标加大 |
+
+### 生成状态机（新）
+- 发送后立刻显示**助手头像+名字**的待回复气泡；输入框上方状态条转圈：
+  「正在连接...」→「正在接收回复」→（总结时）「正在生成总结...」
+- Key 冷却轮换：黄字 **重试中…[i/n]（已试 x/y 个 Key）**；网络重试：红字 **重试中[i/5]**（后端真实推送重试进度）
+- 出错：消息下方**红色全宽框**「消息生成失败 ✕ + 具体原因」，点 ✕ 或下次发送自动隐藏
+
+### v1.2.1（相对 v1.2.0）
+
+- 修**启动卡灰屏**（内嵌后端不再阻塞首帧，全部加超时）
+- 打通**工具调用**（OpenAI function calling 全链路）
+- 新增本地假上游 `tools/fake_provider.dart`
+- 版本号同步：`versionCode=2 / versionName=1.2.1`（v1.2.0 的 versionCode 也是 1，覆盖安装会被视为同版本，故必须 bump）
+
+### 本地冒烟（无真实 Key 也能验证全链路）
+
+```bash
+# 1) PC 上起本地假上游（内置 5 个受信任 Key，支持流式 + 工具调用）
+dart run tools/fake_provider.dart 8888
+
+# 2) App（或独立 agn-server）里添加提供商「本地假上游」
+#    base = http://<PC 局域网IP>:8888/v1   （手机不能填 127.0.0.1）
+#    再添加 Key：sk-fake-0001 … sk-fake-0005（任意几个即可）
+#    并添加模型 fake-gpt（提供商选「本地假上游」）
+
+# 3) 发消息「帮我看看工作区目录里有什么文件」→ 期望事件序列：
+#    status → tool_call(terminal ls -la) → tool_result(真实 shell 输出)
+#    → status → text_chunk* → done(带 tool_calls)
+#    发普通消息 → 纯流式回复（可观察 5 个 Key 轮换）
+```
+
+---
+
+## 一、包内清单
+
+```
+AGN-Studios-Handoff/
+├── AGN-交接说明.md          ← 本文件（先读这个）
+├── agn-shell-v1.4.3.apk     ← 可直接安装的成品 APK（含内嵌后端）【当前版本】
+├── agn-shell-v1.4.1.apk     ← 上一版存档
+├── agn-shell-v1.4.0.apk     ← 存档（含 v1.4.1 修复前的 P0 缺陷）
+├── agn-shell-v1.3.0.apk     ← 旧版存档
+├── agn-shell-v1.2.0.apk     ← 旧版存档
+├── agn-shell-v1.1.0.apk     ← 历史版本存档（含本地模拟与已知 bug，勿用于验收）
+├── agn-server               ← 服务端 AOT 二进制（linux-x64，免依赖运行，v1.4.3）
+├── agn-server-source.zip    ← 服务端完整源码（Dart/shelf，v1.4.3）
+├── agn-shell-source.zip     ← Flutter App 完整源码（v1.4.3）
+└── 参考源码/                 ← 开发期间参照的上游项目（完整含 .git）
+    ├── operit-source.zip    ← 参考应用（设置结构/角色卡/调试器/工具确认门控的参照）
+    ├── rikkahub-source.zip  ← rikkahub tag 2.5.6（聊天气泡/消息交互的参照，注意是旧版而非最新）
+    ├── sakura-source.zip    ← 网关（网关控制台/策略引擎的参照）
+    └── dsh-source.zip       ← dsh-effort-slider（推理等级面板的参照）
+```
+
+### 参考源码说明
+
+开发期间 UI/交互大量对照以上上游实现（v1.1.0 说明中各功能均有标注）：
+- **参考应用**：设置页三组结构、每个设置项的子设置、角色卡管理页、调试器权限页、记忆库。
+- **rikkahub (tag 2.5.6)**：聊天气泡样式、头像/模型名布局、折叠与右键菜单交互参考。
+  ⚠️ 必须使用 2.5.6 旧版——最新版删除了部分相关实现。
+- **网关**：API Key 页卡片布局、控制台底部导航结构、Key 状态语义（可用/冷却/异常）。
+- **dsh-effort-slider**：推理等级能量滑条（档位/闪电模式/tok/s 读数，无玻璃特效）。
+
+## 二、项目概况
+
+**AGN Studios** 是一个自给自足的 AI 助手 Android 应用：
+Flutter 前端 + 进程内嵌真实后端（agn-server，Dart/shelf），单 APK 即为完整可用应用。
+
+### 架构
+
+```
+┌─────────────────── Android App (com.zaxver.agn_app) ───────────────────┐
+│  Flutter UI（lib/screens/*）                                            │
+│      │ REST /api/* + WS /ws（127.0.0.1:11828 回环）                     │
+│  agn-server 内嵌（lib/bootstrap.dart 自举）                              │
+│      ├─ Store   JSON 持久化（文档目录 agn-data/agn_data.json）           │
+│      ├─ Api     全部 REST 端点（会话/配置/Key池/提供商/模型/角色卡/       │
+│      │           记忆/技能/统计/调试日志）                                │
+│      ├─ Exec    真实终端（/system/bin/sh 沙箱执行）+ 工作区文件 CRUD      │
+│      ├─ LLM     OpenAI 兼容 SSE 流式代理（Key 池路由/轮换/冷却标记）      │
+│      └─ WebUI   内置迷你聊天页（浏览器访问 http://127.0.0.1:11828/）      │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+- **「App 自带后端」模式**（默认）：进程内启动真实服务，完全离线自给自足。
+- **远程后端模式**：设置 → 后端 → 关闭自带后端、填外部设备 `host:port`，
+  App 切换为连远端 agn-server（同协议）。
+
+### 功能状态一览（v1.1.0 全部真实实现）
+
+| 功能 | 实现方式 |
+|---|---|
+| 聊天 | WS 流式（status→text_chunk→done），thinking/usage 齐全 |
+| LLM | Key 池按提供商路由轮换 → OpenAI 兼容 SSE；失败自动冷却+回退演示流 |
+| 附件 | image_picker/file_picker 真选文件 → 上传 uploads/ → 文本注入上下文 / 图片走 vision base64 |
+| 联网搜索 | 真实抓取 DuckDuckGo 前 5 条结果注入上下文 |
+| 终端 | 真机 shell 真实执行（15s 超时，工作目录沙箱），多 Tab/双指缩放/快捷键 |
+| 工作区 | 真实文件列表/预览/删除（防目录穿越） |
+| 角色卡 | 参考应用 风格管理页，提示词注入到 system |
+| 记忆库 | CRUD + 自动总结（token/条数阈值触发）真实落库 |
+| 设置 | 主题色/纯黑/深浅模式/字体缩放（重启生效）、模型参数/上下文裁剪/总结阈值（实时生效） |
+| 持久化 | 全部数据 JSON 落盘，重启恢复（含聊天草稿、常用语） |
+| Key 池 | 状态染色卡片 + 比例条 + 回收站；失败自动冷却，恢复自动回可用 |
+
+## 三、构建方法
+
+### 1. App（需 Flutter 3.47.x + Android SDK 36）
+
+```bash
+unzip agn-shell-source.zip && cd agn-shell
+export ANDROID_HOME=/path/to/android-sdk
+flutter pub get
+flutter build apk --release
+# 产物：build/app/outputs/flutter-apk/app-release.apk
+```
+
+依赖注意：`pubspec.yaml` 中 `agn_server` 是 **path 依赖**（`path: ../../agn-server/agn-server`），
+源码需保持 `agn-shell` 与 `agn-server` 目录同级（交接包已保证）。
+
+⚠️ **maven.google.com 不可达的环境**（国内网络常见）：源码已把 `android/settings.gradle.kts`
+与 `android/build.gradle.kts` 里的 `google()` 改为可达镜像
+`maven { url = uri("https://dl.google.com/dl/android/maven2") }`（内容与 Google Maven 完全一致）。
+网络通畅环境可改回 `google()`，效果相同。本次构建环境参考：Android SDK 36
+（build-tools 36.0.0 / platform-tools 37），JDK 20 实测可构建。
+
+### 2. 服务端（独立运行，可选）
+
+```bash
+unzip agn-server-source.zip && cd agn-server
+dart pub get
+dart run bin/server.dart 11828          # 源码运行
+# 或直接用包内 AOT 二进制（linux-x64）：
+AGN_DATA=./data ./agn-server 11828
+```
+
+其他平台（Android/macOS/Windows）用 `dart compile exe bin/server.dart` 自行编译。
+
+## 四、使用要点
+
+1. **加真实模型**：API Key 页 → 添加 Key（提供商选对应名称，粘贴真实 Key）。
+   之后聊天即调用真实 LLM（OpenAI 兼容端点，含 reasoning/thinking 与 usage 统计）。
+2. **局域网共享后端**：PC 上 `./agn-server 11828`，手机设置→后端→关「自带后端」→
+   填 PC 的局域网 IP → 自动连接；手机也可做服务端（内嵌服务仅回环，需走远程模式互通）。
+3. **WebUI**：浏览器开 `http://<后端IP>:11828/` 直接聊天。
+4. **数据位置**：App 内嵌数据在 `应用私有目录/files/agn-data/`（含 workspace/ 工作区与 uploads/ 附件）。
+5. **测试**：`flutter test`（25 条 e2e，全部打真实 agn-server + 假 OpenAI 上游，无本地模拟）；
+   服务端另有 3 条 cast 回归：`cd agn-server && dart test`。
+
+## 五、已知限制 / 后续建议
+
+- LLM 仅支持 OpenAI 兼容协议（`/chat/completions` SSE）；Anthropic 原生协议需在 `lib/llm.dart` 增加适配分支。
+- 拍照功能依赖 image_picker 相机权限；部分 ROM 首次需手动授权。
+- 内嵌 WebUI 为迷你版（单页聊天）；如需完整版可扩展 bootstrap 的静态托管（指向任意 web 目录）。
+- 主题类设置（主题色/深浅模式/字体缩放）保存后重启生效；其余设置即时生效。
+- 调试器页的权限开关为展示项（真实权限走系统设置）。
+
+## 六、关键代码索引
+
+| 路径 | 内容 |
+|---|---|
+| `agn-shell/lib/services/agn_api.dart` | AgnApi：Mock/远程双模 + 内嵌自举 + 全部数据方法 |
+| `agn-shell/lib/services/agn_api.dart` (`MockWsChannel`) | 聊天协议桥（远程转发/本地模拟） |
+| `agn-shell/lib/screens/main_screen.dart` | 主界面（输入盒/队列/推理面板/消息渲染/右键菜单） |
+| `agn-shell/lib/screens/settings_screen.dart` | 设置（参考应用 三组结构，子设置项齐全） |
+| `agn-server/lib/bootstrap.dart` | 服务启动（独立/内嵌共用）+ 内置 WebUI |
+| `agn-server/lib/llm.dart` | LLM 代理（Key 路由/SSE 转换/搜索/附件/总结/裁剪） |
+| `agn-server/lib/exec.dart` | 真实终端 + 文件系统 API |
+| `agn-server/lib/store.dart` | 存储层（种子/持久化/统计） |
+
+---
+*构建环境参考：Flutter 3.47.8 / Dart 3.13.7 / AGP 9.1.0 / Gradle 9.3.1 / JDK 20；`flutter analyze` / `dart analyze` 0 error / 0 warning（余 info 级提示）。v1.4.1 APK 即在本环境 `flutter build apk --release` 实际产出。*

@@ -1,0 +1,31 @@
+name: agn_app
+description: AGN Studios - AI Agent 工具站（内嵌 agn-server 后端，本机回环 11828）
+publish_to: 'none'
+version: 1.4.12+20
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  http: ^1.6.0
+  path_provider: ^2.1.0
+  agn_server:
+    path: ../../agn-server/agn-server
+  permission_handler: ^11.0.0
+  web_socket_channel: ^3.0.3
+  file_picker: ^13.2.0
+  image_picker: ^1.2.4
+  photo_manager: ^3.0.0
+  gpt_markdown: ^1.3.4
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true
