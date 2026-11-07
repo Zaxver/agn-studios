@@ -22,6 +22,16 @@ import 'gateway_screen.dart';
 import '../services/agn_theme.dart';
 import '../services/brand.dart';
 import '../widgets/top_toast.dart';
+import '../l10n/app_strings.dart';
+
+/// v1.4.20：是否仍需周期性重取 Key 状态。
+/// 只要存在任一非 available 的 Key（cooling / invalid）或 IP 限流，就继续
+/// 轮询；后端 GET /api/keys 会懒恢复到期状态，任意单个 Key 到期都会自动
+/// 变「可用」。全部恢复后停止轮询，避免常驻空请求。
+/// 抽成纯函数便于回归测试：旧实现要求「所有 Key 的 coolLeft 同时归零」才
+/// 重取，多个 Key 到期时间错开时两个半条件互斥、几乎永不触发（本轮 bug）。
+bool needsKeyStatusPoll(List<ApiKeyInfo> keys, int ipLeft) =>
+    keys.any((k) => k.status != 'available') || ipLeft > 0;
 
 /// API Key 板内容体（无 Scaffold，可嵌入网关控制台的 API Key tab）。
 class ApiKeysBoard extends StatefulWidget {
@@ -29,10 +39,10 @@ class ApiKeysBoard extends StatefulWidget {
   const ApiKeysBoard({super.key, required this.api});
 
   @override
-  State<ApiKeysBoard> createState() => _ApiKeysBoardState();
+  State<ApiKeysBoard> createState() => ApiKeysBoardState();
 }
 
-class _ApiKeysBoardState extends State<ApiKeysBoard> {
+class ApiKeysBoardState extends State<ApiKeysBoard> {
   // —— 网关暗色 tokens（共享定义见 agn_theme.dart）——
   // v1.4.9：改为 getter——此前是 static 字段一次性快照（类首次加载时求值），
   // 设置页切换主题色后 _pink 固定旧色，表现为"API Keys 页按钮固定粉色"。
@@ -44,11 +54,9 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
   static Color get _textTertiary => AgC.textTertiary;
   static Color get _pink => AgC.pink;
   static Color get _pinkHover => AgC.pinkHover;
-  static Color get _okBg => AgC.okBg;
   static Color get _okText => AgC.okText;
   static Color get _warnBg => AgC.warnBg;
   static Color get _warnText => AgC.warnText;
-  static Color get _errBg => AgC.errBg;
   static Color get _errText => AgC.errText;
 
   List<ApiKeyInfo> _keys = [];
@@ -56,20 +64,30 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
   final Set<String> _revealed = {}; // 已显示明文的 Key
   int _ipLeft = 0; // IP 限流全局剩余秒数（0=未限流）
   Timer? _tick; // 冷却倒计时秒表
+  int _tickCount = 0; // v1.4.20：自动重取轮询计数
+  bool _syncing = false; // v1.4.20：防并发重入
 
   @override
   void initState() {
     super.initState();
-    _reload();
-    // 每秒：刷新冷却剩余秒数；某 Key 倒计时归零 → 重取（服务端懒恢复）
+    reload();
+    // 每秒：刷新冷却剩余秒数；只要还有非可用 Key 或 IP 限流，就周期性
+    // 主动重取（后端 GET /api/keys 会懒恢复到期冷却/隔离），任意单个 Key
+    // 到期都会在 ≤2s 内自动变「可用」。
+    // v1.4.20 修复：旧条件是 `hadCooling && every(coolLeft<=0)`——多个 Key
+    // 到期时间错开时两个半条件互斥，实际几乎永不触发；且 status 字段不随
+    // 本地倒计时归零更新，导致「倒计时完只是时间消失、状态仍冷却中」，
+    // 必须重进页面（initState → reload）才恢复。
     _tick = Timer.periodic(const Duration(seconds: 1), (_) async {
       if (!mounted) return;
-      final hadCooling = _keys.any((k) => k.coolLeft > 0);
+      _tickCount++;
+      final needsPoll = needsKeyStatusPoll(_keys, _ipLeft);
       final ipWas = _ipLeft;
       if (ipWas > 0) _ipLeft = (_ipLeft - 1).clamp(0, 1 << 31);
-      if (hadCooling || ipWas > 0) setState(() {});
-      if (hadCooling && _keys.every((k) => k.coolLeft <= 0)) _reload();
-      if (ipWas == 1) _reloadIp();
+      // 有倒计时/限流就逐帧刷新秒数显示（纯本地计算，无网络开销）
+      if (needsPoll) setState(() {});
+      if (needsPoll && _tickCount % 2 == 0) await _autoReload();
+      if (ipWas == 1) await _reloadIp();
     });
   }
 
@@ -85,17 +103,23 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
     setState(() => _ipLeft = widget.api.ipLimitedLeft);
   }
 
-  void _reload() {
-    // 远程模式重新同步服务端 Key 池后再渲染；同时取 IP 限流状态
-    final f = widget.api.useRemote
-        ? widget.api.syncRemoteKeys().then((_) {
-            if (mounted) setState(() => _keys = widget.api.apiKeys);
-          })
-        : Future.value();
-    f.then((_) {
+  /// v1.4.14：重取 Key 池（网关页切 tab / 外部改动后调用，公开入口）
+  /// v1.4.20：统一走 [_autoReload]，防并发、可 await（自动轮询使用）。
+  void reload() {
+    _autoReload();
+  }
+
+  Future<void> _autoReload() async {
+    if (_syncing) return;
+    _syncing = true;
+    try {
+      // 远程/内嵌后端：重新同步服务端 Key 池后再渲染；本地模式取本地镜像
+      if (widget.api.useRemote) await widget.api.syncRemoteKeys();
       if (mounted) setState(() => _keys = widget.api.apiKeys);
-    });
-    _reloadIp();
+      await _reloadIp();
+    } finally {
+      _syncing = false;
+    }
   }
 
   List<ApiKeyInfo> get _filtered {
@@ -115,6 +139,15 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
 
   void _toast(String msg) => TopToast.show(context, msg);
 
+  /// v1.4.17：一键解除全部冷却/隔离
+  Future<void> _clearAllCooldown() async {
+    final n = await widget.api.clearAllCooldowns();
+    reload(); // void：刷新列表
+    _toast(n > 0
+        ? trParams('已解除 {p0} 把 Key 的冷却', {'p0': n})
+        : tr('没有冷却中的 Key'));
+  }
+
   /// 添加 Key（对话框：提供商下拉 + 多行输入，每行一个可带名字）
   Future<void> _addKeys() async {
     await showDialog(
@@ -122,8 +155,8 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
       builder: (ctx) => _AddKeysDialog(
         api: widget.api,
         onAdded: (n) {
-          _reload();
-          _toast('已添加 $n 个 Key');
+          reload();
+          _toast(trParams('已添加 {p0} 个 Key', {'p0': n}));
         },
       ),
     );
@@ -131,8 +164,8 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
 
   Future<void> _recycle() async {
     final n = await widget.api.recycleInvalidKeys();
-    _reload();
-    _toast(n > 0 ? '已回收 $n 把' : '没有无效 Key');
+    reload();
+    _toast(n > 0 ? trParams('已回收 {p0} 把', {'p0': n}) : tr('没有无效 Key'));
   }
 
   Future<void> _delete(ApiKeyInfo k) async {
@@ -140,21 +173,21 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: _raised,
-        title: const Text('删除该 Key？', style: TextStyle(fontSize: 15)),
+        title: Text(tr('删除该 Key？'), style: TextStyle(fontSize: 15)),
         content: Text(k.displayName, style: TextStyle(color: _textSecondary)),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('取消'))),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: Text('删除', style: TextStyle(color: _errText)),
+            child: Text(tr('删除'), style: TextStyle(color: _errText)),
           ),
         ],
       ),
     );
     if (ok == true) {
       await widget.api.deleteApiKey(k.kid);
-      _reload();
-      _toast('已删除');
+      reload();
+      _toast(tr('已删除'));
     }
   }
 
@@ -165,7 +198,7 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: _raised,
-        title: const Text('编辑 Key 信息', style: TextStyle(fontSize: 15)),
+        title: Text(tr('编辑 Key 信息'), style: TextStyle(fontSize: 15)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -173,9 +206,9 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
               controller: nameCtrl,
               style: TextStyle(color: _textPrimary, fontSize: 13),
               decoration: InputDecoration(
-                labelText: '名字',
+                labelText: tr('名字'),
                 labelStyle: TextStyle(color: _textTertiary, fontSize: 12),
-                hintText: '留空 = 显示掩码 Key',
+                hintText: tr('留空 = 显示掩码 Key'),
                 hintStyle: TextStyle(color: _textTertiary, fontSize: 11),
                 enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: _border)),
               ),
@@ -192,16 +225,16 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('取消'))),
           TextButton(
             onPressed: () async {
               Navigator.pop(ctx);
               await widget.api.updateApiKey(k.kid,
                   dname: nameCtrl.text.trim(), realKey: keyCtrl.text.trim());
-              _reload();
-              _toast('已保存');
+              reload();
+              _toast(tr('已保存'));
             },
-            child: Text('保存', style: TextStyle(color: _pink)),
+            child: Text(tr('保存'), style: TextStyle(color: _pink)),
           ),
         ],
       ),
@@ -210,7 +243,7 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
 
   void _copy(ApiKeyInfo k) {
     Clipboard.setData(ClipboardData(text: k.realKey));
-    _toast('已复制');
+    _toast(tr('已复制'));
   }
 
   @override
@@ -241,9 +274,7 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
                                 size: 16, color: _warnText),
                             const SizedBox(width: 8),
                             Expanded(
-                              child: Text(
-                                '检测到按 IP 限流：同类 Key 已全部同步冷却，'
-                                '剩余 ${_ipLeft}s 后自动恢复',
+                              child: Text(trParams('检测到按 IP 限流：同类 Key 已全部同步冷却，剩余 {p0}s 后自动恢复', {'p0': _ipLeft}),
                                 style: TextStyle(
                                     fontSize: 11.5, color: _warnText),
                               ),
@@ -264,7 +295,7 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
                                               .withOpacity(0.85))),
                                 ),
                                 Text(
-                                  '剩余 ${((e.value - DateTime.now().millisecondsSinceEpoch) ~/ 1000).clamp(0, 1 << 31)}s',
+                                  trParams('剩余 {p0}s', {'p0': ((e.value - DateTime.now().millisecondsSinceEpoch) ~/ 1000).clamp(0, 1 << 31)}),
                                   style: TextStyle(
                                       fontSize: 11,
                                       color: _warnText
@@ -284,7 +315,7 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
                   Padding(
                     padding: EdgeInsets.symmetric(vertical: 40),
                     child: Center(
-                      child: Text('无', style: TextStyle(color: _textTertiary, fontSize: 13)),
+                      child: Text(tr('无'), style: TextStyle(color: _textTertiary, fontSize: 13)),
                     ),
                   )
                 else
@@ -300,10 +331,10 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
 
   Widget _buildChips() {
     final chips = <(String, String, int)>[
-      ('all', '全部', _keys.length),
-      ('ok', '可用', _keys.where((k) => k.valid && !k.cooling).length),
-      ('cool', '冷却中', _keys.where((k) => k.cooling).length),
-      ('off', '异常', _keys.where((k) => !k.valid).length),
+      ('all', tr('全部'), _keys.length),
+      ('ok', tr('可用'), _keys.where((k) => k.valid && !k.cooling).length),
+      ('cool', tr('冷却中'), _keys.where((k) => k.cooling).length),
+      ('off', tr('异常'), _keys.where((k) => !k.valid).length),
     ];
     return Wrap(
       spacing: 8,
@@ -333,15 +364,17 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
   }
 
   Widget _buildKeyCard(ApiKeyInfo k) {
-    // 状态染色：可用=默认卡片色；冷却=整框黄；异常=整框红
-    final (Color bg, Color borderColor, Color statusText, String statusLabel) =
+    // v1.4.13：状态只用**框轮廓颜色**表达，不再把整个卡片填充成状态色
+    // （验收反馈：整框黄/红太刺眼，应参考状态色描边）
+    final (Color borderColor, Color statusText, String statusLabel) =
         switch (k.status) {
-      'cooling' => (_warnBg, const Color(0xFF8A6D1F),
-          _warnText,
-          k.coolLeft > 0 ? '冷却中 · 剩余 ${k.coolLeft}s' : '冷却中'),
-      'invalid' => (_errBg, const Color(0xFF8A2F2F),
-          _errText, '异常'),
-      _ => (_okBg, _border, _okText, '可用'),
+      'cooling' => (
+        _warnText,
+        _warnText,
+        k.coolLeft > 0 ? trParams('冷却中 · 剩余 {p0}s', {'p0': k.coolLeft}) : tr('冷却中')
+      ),
+      'invalid' => (_errText, _errText, tr('异常')),
+      _ => (_okText, _okText, tr('可用')),
     };
     // 标题：提供商/key名字（无名字显示 key 后四位）
     final title = k.dname.isNotEmpty
@@ -353,9 +386,9 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: bg,
+        color: _card,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: borderColor, width: 0.9),
+        border: Border.all(color: borderColor.withOpacity(0.75), width: 1.3),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -395,12 +428,12 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
                     await widget.api.syncRemoteKeys();
                     if (mounted) setState(() => _keys = widget.api.apiKeys);
                     if (mounted) {
-                      TopToast.show(context, '已解除 ${k.kid} 的冷却');
+                      TopToast.show(context, trParams('已解除 {p0} 的冷却', {'p0': k.kid}));
                     }
                   },
                   child: Padding(
                     padding: const EdgeInsets.only(left: 8),
-                    child: Text('解除冷却',
+                    child: Text(tr('解除冷却'),
                         style: TextStyle(
                             fontSize: 10,
                             color: Brand.primary,
@@ -430,7 +463,7 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
                 onTap: () => setState(() {
                   if (!_revealed.add(k.kid)) _revealed.remove(k.kid);
                 }),
-                child: Text(showKey ? '隐藏' : '显示',
+                child: Text(showKey ? tr('隐藏') : tr('显示'),
                     style: TextStyle(fontSize: 10, color: _pink)),
               ),
             ],
@@ -448,12 +481,12 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
           // 第 4 行：编辑 / 删除 / 复制
           Row(
             children: [
-              _smallBtn('编辑', () => _edit(k)),
+              _smallBtn(tr('编辑'), () => _edit(k)),
               const SizedBox(width: 8),
-              _smallBtn('删除', () => _delete(k),
+              _smallBtn(tr('删除'), () => _delete(k),
                   color: _errText, borderColor: _errText.withOpacity(0.6)),
               const Spacer(),
-              _smallBtn('复制', () => _copy(k)),
+              _smallBtn(tr('复制'), () => _copy(k)),
             ],
           ),
         ],
@@ -501,7 +534,7 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
                   ),
                   onPressed: _addKeys,
                   icon: const Icon(Icons.add, size: 18),
-                  label: const Text('添加 Key'),
+                  label: Text(tr('添加 Key')),
                 ),
               ),
               const SizedBox(width: 10),
@@ -516,7 +549,7 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
                   ),
                   onPressed: _invalidCount > 0 ? _recycle : null,
                   icon: const Icon(Icons.delete_outline, size: 18),
-                  label: const Text('回收无效 Key'),
+                  label: Text(tr('回收无效 Key')),
                 ),
               ),
             ],
@@ -524,6 +557,22 @@ class _ApiKeysBoardState extends State<ApiKeysBoard> {
           const SizedBox(height: 8),
           // —— Key 池状态比例条（绿=可用 / 黄=冷却 / 红=异常，逻辑同旧圆环）——
           _KeyPoolBar(keys: _keys),
+          // v1.4.17：一键解除全部冷却/隔离（有冷却或异常 Key 时显示）
+          if (_keys.any((k) => k.cooling || !k.valid))
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: _clearAllCooldown,
+                icon: const Icon(Icons.bolt, size: 14),
+                label: Text(tr('一键解除冷却'),
+                    style: const TextStyle(fontSize: 11)),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 28),
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -564,7 +613,7 @@ class _KeyPoolBar extends StatelessWidget {
         ),
         const SizedBox(height: 4),
         Text(
-          'Key 池：可用 $ok · 冷却 $cool · 异常 $off（共 $total）',
+          trParams('Key 池：可用 {p0} · 冷却 {p1} · 异常 {p2}（共 {p3}）', {'p0': ok, 'p1': cool, 'p2': off, 'p3': total}),
           style: TextStyle(fontSize: 10, color: AgC.textTertiary),
         ),
       ],
@@ -583,7 +632,7 @@ class _AddKeysDialog extends StatefulWidget {
 }
 
 class _AddKeysDialogState extends State<_AddKeysDialog> {
-  String _prov = '商汤';
+  String _prov = tr('商汤');
   final _inputCtrl = TextEditingController();
 
   @override
@@ -598,7 +647,7 @@ class _AddKeysDialogState extends State<_AddKeysDialog> {
         .where((n) => n.isNotEmpty)
         .toSet()
         .toList();
-    if (names.isEmpty) return const ['商汤'];
+    if (names.isEmpty) return [tr('商汤')];
     return names;
   }
 
@@ -609,7 +658,7 @@ class _AddKeysDialogState extends State<_AddKeysDialog> {
     if (!options.contains(_prov)) _prov = options.first;
     return AlertDialog(
       backgroundColor: AgC.raised,
-      title: const Text('添加 Key', style: TextStyle(fontSize: 15)),
+      title: Text(tr('添加 Key'), style: TextStyle(fontSize: 15)),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -651,7 +700,7 @@ class _AddKeysDialogState extends State<_AddKeysDialog> {
               style: TextStyle(
                   color: AgC.textPrimary, fontSize: 13, fontFamily: 'monospace'),
               decoration: InputDecoration(
-                hintText: '粘贴 API Key，多个每行一个；可在 Key 前加名字，空格分隔',
+                hintText: tr('粘贴 API Key，多个每行一个；可在 Key 前加名字，空格分隔'),
                 hintStyle: TextStyle(color: AgC.textTertiary, fontSize: 11),
                 border: InputBorder.none,
               ),
@@ -662,7 +711,7 @@ class _AddKeysDialogState extends State<_AddKeysDialog> {
       actions: [
         TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('取消')),
+            child: Text(tr('取消'))),
         TextButton(
           onPressed: () async {
             final raw = _inputCtrl.text.trim();
@@ -672,7 +721,7 @@ class _AddKeysDialogState extends State<_AddKeysDialog> {
             Navigator.pop(context);
             widget.onAdded(n);
           },
-          child: Text('添加', style: TextStyle(color: AgC.pink)),
+          child: Text(tr('添加'), style: TextStyle(color: AgC.pink)),
         ),
       ],
     );
@@ -705,7 +754,7 @@ class _ApiKeysScreenState extends State<ApiKeysScreen> {
         iconTheme: IconThemeData(color: AgC.textPrimary),
         actions: [
           IconButton(
-            tooltip: '网关控制台',
+            tooltip: tr('网关控制台'),
             icon: const Icon(Icons.dashboard_outlined, size: 20),
             onPressed: () => Navigator.push(context, MaterialPageRoute(
                 builder: (_) => GatewayScreen(api: widget.api))),

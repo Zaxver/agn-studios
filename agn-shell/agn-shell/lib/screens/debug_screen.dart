@@ -18,6 +18,7 @@ import '../services/agn_theme.dart';
 import '../services/brand.dart';
 import '../services/system_channel.dart';
 import '../widgets/top_toast.dart';
+import '../l10n/app_strings.dart';
 
 class DebugScreen extends StatefulWidget {
   final AgnApi api;
@@ -251,7 +252,7 @@ class _DebugScreenState extends State<DebugScreen>
                 color: Brand.primary.withOpacity(0.14),
                 borderRadius: BorderRadius.circular(6),
               ),
-              child: Text('申请',
+              child: Text(tr('申请'),
                   style:
                       TextStyle(fontSize: 11.5, color: Brand.primary)),
             ),
@@ -265,7 +266,7 @@ class _DebugScreenState extends State<DebugScreen>
     if (isOverlay) {
       await SystemChannel.requestOverlayPermission();
       if (mounted) {
-        TopToast.show(context, '已跳转悬浮窗设置，授权后返回本页刷新状态');
+        TopToast.show(context, tr('已跳转悬浮窗设置，授权后返回本页刷新状态'));
       }
       return;
     }
@@ -273,9 +274,9 @@ class _DebugScreenState extends State<DebugScreen>
     // 「所有文件访问」等永久拒绝 → 引导到应用详情
     if (r.isPermanentlyDenied || r.isRestricted) {
       await pm.openAppSettings();
-      if (mounted) TopToast.show(context, '权限被拒绝，请在应用设置中手动开启');
+      if (mounted) TopToast.show(context, tr('权限被拒绝，请在应用设置中手动开启'));
     } else if (mounted) {
-      TopToast.show(context, r.isGranted ? '已授权' : '未授权（${r.name}）');
+      TopToast.show(context, r.isGranted ? tr('已授权') : trParams('未授权（{p0}）', {'p0': r.name}));
     }
     if (mounted) setState(() {});
   }
@@ -284,37 +285,36 @@ class _DebugScreenState extends State<DebugScreen>
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
-        _card('应用权限', [
-          _permRow('存储权限（所有文件）', pm.Permission.manageExternalStorage),
-          _permRow('悬浮窗权限', pm.Permission.unknown, isOverlay: true),
-          _permRow('位置权限', pm.Permission.locationWhenInUse),
-          _permRow('相机权限', pm.Permission.camera),
-          _permRow('麦克风权限', pm.Permission.microphone),
-          _permRow('通知权限', pm.Permission.notification),
+        _card(tr('应用权限'), [
+          _permRow(tr('存储权限（所有文件）'), pm.Permission.manageExternalStorage),
+          _permRow(tr('悬浮窗权限'), pm.Permission.unknown, isOverlay: true),
+          _permRow(tr('位置权限'), pm.Permission.locationWhenInUse),
+          _permRow(tr('相机权限'), pm.Permission.camera),
+          _permRow(tr('麦克风权限'), pm.Permission.microphone),
+          _permRow(tr('通知权限'), pm.Permission.notification),
         ]),
         // v1.4.1：补电池优化白名单 + 自启动（验收：权限页需覆盖后台运行项）
-        _card('后台运行', [
+        _card(tr('后台运行'), [
           _batteryIgnore
-              ? _statusLine('电池优化白名单', st: _St.ok)
-              : _statusLine('未加入电池优化白名单', st: _St.err,
-                  detail: '后台可能被杀（后端掉线常见原因）'),
-          _actionBtn('申请加入电池优化白名单', () async {
+              ? _statusLine(tr('电池优化白名单'), st: _St.ok)
+              : _statusLine(tr('未加入电池优化白名单'), st: _St.err,
+                  detail: tr('后台可能被杀（后端掉线常见原因）')),
+          _actionBtn(tr('申请加入电池优化白名单'), () async {
             await SystemChannel.requestIgnoreBatteryOptimizations();
             await Future.delayed(const Duration(milliseconds: 600));
             await _refreshBattery();
             if (mounted) {
-              TopToast.show(context, _batteryIgnore ? '已加入白名单' : '请在弹窗中允许');
+              TopToast.show(context, _batteryIgnore ? tr('已加入白名单') : tr('请在弹窗中允许'));
             }
           }, color: _batteryIgnore ? StatusColors.green : StatusColors.red),
-          _actionBtn('自启动设置（厂商适配跳转）', () async {
+          _actionBtn(tr('自启动设置（厂商适配跳转）'), () async {
             final ok = await SystemChannel.openAutostartSettings();
             if (mounted) {
-              TopToast.show(context, ok ? '已跳转自启动设置' : '未找到自启动设置，已打开应用详情');
+              TopToast.show(context, ok ? tr('已跳转自启动设置') : tr('未找到自启动设置，已打开应用详情'));
             }
           }),
         ]),
-        Text('存储权限用于终端/工作区读写；悬浮窗用于调试浮层；'
-            '电池白名单/自启动保证后端后台存活。',
+        Text(tr('存储权限用于终端/工作区读写；悬浮窗用于调试浮层；电池白名单/自启动保证后端后台存活。'),
             style: TextStyle(fontSize: 11, color: Colors.grey[600])),
       ],
     );
@@ -363,36 +363,36 @@ class _DebugScreenState extends State<DebugScreen>
       bool running, bool granted) {
     final w = <Widget>[];
     if (!installed) {
-      w.add(_statusLine('未安装 $name', st: _St.err,
-          detail: '安装后可用于免 root 提权执行'));
-      w.add(_actionBtn('安装（打开官网/商店指引）', () async {
+      w.add(_statusLine(trParams('未安装 {p0}', {'p0': name}), st: _St.err,
+          detail: tr('安装后可用于免 root 提权执行')));
+      w.add(_actionBtn(tr('安装（打开官网/商店指引）'), () async {
         // Shizuku：GitHub releases；Dhizuku：GitHub releases
         final url = pkg == 'moe.shizuku.privileged.api'
             ? 'https://shizuku.rikka.app/download/'
             : 'https://github.com/RikkaApps/Dhizuku/releases';
         await SystemChannel.openApp('com.android.vending'); // 先试商店
         if (mounted) {
-          TopToast.show(context, '请从官网安装 $name：$url');
+          TopToast.show(context, trParams('请从官网安装 {p0}：{p1}', {'p0': name, 'p1': url}));
         }
       }, color: StatusColors.red));
     } else if (running && granted) {
-      w.add(_statusLine('已连接并授权 $name', st: _St.ok));
-      w.add(_actionBtn('重新授权 / 检查', () => _requestPrivileged(name, pkg),
+      w.add(_statusLine(trParams('已连接并授权 {p0}', {'p0': name}), st: _St.ok));
+      w.add(_actionBtn(tr('重新授权 / 检查'), () => _requestPrivileged(name, pkg),
           color: StatusColors.green));
     } else if (running) {
-      w.add(_statusLine('$name 服务运行中，尚未授权', st: _St.warn,
-          detail: '点「授权」由 $name 弹出授权窗口'));
-      w.add(_actionBtn('授权（弹出授权窗口）', () => _requestPrivileged(name, pkg),
+      w.add(_statusLine(trParams('{p0} 服务运行中，尚未授权', {'p0': name}), st: _St.warn,
+          detail: trParams('点「授权」由 {p0} 弹出授权窗口', {'p0': name})));
+      w.add(_actionBtn(tr('授权（弹出授权窗口）'), () => _requestPrivileged(name, pkg),
           color: StatusColors.yellow));
     } else {
-      w.add(_statusLine('$name 服务未运行', st: _St.warn,
-          detail: '在 $name 应用内启动服务（无线调试或 Root 方式）'));
-      w.add(_actionBtn('打开 $name', () async {
+      w.add(_statusLine(trParams('{p0} 服务未运行', {'p0': name}), st: _St.warn,
+          detail: trParams('在 {p0} 应用内启动服务（无线调试或 Root 方式）', {'p0': name})));
+      w.add(_actionBtn(trParams('打开 {p0}', {'p0': name}), () async {
         final ok = await SystemChannel.openApp(pkg);
         if (mounted) {
           TopToast.show(context,
-              ok ? '已打开 $name：请先点「启动」运行服务，回来后再点授权'
-                 : '打开 $name 失败，请手动启动');
+              ok ? trParams('已打开 {p0}：请先点「启动」运行服务，回来后再点授权', {'p0': name})
+                 : trParams('打开 {p0} 失败，请手动启动', {'p0': name}));
         }
       }, color: StatusColors.yellow));
     }
@@ -408,18 +408,17 @@ class _DebugScreenState extends State<DebugScreen>
     if (!mounted) return;
     switch (r) {
       case 'granted':
-        TopToast.show(context, '✓ $name 授权成功');
+        TopToast.show(context, trParams('✓ {p0} 授权成功', {'p0': name}));
         await _refreshDebug();
         return;
       case 'denied':
-        TopToast.show(context, '已在弹窗中拒绝，可重新点「授权」', error: true);
+        TopToast.show(context, tr('已在弹窗中拒绝，可重新点「授权」'), error: true);
         return;
       case 'server_not_running':
         await SystemChannel.openApp(pkg);
         if (mounted) {
           TopToast.show(context,
-              '$name 服务未运行，授权弹窗弹不出来：已打开 $name，'
-              '请点「启动」（无线调试或 Root 方式）后回来重试',
+              trParams('{p0} 服务未运行，授权弹窗弹不出来：已打开 {p1}，请点「启动」（无线调试或 Root 方式）后回来重试', {'p0': name, 'p1': name}),
               error: true);
         }
         return;
@@ -427,7 +426,7 @@ class _DebugScreenState extends State<DebugScreen>
         await SystemChannel.openApp(pkg);
         if (mounted) {
           TopToast.show(context,
-              '无法调起 $name 授权弹窗（$r）：已打开 $name，确认其运行中后重试',
+              trParams('无法调起 {p0} 授权弹窗（{p1}）：已打开 {p2}，确认其运行中后重试', {'p0': name, 'p1': r, 'p2': name}),
               error: true);
         }
     }
@@ -440,7 +439,7 @@ class _DebugScreenState extends State<DebugScreen>
     final err = await SystemChannel.activateDeviceOwner();
     if (!mounted) return;
     if (err == null) {
-      TopToast.show(context, 'Device Owner 激活成功');
+      TopToast.show(context, tr('Device Owner 激活成功'));
       await _refreshDebug();
       return;
     }
@@ -450,10 +449,10 @@ class _DebugScreenState extends State<DebugScreen>
           'com.zaxver.agn_app/.DebugDeviceAdmin';
       return AlertDialog(
         backgroundColor: AppC.card,
-        title: const Text('无法自动激活', style: TextStyle(fontSize: 15)),
+        title: Text(tr('无法自动激活'), style: TextStyle(fontSize: 15)),
         content: Column(mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('自动激活失败（$err）。可通过 adb 手动设置（设备无账户时）：',
+          Text(trParams('自动激活失败（{p0}）。可通过 adb 手动设置（设备无账户时）：', {'p0': err}),
               style: const TextStyle(fontSize: 12.5, height: 1.5)),
           const SizedBox(height: 8),
           Container(
@@ -468,7 +467,7 @@ class _DebugScreenState extends State<DebugScreen>
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('知道了')),
+              child: Text(tr('知道了'))),
         ],
       );
     });
@@ -480,11 +479,10 @@ class _DebugScreenState extends State<DebugScreen>
           'com.zaxver.agn_app/.DebugDeviceAdmin';
       return AlertDialog(
         backgroundColor: AppC.card,
-        title: const Text('申请为所有者', style: TextStyle(fontSize: 15)),
+        title: Text(tr('申请为所有者'), style: TextStyle(fontSize: 15)),
         content: Column(mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('点击「尝试直接申请」将用 Root/Shizuku 权限执行 dpm 指令'
-              '（参考 Dhizuku 委托）；无 Root 时需 adb：',
+          Text(tr('点击「尝试直接申请」将用 Root/Shizuku 权限执行 dpm 指令（参考 Dhizuku 委托）；无 Root 时需 adb：'),
               style: TextStyle(fontSize: 12.5, height: 1.5)),
           const SizedBox(height: 8),
           Container(
@@ -496,21 +494,19 @@ class _DebugScreenState extends State<DebugScreen>
                 style: const TextStyle(fontSize: 11.5, color: Colors.white70)),
           ),
           const SizedBox(height: 8),
-          Text('执行后返回本页刷新状态。若提示 Not allowed to set the device owner '
-              'because there are already some accounts on the device，'
-              '请先移除设备上的全部账户。',
+          Text(tr('执行后返回本页刷新状态。若提示 Not allowed to set the device owner because there are already some accounts on the device，请先移除设备上的全部账户。'),
               style: TextStyle(fontSize: 11, color: Colors.grey[600])),
         ]),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('知道了')),
+              child: Text(tr('知道了'))),
           TextButton(
               onPressed: () {
                 Navigator.pop(ctx);
                 _activateOwner();
               },
-              child: const Text('尝试直接申请')),
+              child: Text(tr('尝试直接申请'))),
         ],
       );
     });
@@ -540,58 +536,57 @@ class _DebugScreenState extends State<DebugScreen>
                 _statusLine('Device Owner', st: _St.ok)
               else if (_dhizukuInstalled)
                 _statusLine('Device Manager', st: _St.warn,
-                    detail: '已安装 Dhizuku，可委托激活')
+                    detail: tr('已安装 Dhizuku，可委托激活'))
               else
-                _statusLine('不是所有者', st: _St.err),
-              _actionBtn('申请为所有者', _showOwnerDialog,
+                _statusLine(tr('不是所有者'), st: _St.err),
+              _actionBtn(tr('申请为所有者'), _showOwnerDialog,
                   color: ownerOk ? StatusColors.green : StatusColors.red),
             ]),
           if (dhizukuOk || ownerOk)
-            _statusLine('调试器就绪（${ownerOk ? "Device Owner" : "Dhizuku"}）',
+            _statusLine(trParams('调试器就绪（{p0}）', {'p0': ownerOk ? "Device Owner" : "Dhizuku"}),
                 st: _St.ok),
         ]);
       case 'root':
         final managerLabel = switch (_rootManager) {
-          'magisk' => 'Magisk类',
-          'kernelsu' => 'KernelSU类',
-          'apatch' => 'APatch类',
+          'magisk' => tr('Magisk类'),
+          'kernelsu' => tr('KernelSU类'),
+          'apatch' => tr('APatch类'),
           _ => null,
         };
         body = _card('ROOT', [
           if (_hasRoot && managerLabel != null)
-            _statusLine('$managerLabel 已授权', st: _St.ok)
+            _statusLine(trParams('{p0} 已授权', {'p0': managerLabel}), st: _St.ok)
           else if (managerLabel != null)
-            _statusLine('$managerLabel 未授权', st: _St.warn,
-                detail: '在管理器中授予本应用超级用户权限')
+            _statusLine(trParams('{p0} 未授权', {'p0': managerLabel}), st: _St.warn,
+                detail: tr('在管理器中授予本应用超级用户权限'))
           else
-            _statusLine('没有检测到 ROOT', st: _St.err,
-                detail: '未安装 Magisk / KernelSU / APatch'),
+            _statusLine(tr('没有检测到 ROOT'), st: _St.err,
+                detail: tr('未安装 Magisk / KernelSU / APatch')),
           if (managerLabel != null && !_hasRoot)
-            _actionBtn('授权', () async {
+            _actionBtn(tr('授权'), () async {
               final out = await SystemChannel.runSuCommand('id');
               if (!mounted) return;
               if (out != null && out.contains('uid=0')) {
-                TopToast.show(context, 'ROOT 授权成功');
+                TopToast.show(context, tr('ROOT 授权成功'));
               } else {
-                TopToast.show(context, '授权弹窗已发出，请在管理器中允许本应用');
+                TopToast.show(context, tr('授权弹窗已发出，请在管理器中允许本应用'));
               }
               await _refreshDebug();
             }, color: StatusColors.yellow),
         ]);
       default:
         body = _card('Normal', [
-          _statusLine('当前无需操作', st: _St.ok,
-              detail: '工具调用以普通应用权限执行'),
+          _statusLine(tr('当前无需操作'), st: _St.ok,
+              detail: tr('工具调用以普通应用权限执行')),
         ]);
     }
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
-        _card('调试器等级', [
+        _card(tr('调试器等级'), [
           _levelDropdown(),
           const SizedBox(height: 10),
-          Text('等级决定对话中工具调用的执行方式：'
-              'Normal=应用权限；Shizuku/Dhizuku=免 root 提权；ROOT=su 执行。',
+          Text(tr('等级决定对话中工具调用的执行方式：Normal=应用权限；Shizuku/Dhizuku=免 root 提权；ROOT=su 执行。'),
               style: TextStyle(fontSize: 11, color: Colors.grey[600])),
         ]),
         _checkingDebug
@@ -611,32 +606,31 @@ class _DebugScreenState extends State<DebugScreen>
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
-        _card('自启动', [
-          _statusLine('自启动', st: _St.warn,
-              detail: '系统不提供查询接口，请在厂商设置中确认'),
-          _actionBtn('授予自启动权限按钮（厂商适配）', () async {
+        _card(tr('自启动'), [
+          _statusLine(tr('自启动'), st: _St.warn,
+              detail: tr('系统不提供查询接口，请在厂商设置中确认')),
+          _actionBtn(tr('授予自启动权限按钮（厂商适配）'), () async {
             final ok = await SystemChannel.openAutostartSettings();
             if (mounted) {
-              TopToast.show(context, ok ? '已跳转自启动设置' : '未找到自启动设置，已打开应用详情');
+              TopToast.show(context, ok ? tr('已跳转自启动设置') : tr('未找到自启动设置，已打开应用详情'));
             }
           }),
         ]),
-        _card('无限制电池用量', [
+        _card(tr('无限制电池用量'), [
           _batteryIgnore
-              ? _statusLine('无限制电池用量', st: _St.ok)
-              : _statusLine('未豁免电池优化', st: _St.err,
-                  detail: '后台可能被杀（后端掉线的常见原因）'),
-          _actionBtn('授予无限制电池用量权限', () async {
+              ? _statusLine(tr('无限制电池用量'), st: _St.ok)
+              : _statusLine(tr('未豁免电池优化'), st: _St.err,
+                  detail: tr('后台可能被杀（后端掉线的常见原因）')),
+          _actionBtn(tr('授予无限制电池用量权限'), () async {
             await SystemChannel.requestIgnoreBatteryOptimizations();
             await Future.delayed(const Duration(milliseconds: 600));
             await _refreshBattery();
             if (mounted) {
-              TopToast.show(context, _batteryIgnore ? '已授予' : '请在弹窗中允许');
+              TopToast.show(context, _batteryIgnore ? tr('已授予') : tr('请在弹窗中允许'));
             }
           }, color: _batteryIgnore ? StatusColors.green : StatusColors.red),
         ]),
-        Text('后端在后台持续运行；若被系统杀掉会表现为「后端未连接」。'
-            '建议同时开启自启动与无限制电池用量（小米/华为等厂商尤其需要）。',
+        Text(tr('后端在后台持续运行；若被系统杀掉会表现为「后端未连接」。建议同时开启自启动与无限制电池用量（小米/华为等厂商尤其需要）。'),
             style: TextStyle(fontSize: 11, color: Colors.grey[600])),
       ],
     );
@@ -659,9 +653,9 @@ class _DebugScreenState extends State<DebugScreen>
           isExpanded: true,
           dropdownColor: const Color(0xFF26262A),
           style: const TextStyle(fontSize: 13, color: Colors.white),
-          items: const [
+          items: [
             DropdownMenuItem(value: 'termux', child: Text('Termux')),
-            DropdownMenuItem(value: 'builtin', child: Text('内置 Ubuntu 终端')),
+            DropdownMenuItem(value: 'builtin', child: Text(tr('内置 Ubuntu 终端'))),
           ],
           onChanged: (v) {
             if (v == null) return;
@@ -677,38 +671,37 @@ class _DebugScreenState extends State<DebugScreen>
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
-        _card('终端选项', [_termKindDropdown()]),
+        _card(tr('终端选项'), [_termKindDropdown()]),
         if (_termKind == 'termux')
           _card('Termux', [
             _termuxInstalled
-                ? _statusLine('已连接 Termux', st: _St.ok)
-                : _statusLine('未安装 Termux', st: _St.err),
-            if (_termuxInstalled) _statusLine('保活', st: _St.ok),
-            _actionBtn(_termuxInstalled ? '连接 Termux' : '安装后重试', () async {
+                ? _statusLine(tr('已连接 Termux'), st: _St.ok)
+                : _statusLine(tr('未安装 Termux'), st: _St.err),
+            if (_termuxInstalled) _statusLine(tr('保活'), st: _St.ok),
+            _actionBtn(_termuxInstalled ? tr('连接 Termux') : tr('安装后重试'), () async {
               if (!_termuxInstalled) {
                 final ok = await SystemChannel.openApp('com.android.vending');
                 if (mounted) {
                   TopToast.show(context, ok
-                      ? '请从商店/F-Droid 安装 Termux（推荐 F-Droid 版）'
-                      : '请从 F-Droid 安装 Termux：https://f-droid.org/packages/com.termux/');
+                      ? tr('请从商店/F-Droid 安装 Termux（推荐 F-Droid 版）')
+                      : tr('请从 F-Droid 安装 Termux：https://f-droid.org/packages/com.termux/'));
                 }
                 return;
               }
               final ok = await SystemChannel.sendTermuxCommand(
-                  'echo AGN 已连接 Termux && date');
+                  tr('echo AGN 已连接 Termux && date'));
               if (mounted) {
-                TopToast.show(context, ok ? '已向 Termux 发送连接测试命令' : '连接失败（需 Termux:API 与存储授权）');
+                TopToast.show(context, ok ? tr('已向 Termux 发送连接测试命令') : tr('连接失败（需 Termux:API 与存储授权）'));
               }
             }),
-            Text('说明：通过 Termux 官方 RUN_COMMAND 协议通信；'
-                '首次使用需在 Termux 内执行 termux-setup-storage 并允许自启动。',
+            Text(tr('说明：通过 Termux 官方 RUN_COMMAND 协议通信；首次使用需在 Termux 内执行 termux-setup-storage 并允许自启动。'),
                 style: TextStyle(fontSize: 11, color: Colors.grey[600])),
           ])
         else
-          _card('内置 Ubuntu 终端', [
+          _card(tr('内置 Ubuntu 终端'), [
             _builtinInstalled
-                ? _statusLine('已安装', st: _St.ok)
-                : _statusLine('未安装', st: _St.err),
+                ? _statusLine(tr('已安装'), st: _St.ok)
+                : _statusLine(tr('未安装'), st: _St.err),
             if (_installingRootfs) ...[
               const SizedBox(height: 8),
               LinearProgressIndicator(
@@ -717,8 +710,8 @@ class _DebugScreenState extends State<DebugScreen>
                   backgroundColor: const Color(0xFF2A2A2E)),
               const SizedBox(height: 4),
               Text(_rootfsProgress == null
-                      ? '下载中…'
-                      : '下载中 ${(_rootfsProgress! * 100).toStringAsFixed(0)}%',
+                      ? tr('下载中…')
+                      : trParams('下载中 {p0}%', {'p0': (_rootfsProgress! * 100).toStringAsFixed(0)}),
                   style: TextStyle(fontSize: 11, color: Colors.grey[500])),
             ],
             // v1.4.2：安装失败原因持久显示（验收：toast 太短根本看不见原因）
@@ -732,17 +725,16 @@ class _DebugScreenState extends State<DebugScreen>
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: Colors.red.withOpacity(0.35)),
                 ),
-                child: SelectableText('安装失败：$_rootfsError',
+                child: SelectableText(trParams('安装失败：{p0}', {'p0': _rootfsError}),
                     style: const TextStyle(
                         fontSize: 11.5, color: Colors.redAccent, height: 1.5)),
               ),
             ],
             _actionBtn(
-                _builtinInstalled ? '重新下载安装' : '下载并安装终端',
+                _builtinInstalled ? tr('重新下载安装') : tr('下载并安装终端'),
                 _installingRootfs ? () {} : _installRootfs,
                 color: _builtinInstalled ? StatusColors.green : null),
-            Text('安装后终端页可切换到 Ubuntu 环境（rootfs 约 30MB，存于应用目录）。\n'
-                    'v1.4.2：下载自动在 清华/中科大/阿里/官方 镜像间回退。',
+            Text(tr('安装后终端页可切换到 Ubuntu 环境（rootfs 约 30MB，存于应用目录）。\nv1.4.2：下载自动在 清华/中科大/阿里/官方 镜像间回退。'),
                 style: TextStyle(fontSize: 11, color: Colors.grey[600])),
           ]),
       ],
@@ -773,7 +765,7 @@ class _DebugScreenState extends State<DebugScreen>
             // 下载中实时显示当前镜像回退信息（某源失败时能看见在切源）
             final err = (st?['error'] ?? '') as String;
             if (status == 'downloading' && err.isNotEmpty) {
-              _rootfsError = '正在切换镜像…（$err）';
+              _rootfsError = trParams('正在切换镜像…（{p0}）', {'p0': err});
             }
           });
         }
@@ -782,7 +774,7 @@ class _DebugScreenState extends State<DebugScreen>
           await _saveCfg('terminal', 'builtin_installed', true);
           if (mounted) {
             setState(() => _rootfsError = null);
-            TopToast.show(context, '内置 Ubuntu 终端安装完成');
+            TopToast.show(context, tr('内置 Ubuntu 终端安装完成'));
           }
           break;
         }
@@ -790,8 +782,8 @@ class _DebugScreenState extends State<DebugScreen>
           // v1.4.2：错误详情存 state 持久显示（SelectableText 可长按复制），
           // toast 只做即时提醒
           if (mounted) {
-            setState(() => _rootfsError = (st?['error'] ?? '未知错误') as String);
-            TopToast.show(context, '安装失败（详情见下方红框）', error: true);
+            setState(() => _rootfsError = (st?['error'] ?? tr('未知错误')) as String);
+            TopToast.show(context, tr('安装失败（详情见下方红框）'), error: true);
           }
           break;
         }
@@ -799,7 +791,7 @@ class _DebugScreenState extends State<DebugScreen>
     } catch (e) {
       if (mounted) {
         setState(() => _rootfsError = '$e');
-        TopToast.show(context, '安装失败（详情见下方红框）', error: true);
+        TopToast.show(context, tr('安装失败（详情见下方红框）'), error: true);
       }
     } finally {
       if (mounted) setState(() => _installingRootfs = false);
@@ -814,18 +806,18 @@ class _DebugScreenState extends State<DebugScreen>
       backgroundColor: AppC.card2,
       appBar: AppBar(
         backgroundColor: AppC.card2,
-        title: const Text('调试器', style: TextStyle(fontSize: 16)),
+        title: Text(tr('调试器'), style: TextStyle(fontSize: 16)),
         bottom: TabBar(
           controller: _tab,
           indicatorColor: Brand.primary,
           labelColor: Colors.white,
           unselectedLabelColor: Colors.grey,
-          labelStyle: const TextStyle(fontSize: 13),
-          tabs: const [
-            Tab(text: '权限'),
-            Tab(text: '调试'),
-            Tab(text: '电池优化'),
-            Tab(text: '终端'),
+          labelStyle: TextStyle(fontSize: 13),
+          tabs: [
+            Tab(text: tr('权限')),
+            Tab(text: tr('调试')),
+            Tab(text: tr('电池优化')),
+            Tab(text: tr('终端')),
           ],
         ),
       ),
@@ -843,7 +835,7 @@ class _DebugScreenState extends State<DebugScreen>
         backgroundColor: Brand.primary,
         onPressed: _refreshAll,
         icon: const Icon(Icons.refresh, size: 18),
-        label: const Text('刷新', style: TextStyle(fontSize: 12)),
+        label: Text(tr('刷新'), style: TextStyle(fontSize: 12)),
       ),
     );
   }

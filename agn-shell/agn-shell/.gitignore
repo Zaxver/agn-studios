@@ -46,3 +46,8 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# 正式签名密钥（v1.4.21，绝不入库）
+android/key.properties
+*.jks
+*.keystore

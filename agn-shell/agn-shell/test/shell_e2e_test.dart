@@ -374,9 +374,14 @@ void main() {
       //   find.text 会命中隐藏子树文本，必须用导航目的地定位）
       await tester.tap(find.byType(NavigationDestination).at(1));
       await settleReal(tester);
-      expect(find.text('新建提供商'), findsOneWidget);
+      // v1.4.14：列表左上角新建按钮移除——新建入口 = 右上角 AppBar「+」
+      expect(find.text('新建提供商'), findsNothing);
+      expect(find.byTooltip('新建提供商'), findsOneWidget);
       expect(find.text('基本信息'), findsOneWidget);
-      expect(find.text('配额与速率'), findsOneWidget);
+      // v1.4.14：配额行移除，只保留速率（RPM/TPM）；余额行关闭显示
+      expect(find.text('速率'), findsOneWidget);
+      expect(find.text('配额与速率'), findsNothing);
+      expect(find.text('余额'), findsNothing);
 
       // v1.4.0：模型 tab 已移除（模型管理并入设置页「模型设置」）
       expect(find.text('模型'), findsNothing);
@@ -385,13 +390,19 @@ void main() {
         expect(find.text(t), findsWidgets);
       }
 
-      // → 设置 tab：点底部导航第 3 项；网关参数 + 导入导出 + 回收站
+      // → 设置 tab：点底部导航第 3 项；v1.4.14 只留 基本/路由策略/模型组/回收站
       await tester.tap(find.byType(NavigationDestination).at(2));
       await settleReal(tester);
       expect(find.text('Key 失败冷却时间（秒）'), findsOneWidget);
-      // v1.4.1：设置 tab 底部内容（导入导出/回收站）可达（外层滚动修复回归）
+      expect(find.text('路由策略'), findsOneWidget);
+      expect(find.text('模型组'), findsOneWidget);
+      // v1.4.1：设置 tab 底部内容（回收站）可达（外层滚动修复回归）
       expect(find.text('回收站'), findsOneWidget);
       expect(find.textContaining('已回收'), findsOneWidget);
+      // v1.4.14：导入导出 / 本地鉴权 / 服务信息 / 对外 API 整节移除
+      for (final gone in ['导出配置', '导入配置', '本地鉴权', '服务信息', '对外 API']) {
+        expect(find.text(gone), findsNothing);
+      }
     });
 
     testWidgets('模型设置：对话框添加后真实落库，再删除', (tester) async {

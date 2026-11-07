@@ -24,8 +24,8 @@ class GatewayApi {
   final Store store;
   GatewayApi(this.store);
 
-  shelf.Response _json(Object o, [int code = 200]) => shelf.Response.ok(
-      jsonEncode(o),
+  shelf.Response _json(Object o, [int code = 200]) => shelf.Response(code,
+      body: jsonEncode(o),
       headers: {'content-type': 'application/json; charset=utf-8'});
 
   shelf.Response _err(int code, String type, String msg) => _json({
@@ -81,6 +81,19 @@ class GatewayApi {
     final model = (openaiBody['model'] ?? '') as String;
     if (model.isEmpty) {
       return _err(400, 'invalid_request', 'model is required');
+    }
+    // v1.4.15：模型禁用真实生效——目录内 on==false 的模型拒绝路由
+    // （此前只在前端选择列表过滤，直接请求 /v1 网关仍可用，验收反馈无效）
+    var modelDisabled = false;
+    for (final m in store.models) {
+      if (m['id'] == model) {
+        modelDisabled = m['on'] == false;
+        break;
+      }
+    }
+    if (modelDisabled) {
+      return _err(404, 'model_disabled',
+          'model "$model" is disabled（在 AGN 设置 → 模型设置 中重新启用）');
     }
     final wantStream = (openaiBody['stream'] ?? false) == true;
     final maxRetry = ((cfgMap(store.config['gateway'])['max_retry'] ?? 3) as num)
@@ -197,8 +210,10 @@ class GatewayApi {
           : <String>[];
       if (members.isNotEmpty) {
         // 组内按游标轮换取成员（每请求轮换 = 简单负载均衡）
+        // v1.4.15：组内成员也须未被禁用（on!=false）
         final valid = members
-            .where((m) => store.models.any((x) => x['id'] == m))
+            .where((m) =>
+                store.models.any((x) => x['id'] == m && x['on'] != false))
             .toList();
         if (valid.isNotEmpty) target = valid[_nextCursor() % valid.length];
       }

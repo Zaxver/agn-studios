@@ -16,6 +16,7 @@ import '../widgets/top_toast.dart';
 import '../services/agn_api.dart';
 import '../services/brand.dart';
 import '../services/agn_theme.dart';
+import '../l10n/app_strings.dart';
 
 class _FsItem {
   final String name;
@@ -89,10 +90,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             Icon(Icons.folder_off_outlined,
                 size: 52, color: Colors.grey[600]),
             const SizedBox(height: 14),
-            const Text('尚未绑定工作区',
+            Text(tr('尚未绑定工作区'),
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
             const SizedBox(height: 6),
-            Text('绑定后 AI 才能使用文件工具与工作区终端',
+            Text(tr('绑定后 AI 才能使用文件工具与工作区终端'),
                 style: TextStyle(fontSize: 12, color: Colors.grey[500])),
             const SizedBox(height: 24),
             SizedBox(
@@ -104,7 +105,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                     padding: const EdgeInsets.symmetric(vertical: 13)),
                 onPressed: _createNewWorkspace,
                 icon: const Icon(Icons.create_new_folder_outlined, size: 18),
-                label: const Text('新建工作区',
+                label: Text(tr('新建工作区'),
                     style: TextStyle(fontSize: 14)),
               ),
             ),
@@ -117,7 +118,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                     padding: const EdgeInsets.symmetric(vertical: 13)),
                 onPressed: _importExisting,
                 icon: const Icon(Icons.folder_open, size: 18),
-                label: const Text('导入现有文件夹',
+                label: Text(tr('导入现有文件夹'),
                     style: TextStyle(fontSize: 14)),
               ),
             ),
@@ -133,21 +134,21 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AppC.card,
-        title: const Text('新建工作区', style: TextStyle(fontSize: 15)),
-        content: const Text(
-            '选择保存位置：\n\n· App 内部：随应用卸载删除，私密性好\n· 外部存储：自选路径（可新建文件夹）',
+        title: Text(tr('新建工作区'), style: TextStyle(fontSize: 15)),
+        content: Text(
+            tr('选择保存位置：\n\n· App 内部：随应用卸载删除，私密性好\n· 外部存储：自选路径（可新建文件夹）'),
             style: TextStyle(fontSize: 12.5, height: 1.6)),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('取消')),
+              child: Text(tr('取消'))),
           TextButton(
               onPressed: () => Navigator.pop(ctx, 'internal'),
-              child: Text('App 内部',
+              child: Text(tr('App 内部'),
                   style: TextStyle(color: Brand.primary))),
           TextButton(
               onPressed: () => Navigator.pop(ctx, 'external'),
-              child: Text('外部存储',
+              child: Text(tr('外部存储'),
                   style: TextStyle(color: Brand.primary))),
         ],
       ),
@@ -171,13 +172,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       });
       await _persistBinding();
       if (!mounted) return;
-      TopToast.show(context, '已创建并绑定工作区：$name');
+      TopToast.show(context, trParams('已创建并绑定工作区：{p0}', {'p0': name}));
       _loadRemote();
       return;
     }
     // 外部：SAF 目录选择（可新建文件夹）
     final path = await FilePicker.getDirectoryPath(
-      dialogTitle: '选择或新建工作区文件夹',
+      dialogTitle: tr('选择或新建工作区文件夹'),
     );
     if (path == null || !mounted) return;
     final segs = path.split('/');
@@ -193,7 +194,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     });
     await _persistBinding();
     if (!mounted) return;
-    TopToast.show(context, '已绑定外部工作区：$path');
+    TopToast.show(context, trParams('已绑定外部工作区：{p0}', {'p0': path}));
     _loadRemote();
   }
 
@@ -206,7 +207,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
           backgroundColor: AppC.card,
-          title: const Text('工作区名字', style: TextStyle(fontSize: 15)),
+          title: Text(tr('工作区名字'), style: TextStyle(fontSize: 15)),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
             TextField(
               controller: ctrl,
@@ -214,38 +215,38 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               maxLength: 40,
               style: TextStyle(fontSize: 13, color: AppC.fg),
               decoration: InputDecoration(
-                hintText: '例如：项目A、笔记、代码',
+                hintText: tr('例如：项目A、笔记、代码'),
                 hintStyle: TextStyle(fontSize: 12, color: AppC.fg3),
                 errorText: err,
               ),
               onChanged: (_) => setD(() => err = null),
             ),
             const SizedBox(height: 4),
-            Text('将创建在 App 数据目录下，随应用卸载删除',
+            Text(tr('将创建在 App 数据目录下，随应用卸载删除'),
                 style: TextStyle(fontSize: 11, color: AppC.fg3)),
           ]),
           actions: [
             TextButton(
                 onPressed: () => Navigator.pop(ctx),
-                child: const Text('取消')),
+                child: Text(tr('取消'))),
             TextButton(
                 onPressed: () {
                   final n = ctrl.text.trim();
                   if (n.isEmpty) {
-                    setD(() => err = '名字不能为空');
+                    setD(() => err = tr('名字不能为空'));
                     return;
                   }
                   if (RegExp(r'[\\/:*?"<>|]').hasMatch(n)) {
-                    setD(() => err = '包含非法字符（/ \\ : * ? " < > |）');
+                    setD(() => err = tr('包含非法字符（/ \\ : * ? " < > |）'));
                     return;
                   }
                   if (_binds.any((b) => b['name'] == n)) {
-                    setD(() => err = '已有同名工作区');
+                    setD(() => err = tr('已有同名工作区'));
                     return;
                   }
                   Navigator.pop(ctx, n);
                 },
-                child: Text('创建',
+                child: Text(tr('创建'),
                     style: TextStyle(color: Brand.primary))),
           ],
         ),
@@ -256,7 +257,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   /// 导入现有文件夹
   Future<void> _importExisting() async {
     final path = await FilePicker.getDirectoryPath(
-      dialogTitle: '选择要绑定的文件夹',
+      dialogTitle: tr('选择要绑定的文件夹'),
     );
     if (path == null || !mounted) return;
     final segs = path.split('/');
@@ -272,7 +273,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     });
     await _persistBinding();
     if (!mounted) return;
-    TopToast.show(context, '已绑定：$path');
+    TopToast.show(context, trParams('已绑定：{p0}', {'p0': path}));
     _loadRemote();
   }
 
@@ -282,16 +283,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AppC.card,
-        title: const Text('解绑工作区？', style: TextStyle(fontSize: 15)),
-        content: const Text('解绑后 AI 将无法访问该目录的文件（文件本身不会被删除）。',
+        title: Text(tr('解绑工作区？'), style: TextStyle(fontSize: 15)),
+        content: Text(tr('解绑后 AI 将无法访问该目录的文件（文件本身不会被删除）。'),
             style: TextStyle(fontSize: 12.5)),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
+              child: Text(tr('取消'))),
           TextButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: Text('解绑',
+              child: Text(tr('解绑'),
                   style: TextStyle(color: AppC.err))),
         ],
       ),
@@ -316,7 +317,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     });
     await _persistBinding();
     if (!mounted) return;
-    TopToast.show(context, _isBound ? '已切换到工作区：$_boundName' : '已解绑工作区');
+    TopToast.show(context, _isBound ? trParams('已切换到工作区：{p0}', {'p0': _boundName}) : tr('已解绑工作区'));
     if (_isBound) _loadRemote();
     setState(() {});
   }
@@ -334,7 +335,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Text('工作区（${_binds.length}）',
+              Text(trParams('工作区（{p0}）', {'p0': _binds.length}),
                   style: const TextStyle(
                       fontSize: 14, fontWeight: FontWeight.w600)),
               const SizedBox(height: 10),
@@ -395,7 +396,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                           });
                           _persistBinding();
                           TopToast.show(ctx,
-                              '已移除「${b['name']}」（文件保留）');
+                              trParams('已移除「{p0}」（文件保留）', {'p0': b['name']}));
                         },
                       ),
                   ],
@@ -411,7 +412,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                     },
                     icon: const Icon(Icons.create_new_folder_outlined,
                         size: 16),
-                    label: const Text('新建',
+                    label: Text(tr('新建'),
                         style: TextStyle(fontSize: 12)),
                   ),
                 ),
@@ -423,7 +424,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                       _importExisting();
                     },
                     icon: const Icon(Icons.folder_open, size: 16),
-                    label: const Text('导入文件夹',
+                    label: Text(tr('导入文件夹'),
                         style: TextStyle(fontSize: 12)),
                   ),
                 ),
@@ -446,7 +447,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     });
     await _persistBinding();
     if (!mounted) return;
-    TopToast.show(context, '已切换到工作区：$_boundName');
+    TopToast.show(context, trParams('已切换到工作区：{p0}', {'p0': _boundName}));
     _loadRemote();
     setState(() {});
   }
@@ -501,7 +502,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       return Scaffold(
         appBar: AppBar(
           elevation: 0,
-          title: const Text('工作区', style: TextStyle(fontSize: 16)),
+          title: Text(tr('工作区'), style: TextStyle(fontSize: 16)),
         ),
         body: _buildBindChoice(),
       );
@@ -514,7 +515,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(_boundName.isEmpty ? '工作区' : _boundName,
+            Text(_boundName.isEmpty ? tr('工作区') : _boundName,
                 style: const TextStyle(fontSize: 16)),
             Text(
               _cwd == '.' ? '${_boundName.isEmpty ? "workspace" : _boundName}/' : '$_cwd/',
@@ -527,7 +528,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         actions: [
           // v1.4.2：多工作区切换/管理（新建/导入/切换/长按删除）
           IconButton(
-            tooltip: '切换工作区',
+            tooltip: tr('切换工作区'),
             icon: Badge(
               isLabelVisible: _binds.length > 1,
               label: Text('${_binds.length}',
@@ -540,7 +541,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           // 返回上级（不可越过工作区根）
           if (_cwd != '.')
             IconButton(
-              tooltip: '返回上级（不越过工作区根）',
+              tooltip: tr('返回上级（不越过工作区根）'),
               icon: const Icon(Icons.arrow_upward, size: 20),
               onPressed: () {
                 final parts = _cwd.split('/');
@@ -551,20 +552,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             ),
           PopupMenuButton<String>(
             color: AppC.card,
-            tooltip: '排序方式',
+            tooltip: tr('排序方式'),
             icon: const Icon(Icons.sort, size: 20),
             onSelected: (v) => setState(() {
               _sortMode = v == 'size' ? 1 : (v == 'time' ? 2 : 0);
             }),
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'name', child: Text('按名称')),
-              PopupMenuItem(value: 'size', child: Text('按大小')),
-              PopupMenuItem(value: 'time', child: Text('按修改时间')),
+            itemBuilder: (_) => [
+              PopupMenuItem(value: 'name', child: Text(tr('按名称'))),
+              PopupMenuItem(value: 'size', child: Text(tr('按大小'))),
+              PopupMenuItem(value: 'time', child: Text(tr('按修改时间'))),
             ],
           ),
           // v1.4.0：解绑按钮（弹窗确认）
           IconButton(
-            tooltip: '解绑工作区',
+            tooltip: tr('解绑工作区'),
             icon: const Icon(Icons.link_off, size: 20),
             onPressed: _unbind,
           ),
@@ -584,7 +585,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                           Icon(Icons.folder_open,
                               size: 44, color: Colors.grey[700]),
                           const SizedBox(height: 10),
-                          Text('空工作区（下拉刷新）',
+                          Text(tr('空工作区（下拉刷新）'),
                               style: TextStyle(
                                   fontSize: 12, color: Colors.grey[600])),
                         ]),
@@ -648,7 +649,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     try {
       content = await widget.api.fileRead(_pathOf(it.name));
     } catch (e) {
-      _toast('「${it.name}」读取失败：$e');
+      _toast(trParams('「{p0}」读取失败：{p1}', {'p0': it.name, 'p1': e}));
       return;
     }
     if (!mounted) return;
@@ -673,7 +674,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: Text('关闭',
+              child: Text(tr('关闭'),
                   style: TextStyle(color: Brand.primary))),
         ],
       ),
@@ -688,23 +689,23 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           if (open) ...[
-            _fabAction(Icons.insert_drive_file_outlined, '新建文件',
+            _fabAction(Icons.insert_drive_file_outlined, tr('新建文件'),
                 () async {
               setFab(() => open = false);
-              final name = await _promptName('新建文件', '文件名', 'untitled.txt');
+              final name = await _promptName(tr('新建文件'), tr('文件名'), 'untitled.txt');
               if (name == null) return;
               final ok = await widget.api.fileWrite(_pathOf(name), '');
-              _toast(ok ? '已创建 $name' : '创建失败');
+              _toast(ok ? trParams('已创建 {p0}', {'p0': name}) : tr('创建失败'));
               await _loadRemote();
             }),
             const SizedBox(height: 8),
-            _fabAction(Icons.create_new_folder_outlined, '新建文件夹',
+            _fabAction(Icons.create_new_folder_outlined, tr('新建文件夹'),
                 () async {
               setFab(() => open = false);
-              final name = await _promptName('新建文件夹', '文件夹名', '新建文件夹');
+              final name = await _promptName(tr('新建文件夹'), tr('文件夹名'), tr('新建文件夹'));
               if (name == null) return;
               final ok = await widget.api.fileMkdir(_pathOf(name));
-              _toast(ok ? '已创建 $name' : '创建失败（可能已存在）');
+              _toast(ok ? trParams('已创建 {p0}', {'p0': name}) : tr('创建失败（可能已存在）'));
               await _loadRemote();
             }),
             const SizedBox(height: 8),
@@ -776,10 +777,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
+              child: Text(tr('取消'))),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: Text('确定', style: TextStyle(color: Brand.primary)),
+            child: Text(tr('确定'), style: TextStyle(color: Brand.primary)),
           ),
         ],
       ),
@@ -788,7 +789,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     ctrl.dispose();
     if (ok != true || name.isEmpty) return null;
     if (name.contains('/') || name.contains('..')) {
-      _toast('名称不能包含路径分隔符');
+      _toast(tr('名称不能包含路径分隔符'));
       return null;
     }
     return name;
@@ -804,7 +805,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           children: [
             ListTile(
               leading: const Icon(Icons.drive_file_rename_outline),
-              title: const Text('重命名'),
+              title: Text(tr('重命名')),
               onTap: () {
                 Navigator.pop(ctx);
                 _renameItem(it);
@@ -812,12 +813,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             ),
             ListTile(
               leading: const Icon(Icons.delete, color: Colors.red),
-              title: const Text('删除'),
+              title: Text(tr('删除')),
               onTap: () async {
                 Navigator.pop(ctx);
                 try {
                   final ok = await widget.api.fileDelete(_pathOf(it.name));
-                  _toast(ok ? '已删除「${it.name}」' : '删除失败');
+                  _toast(ok ? trParams('已删除「{p0}」', {'p0': it.name}) : tr('删除失败'));
                   await _loadRemote();
                 } catch (e) {
                   _toast('$e');
@@ -831,10 +832,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   }
 
   Future<void> _renameItem(_FsItem it) async {
-    final name = await _promptName('重命名「${it.name}」', '新名称', it.name);
+    final name = await _promptName(trParams('重命名「{p0}」', {'p0': it.name}), tr('新名称'), it.name);
     if (name == null || name == it.name) return;
     final ok = await widget.api.fileRename(_pathOf(it.name), _pathOf(name));
-    _toast(ok ? '已重命名为 $name' : '重命名失败（目标可能已存在）');
+    _toast(ok ? trParams('已重命名为 {p0}', {'p0': name}) : tr('重命名失败（目标可能已存在）'));
     await _loadRemote();
   }
 }

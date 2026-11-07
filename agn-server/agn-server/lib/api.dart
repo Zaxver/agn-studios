@@ -15,11 +15,9 @@ import 'skill_repo.dart';
 import 'store.dart';
 
 class Api {
-  Api(this.store) {
-    // v1.4.5：余额自动轮询（启动即探测一次，之后每 10 分钟刷新；
-    // BalanceProbe 内部防重入，测试环境探测失败静默）
-    BalanceProbe.startPolling(store);
-  }
+  Api(this.store);
+  // v1.4.14：余额自动轮询下线（禁用余额查询并关闭显示）——
+  // BalanceProbe 保留 GET /providers/balance 端点但不再自动启动探测。
 
   final Store store;
 
@@ -27,7 +25,7 @@ class Api {
     final r = Router();
 
     // ---- 健康（AgnApi.ping）----
-    r.get('/health', (_) => _json({'ok': true, 'service': 'agn-server', 'version': '1.2.0'}));
+    r.get('/health', (_) => _json({'ok': true, 'service': 'agn-server', 'version': '1.4.21'}));
 
     // ---- 会话（getConversations/createConversation/...）----
     r.get('/conversations', (_) => _json({
@@ -137,7 +135,13 @@ class Api {
     });
 
     // ---- API Key 池（apiKeys/addApiKeys/deleteApiKey/updateApiKey/recycleInvalidKeys）----
-    r.get('/keys', (_) => _json({'keys': store.keys, 'recycled': store.recycled}));
+    r.get('/keys', (_) {
+      // v1.4.17：读 Key 池前先懒恢复——Key 页倒计时归零重取时，
+      // 到期冷却/隔离立即回 available（旧实现不恢复，表现为
+      // 「倒计时完只是时间消失，没有解除冷却」）
+      store.recoverCooledKeys();
+      return _json({'keys': store.keys, 'recycled': store.recycled});
+    });
     r.post('/keys', (req) async {
       final body = await _body(req);
       final prov = (body['prov'] ?? '未知') as String;
@@ -179,9 +183,19 @@ class Api {
         // 手动设为可用时清掉冷却截止（懒恢复依据）
         if (body['status'] == 'available') k['cdUntil'] = null;
       }
-      if (body['cdDur'] != null) k['cdDur'] = body['cdDur'];
+      // v1.4.17：冷却时长钳制 1~3600s——旧实现无上限，Key 详情可编辑的
+      // 智能冷却时长曾被填成巨值，429 时按它冷却 = 「一冷却就 21 亿秒」
+      if (body['cdDur'] != null) {
+        k['cdDur'] = ((body['cdDur'] as num).toInt()).clamp(1, 3600);
+      }
       store.markDirty();
       return _json(k);
+    });
+    // v1.4.17：一键解除全部冷却/隔离（含 IP 限流）
+    r.post('/keys/cooldown-clear-all', (_) {
+      final n = store.clearAllCooldown();
+      store.log('info', 'keys', '一键解除冷却：$n 把 Key 恢复可用');
+      return _json({'cleared': n});
     });
     r.delete('/keys/<kid>', (req, kid) {
       final n = store.keys.length;

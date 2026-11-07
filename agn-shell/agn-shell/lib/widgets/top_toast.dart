@@ -1,23 +1,29 @@
-/// 底部消息气泡 —— v1.4.5 定稿样式，v1.4.7 修两个状态 bug。
+/// 底部消息气泡 —— v1.4.5 定稿样式，v1.4.14 重写计时。
 ///
 /// - 位置：屏幕**底部**（SafeArea 之上），深色圆角胶囊
-/// - 时长：统一 **3 秒**
+/// - 时长：**2 秒**（验收定稿 v1.4.14）
 /// - 底部**剩余时间进度条**：从右向左衰减，绿→黄→红渐变
 /// - 关闭方式：**向右滑**（跟手拖拽）或 点 **×**（也可以直接点气泡本体）
 /// - 错误消息（error: true）：红色 × + 红色边框强调
 ///
-/// v1.4.7 修复（验收实测）：
-/// 1. **进度条走完但气泡不消失**——旧实现把关闭回调挂在
-///    `_hold.forward()` 返回的 TickerFuture 上；复用气泡时
-///    `forward(from: 0)` 会取消旧 ticker，旧 Future 永不完成，
-///    回调失联。改用 `addStatusListener`（挂在 controller 上，
-///    每次 completed 都触发）。
-/// 2. **横划不跟手/卡住**——旧实现手写单向跟手（向左拖完全无响应），
-///    松手回弹也是瞬移。改用 Dismissible：跟手拖拽、超阈值滑出、
-///    不足自动弹回，全部由框架处理。
+/// 历次修复：
+/// - v1.4.7：关闭回调改挂 `addStatusListener`（TickerFuture 在气泡复用时
+///   永不完成 → 气泡赖着不走）；横划改用 Dismissible 跟手。
+/// - v1.4.12：didChangeDependencies 只启动一次计时。
+/// - v1.4.13：**彻底放弃用动画控制器当计时器**——真机上
+///   `MediaQuery.disableAnimations` / 键盘弹收 / Overlay 重建都会让
+///   AnimationController 的状态与时长失真，实测只剩约 1 秒。
+/// - v1.4.14：**进度条与关闭共用同一块 Stopwatch**（Timer.periodic 每
+///   50ms 由真实流逝时间算剩余比例，归零即退出）——此前进度条走
+///   AnimationController、关闭走 Timer，后台切换时 Ticker 暂停而 Timer
+///   不停，两者显示不同步；现在只有一条时间线，时长 2 秒。
+/// - v1.4.15：**进度条改 Ticker 每帧驱动**（验收：50ms Timer 离散跳变
+///   生硬、没有渐动感）——每帧由同一块 Stopwatch 算剩余比例，60~120fps
+///   连续变化；关闭判定仍在同一时间线上（elapsed ≥ 2s 即退出）。
 library;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 class TopToast {
   TopToast._();
@@ -25,9 +31,7 @@ class TopToast {
   static OverlayEntry? _entry;
   static _ToastCardState? _state;
 
-  /// 显示底部气泡。
-  /// v1.4.5：统一 3 秒（[duration] 参数仅为兼容旧调用保留，会被钳到 3s）。
-  /// 若上一个气泡还在，复用它并更新文案/重新计时。
+  /// 显示底部气泡。若上一个气泡还在，复用它并更新文案/重新计时 5 秒。
   static void show(BuildContext context, String msg,
       {Duration? duration, bool error = false}) {
     final overlay = Overlay.maybeOf(context, rootOverlay: true);
@@ -37,7 +41,6 @@ class TopToast {
       cur.updateMessage(msg, error: error);
       return;
     }
-    // 旧 toast 若还挂着，直接移除（不做退出动画）
     _state = null;
     final old = _entry;
     _entry = null;
@@ -94,71 +97,107 @@ class _ToastCard extends StatefulWidget {
 
 class _ToastCardState extends State<_ToastCard>
     with TickerProviderStateMixin {
-  static const _showDuration = Duration(milliseconds: 5000); // 验收定稿：5 秒
+  static const _showDuration = Duration(seconds: 2); // v1.4.14 验收定稿
 
   late final AnimationController _ctrl =
       AnimationController(vsync: this, duration: const Duration(milliseconds: 260));
   late final Animation<double> _fade =
       CurvedAnimation(parent: _ctrl, curve: Curves.easeOutCubic);
-  // 剩余时间驱动（帧级进度 = 进度条位置；到期由 statusListener 触发关闭，
-  // 与进度条同一 controller —— 绝对同步，不存在"进度走完不消失"）
-  late final AnimationController _hold;
+  // v1.4.14：进度条与关闭共用同一块 Stopwatch
+  // v1.4.15：驱动器从 50ms Timer 换成 Ticker（每帧 vsync 回调，平滑渐动）
+  final Stopwatch _sw = Stopwatch();
+  late final Ticker _ticker = createTicker(_onTick);
+  double _remain = 1.0; // 剩余比例（每帧由真实时间计算）
   late final UniqueKey _dismissKey = UniqueKey();
 
   bool _exiting = false;
   bool get isExiting => _exiting;
   bool _noAnim = false;
+  bool _started = false;
+  bool _ready = false;
   String _msg = '';
+  bool _error = false;
 
   @override
   void initState() {
     super.initState();
     _msg = widget.message;
-    _hold = AnimationController(vsync: this, duration: _showDuration);
-    _hold.addStatusListener(_onHoldStatus);
+    _error = widget.error;
   }
 
-  void _onHoldStatus(AnimationStatus s) {
-    if (s == AnimationStatus.completed && mounted && !_exiting) {
+  /// Ticker 每帧回调：同一块 Stopwatch 计算剩余比例（与关闭判定同源）
+  void _onTick(Duration elapsed) {
+    if (!mounted || _exiting) {
+      _ticker.stop();
+      return;
+    }
+    final left = _showDuration - _sw.elapsed;
+    final remain = left.isNegative
+        ? 0.0
+        : left.inMilliseconds / _showDuration.inMilliseconds;
+    if ((remain - _remain).abs() > 0.0005 || remain <= 0) {
+      setState(() => _remain = remain);
+    }
+    if (left <= Duration.zero) {
+      _ticker.stop();
       animateOut();
     }
   }
 
-  /// 复用当前气泡：更新文案/样式并重新计时
+  /// 启动一次：单一时钟驱动进度条 + 2 秒关闭
+  void _startOnce() {
+    if (_started) return;
+    _started = true;
+    _sw
+      ..reset()
+      ..start();
+    if (!_ticker.isActive) _ticker.start();
+  }
+
+  void _armTimer() {
+    // v1.4.14：复用气泡时重置同一时钟
+    _sw
+      ..reset()
+      ..start();
+    setState(() => _remain = 1.0);
+  }
+
+  /// 复用当前气泡：更新文案/样式并重置同一时钟
   void updateMessage(String msg, {bool error = false}) {
     if (!mounted || _exiting) return;
-    setState(() => _msg = msg);
-    _hold.forward(from: 0); // statusListener 会在重新播完后触发关闭
+    setState(() {
+      _msg = msg;
+      _error = error;
+    });
+    _armTimer();
     if (!_noAnim) _ctrl.forward(from: 0);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // v1.4.12：计时只启动一次——旧实现在 hold 已完成（completed）状态下
-    // 任何依赖变化（键盘弹收等 MediaQuery 变化）都会重新 forward 5 秒，
-    // 表现为气泡永不消失或时长紊乱（验收反馈"toast 只有 1 秒"同类症状）
-    if (_hold.isAnimating || _hold.status == AnimationStatus.completed) return;
+    // 键盘弹收 / MediaQuery 变化会反复调用，这里绝不能重新启动计时
     _noAnim = MediaQuery.maybeDisableAnimationsOf(context) == true;
-    if (_noAnim) {
-      _hold.duration = _showDuration + const Duration(seconds: 6);
+    _startOnce();
+    if (!_ready) {
+      _ready = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (_noAnim) {
+          _ctrl.value = 1;
+        } else {
+          _ctrl.forward();
+        }
+        widget.onStateReady(this);
+      });
     }
-    _hold.forward(from: 0);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (_noAnim) {
-        _ctrl.value = 1;
-      } else {
-        _ctrl.forward();
-      }
-      widget.onStateReady(this);
-    });
   }
 
   /// 播放退出动画后移除
   void animateOut() {
     if (_exiting) return;
     _exiting = true;
+    _ticker.stop();
     if (_noAnim) {
       widget.onDismissed();
       return;
@@ -168,25 +207,24 @@ class _ToastCardState extends State<_ToastCard>
     });
   }
 
-  /// Dismissible 滑出完成（跟手拖到阈值后由框架滑出并回调）：
-  /// 滑出动画已由 Dismissible 播放，这里直接移除 overlay。
   void _onSwipedOut(DismissDirection d) {
     if (_exiting) return;
     _exiting = true;
+    _ticker.stop();
     widget.onDismissed();
   }
 
   @override
   void dispose() {
+    _ticker.dispose();
     _ctrl.dispose();
-    _hold.dispose();
     super.dispose();
   }
 
   /// 剩余时间条颜色：绿(120°) → 黄(60°) → 红(0°)
   Color get _remainColor {
-    final t = _hold.value.clamp(0.0, 1.0);
-    return HSVColor.fromAHSV(1, (1 - t) * 120, 0.85, 0.62).toColor();
+    final t = _remain.clamp(0.0, 1.0);
+    return HSVColor.fromAHSV(1, t * 120, 0.85, 0.62).toColor();
   }
 
   @override
@@ -207,7 +245,6 @@ class _ToastCardState extends State<_ToastCard>
             ).animate(_fade),
             child: Dismissible(
               key: _dismissKey,
-              // 验收定稿：向右滑关闭（跟手拖拽，超阈值滑出，不足自动弹回）
               direction: DismissDirection.startToEnd,
               onDismissed: _onSwipedOut,
               background: const SizedBox.expand(),
@@ -215,16 +252,15 @@ class _ToastCardState extends State<_ToastCard>
                 onTap: animateOut,
                 child: Material(
                   color: Colors.transparent,
-                  child: AnimatedBuilder(
-                    animation: _hold,
-                    builder: (ctx, _) {
-                      final remain = 1 - _hold.value.clamp(0.0, 1.0);
+                  child: Builder(
+                    builder: (ctx) {
+                      final remain = _remain;
                       return Container(
                         decoration: BoxDecoration(
                           color: const Color(0xEE26262B),
                           borderRadius: BorderRadius.circular(14),
                           border: Border.all(
-                            color: widget.error
+                            color: _error
                                 ? Colors.redAccent.withOpacity(0.55)
                                 : Colors.white.withOpacity(0.08),
                             width: 0.8,
@@ -241,8 +277,7 @@ class _ToastCardState extends State<_ToastCard>
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Padding(
-                              padding: const EdgeInsets.fromLTRB(
-                                  14, 11, 6, 8),
+                              padding: const EdgeInsets.fromLTRB(14, 11, 6, 8),
                               child: Row(
                                 children: [
                                   Container(
@@ -250,7 +285,7 @@ class _ToastCardState extends State<_ToastCard>
                                     height: 7,
                                     decoration: BoxDecoration(
                                       shape: BoxShape.circle,
-                                      color: widget.error
+                                      color: _error
                                           ? Colors.redAccent
                                           : const Color(0xFFA5B4FC),
                                     ),
@@ -267,7 +302,6 @@ class _ToastCardState extends State<_ToastCard>
                                       overflow: TextOverflow.ellipsis,
                                     ),
                                   ),
-                                  // 点 × 关闭
                                   GestureDetector(
                                     behavior: HitTestBehavior.opaque,
                                     onTap: animateOut,
@@ -275,7 +309,7 @@ class _ToastCardState extends State<_ToastCard>
                                       padding: const EdgeInsets.all(6),
                                       child: Icon(Icons.close,
                                           size: 16,
-                                          color: widget.error
+                                          color: _error
                                               ? Colors.redAccent
                                               : Colors.white
                                                   .withOpacity(0.55)),
@@ -284,7 +318,6 @@ class _ToastCardState extends State<_ToastCard>
                                 ],
                               ),
                             ),
-                            // 剩余时间进度条：从右向左衰减，绿→红渐变
                             ClipRRect(
                               borderRadius: const BorderRadius.vertical(
                                   bottom: Radius.circular(14)),

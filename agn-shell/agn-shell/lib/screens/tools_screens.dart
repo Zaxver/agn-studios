@@ -10,6 +10,7 @@ import '../services/agn_api.dart';
 import '../services/brand.dart';
 import '../services/agn_theme.dart';
 import '../widgets/top_toast.dart';
+import '../l10n/app_strings.dart';
 
 // ================================================================
 // 记忆库（经典记忆库风格）
@@ -41,7 +42,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
     return Scaffold(
       appBar: AppBar(
         elevation: 0,
-        title: const Text('记忆库', style: TextStyle(fontSize: 16)),
+        title: Text(tr('记忆库'), style: TextStyle(fontSize: 16)),
       ),
       floatingActionButton: FloatingActionButton(
         backgroundColor: Brand.primary,
@@ -56,7 +57,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
             children: [
               Icon(Icons.auto_awesome_outlined, size: 18, color: cs.primary),
               const SizedBox(width: 6),
-              Text('长期记忆',
+              Text(tr('长期记忆'),
                   style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.bold,
@@ -68,7 +69,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
             Center(
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 60),
-                child: Text('暂无记忆，点击 + 添加',
+                child: Text(tr('暂无记忆，点击 + 添加'),
                     style: TextStyle(fontSize: 13, color: Colors.grey[600])),
               ),
             )
@@ -103,7 +104,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
                           final ok = await widget.api.deleteMemory(id);
                           if (!mounted) return;
                           setState(() {});
-                          TopToast.show(context, ok ? '已删除' : '删除失败');
+                          TopToast.show(context, ok ? tr('已删除') : tr('删除失败'));
                         },
                       ),
                     ),
@@ -121,22 +122,22 @@ class _MemoryScreenState extends State<MemoryScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AppC.card,
-        title: const Text('添加记忆', style: TextStyle(fontSize: 15)),
+        title: Text(tr('添加记忆'), style: TextStyle(fontSize: 15)),
         content: TextField(
           controller: ctrl,
           // v1.4.12：不自动弹键盘
           maxLines: 3,
           style: const TextStyle(fontSize: 13),
-          decoration: const InputDecoration(
-              hintText: '要记住的内容…', hintStyle: TextStyle(fontSize: 12)),
+          decoration: InputDecoration(
+              hintText: tr('要记住的内容…'), hintStyle: TextStyle(fontSize: 12)),
         ),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
+              child: Text(tr('取消'))),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: Text('添加', style: TextStyle(color: Brand.primary)),
+            child: Text(tr('添加'), style: TextStyle(color: Brand.primary)),
           ),
         ],
       ),
@@ -147,7 +148,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
     final done = await widget.api.addMemory(t);
     if (!mounted) return;
     setState(() {});
-    TopToast.show(context, done ? '已添加' : '添加失败（后端未连接）');
+    TopToast.show(context, done ? tr('已添加') : tr('添加失败（后端未连接）'));
   }
 }
 
@@ -209,12 +210,12 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
           backgroundColor: AppC.card2,
           appBar: AppBar(
             backgroundColor: AppC.card2,
-            title: Text(p == null ? '新建角色卡' : '编辑角色卡',
+            title: Text(p == null ? tr('新建角色卡') : tr('编辑角色卡'),
                 style: const TextStyle(fontSize: 16)),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx, true),
-                child: Text('保存',
+                child: Text(tr('保存'),
                     style:
                         TextStyle(fontSize: 14, color: Brand.primary)),
               ),
@@ -224,7 +225,7 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
             padding: const EdgeInsets.all(14),
             children: [
               // —— 头像（v1.4.12：支持相册选图 + emoji 备选）——
-              Text('头像（default 卡留空即无头像）',
+              Text(tr('头像（default 卡留空即无头像）'),
                   style: const TextStyle(
                       fontSize: 13, fontWeight: FontWeight.w600)),
               const SizedBox(height: 8),
@@ -278,19 +279,19 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
                         setAv(() => avatar = fn);
                       } catch (e) {
                         if (ctx2.mounted) {
-                          TopToast.show(ctx2, '选择失败: $e', error: true);
+                          TopToast.show(ctx2, trParams('选择失败: {p0}', {'p0': e}), error: true);
                         }
                       }
                     },
                     icon: const Icon(Icons.photo_outlined, size: 16),
-                    label: const Text('从相册选择',
+                    label: Text(tr('从相册选择'),
                         style: TextStyle(fontSize: 12)),
                   ),
                   if (avatar.isNotEmpty) ...[
                     const SizedBox(width: 6),
                     TextButton(
                       onPressed: () => setAv(() => avatar = ''),
-                      child: const Text('清除',
+                      child: Text(tr('清除'),
                           style: TextStyle(fontSize: 12)),
                     ),
                   ],
@@ -320,7 +321,7 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
                               width: 1.2),
                         ),
                         child: Center(
-                            child: Text(e.isEmpty ? '无' : e,
+                            child: Text(e.isEmpty ? tr('无') : e,
                                 style: TextStyle(
                                     fontSize: e.isEmpty ? 11 : 17,
                                     color: AppC.fg))),
@@ -329,17 +330,17 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
                 ],
               )),
               const SizedBox(height: 12),
-              _dlgField('名称', nameCtrl),
-              _dlgField('一句话描述', descCtrl),
-              _dlgField('系统提示词（persona prompt）', promptCtrl, maxLines: 4),
+              _dlgField(tr('名称'), nameCtrl),
+              _dlgField(tr('一句话描述'), descCtrl),
+              _dlgField(tr('系统提示词（persona prompt）'), promptCtrl, maxLines: 4),
               const SizedBox(height: 6),
-              _dlgField('角色设定', settingCtrl, maxLines: 4),
-              _dlgField('开场白（新对话首条消息）', openingCtrl, maxLines: 3),
-              _dlgField('附加信息（聊天时随提示注入）', otherCtrl, maxLines: 3),
-              _dlgField('高级自定义提示词（优先级最高，覆盖冲突设定）', advCtrl,
+              _dlgField(tr('角色设定'), settingCtrl, maxLines: 4),
+              _dlgField(tr('开场白（新对话首条消息）'), openingCtrl, maxLines: 3),
+              _dlgField(tr('附加信息（聊天时随提示注入）'), otherCtrl, maxLines: 3),
+              _dlgField(tr('高级自定义提示词（优先级最高，覆盖冲突设定）'), advCtrl,
                   maxLines: 3),
-              _dlgField('标记（备注，如：测试中）', marksCtrl),
-              _dlgField('标签（逗号分隔，如：助手,写作）', tagsCtrl),
+              _dlgField(tr('标记（备注，如：测试中）'), marksCtrl),
+              _dlgField(tr('标签（逗号分隔，如：助手,写作）'), tagsCtrl),
               const SizedBox(height: 20),
             ],
           ),
@@ -349,7 +350,7 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
     if (ok != true) return;
     final name = nameCtrl.text.trim();
     if (name.isEmpty) {
-      if (mounted) TopToast.show(context, '名称不能为空');
+      if (mounted) TopToast.show(context, tr('名称不能为空'));
       return;
     }
     final tags = tagsCtrl.text
@@ -397,7 +398,7 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
     if (!mounted) return;
     setState(() {});
     TopToast.show(context,
-        done ? (p == null ? '角色卡已创建' : '已保存') : '保存失败（后端未连接）');
+        done ? (p == null ? tr('角色卡已创建') : tr('已保存')) : tr('保存失败（后端未连接）'));
   }
 
   Future<void> _confirmDelete(Map<String, dynamic> p) async {
@@ -405,16 +406,16 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AppC.card,
-        title: Text('删除「${p['name']}」？', style: const TextStyle(fontSize: 15)),
-        content: const Text('删除后无法恢复。',
+        title: Text(trParams('删除「{p0}」？', {'p0': p['name']}), style: const TextStyle(fontSize: 15)),
+        content: Text(tr('删除后无法恢复。'),
             style: TextStyle(fontSize: 13, color: Colors.grey)),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
+              child: Text(tr('取消'))),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: Text('删除',
+            child: Text(tr('删除'),
                 style: TextStyle(color: AppC.err)),
           ),
         ],
@@ -426,7 +427,7 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
       setState(() {
         if (_activeId == p['id']) _activeId = null;
       });
-      TopToast.show(context, done ? '已删除' : '删除失败（后端未连接）');
+      TopToast.show(context, done ? tr('已删除') : tr('删除失败（后端未连接）'));
     }
   }
 
@@ -459,18 +460,18 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
     return Scaffold(
       appBar: AppBar(
         elevation: 0,
-        title: const Text('角色卡管理', style: TextStyle(fontSize: 16)),
+        title: Text(tr('角色卡管理'), style: TextStyle(fontSize: 16)),
       ),
       floatingActionButton: FloatingActionButton(
         backgroundColor: Brand.primary,
         foregroundColor: Colors.black,
-        tooltip: '新建角色卡',
+        tooltip: tr('新建角色卡'),
         onPressed: () => _editDialog(),
         child: const Icon(Icons.add),
       ),
       body: _personas.isEmpty
           ? Center(
-              child: Text('暂无角色卡，点右下角 + 新建',
+              child: Text(tr('暂无角色卡，点右下角 + 新建'),
                   style: TextStyle(fontSize: 13, color: Colors.grey[600])))
           : ListView.builder(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
@@ -535,7 +536,7 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
                               color: Brand.primary.withOpacity(0.14),
                               borderRadius: BorderRadius.circular(999),
                             ),
-                            child: Text('使用中',
+                            child: Text(tr('使用中'),
                                 style: TextStyle(
                                     fontSize: 9.5, color: Brand.primary)),
                           ),
@@ -557,13 +558,13 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         IconButton(
-                          tooltip: '编辑',
+                          tooltip: tr('编辑'),
                           icon: const Icon(Icons.edit_outlined,
                               size: 19, color: Colors.grey),
                           onPressed: () => _editDialog(p),
                         ),
                         IconButton(
-                          tooltip: '删除',
+                          tooltip: tr('删除'),
                           icon: Icon(Icons.delete_outline,
                               size: 19, color: AppC.err),
                           onPressed: () => _confirmDelete(p),

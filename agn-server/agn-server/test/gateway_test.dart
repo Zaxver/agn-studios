@@ -1,9 +1,11 @@
 // v1.4.4 回归：网关策略引擎 + Anthropic↔OpenAI 协议互译。
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:agn_server/gateway.dart';
 import 'package:agn_server/store.dart';
 import 'package:agn_server/strategy.dart';
+import 'package:shelf/shelf.dart' as shelf;
 import 'package:test/test.dart';
 
 /// 互译函数不依赖 store 状态——临时 seeded store 即可
@@ -130,5 +132,35 @@ void main() {
     expect((out['content'] as List)[1]['input'], {'city': 'SH'});
     expect(out['usage']['input_tokens'], 11);
     expect(out['usage']['output_tokens'], 7);
+  });
+
+  test('v1.4.15：禁用模型（on=false）网关拒绝路由，启用模型正常走到无 Key', () async {
+    final dir = Directory.systemTemp.createTempSync('agn-gw-test');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final s = Store(dir.path)..seed();
+    s.models.add({
+      'id': 'gpt-x', 'prov': 'p1', 'on': true, 'effort': false,
+      'ctx': 32768, 'vision': false, 'rpm_limit': 0, 'tpm_limit': 0,
+      'alias': <String>[],
+    });
+    final g = GatewayApi(s);
+    // GatewayApi.router 挂载于 /v1 前缀下，这里直接打内部路径
+    shelf.Request req(String model) => shelf.Request(
+        'POST', Uri.parse('http://localhost/chat/completions'),
+        body: jsonEncode({
+          'model': model,
+          'messages': [
+            {'role': 'user', 'content': 'hi'}
+          ],
+        }));
+    // 启用状态：不被「已禁用」拦截，走到无 Key 的 503 no_key
+    final ok = await g.router(req('gpt-x'));
+    expect(ok.statusCode, 503);
+    // 禁用后：404 model_disabled（真实拒绝路由）
+    s.models.first['on'] = false;
+    final bad = await g.router(req('gpt-x'));
+    expect(bad.statusCode, 404);
+    final body = jsonDecode(await bad.readAsString()) as Map;
+    expect(body['error']['type'], 'model_disabled');
   });
 }

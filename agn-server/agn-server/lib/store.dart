@@ -139,8 +139,21 @@ class Store {
       try {
         load();
         return;
-      } catch (_) {
-        // 损坏则重新种子
+      } catch (e) {
+        // v1.4.21 P0：损坏绝不静默清空。旧实现 catch(_) 后直接 seed() +
+        // flush() 覆盖原文件 → 所有会话/Key/记忆永久归零（写入中被杀进程、
+        // 断电导致文件截断时必现）。现在先把损坏文件另存为备份，再抛异常
+        // 让上层可见，绝不覆盖原始数据。
+        final bak = File(
+            '${_file.path}.corrupt.${DateTime.now().millisecondsSinceEpoch}.json');
+        try {
+          _file.copySync(bak.path);
+          log('error', 'load',
+              '数据文件解析失败，已备份到 ${bak.path}（原文件未改动，请人工恢复）: $e');
+        } catch (ce) {
+          log('error', 'load', '数据文件解析失败且备份失败: $ce / 原始错误: $e');
+        }
+        rethrow;
       }
     }
     config = defaultConfig();
@@ -190,6 +203,62 @@ class Store {
       ..addAll(((j['usage_log'] as List?) ?? const [])
           .cast<Map<String, dynamic>>());
     log('info', 'load', '已从 ${_file.path} 恢复');
+    sanitizeCooldowns();
+  }
+
+  /// v1.4.17：冷却数据清洗（load/启动兜底）。
+  /// 历史 bug：per-key cdDur 无上限，曾被写成巨值（如 21 亿秒 ≈ 2^31 ms 量级），
+  /// 导致「一冷却就冷却 21 亿秒」。这里统一钳制：
+  /// · cdDur > 3600 → 重置 30；· cdUntil 超出现在+1h → 直接恢复可用。
+  /// 同时兜底「冷却到期未恢复」：已过期的一律回到 available。
+  int sanitizeCooldowns() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    const maxCdMs = 3600 * 1000;
+    var fixed = 0;
+    for (final k in keys) {
+      final st = k['status'];
+      if (st != 'cooling' && st != 'invalid') continue;
+      final cdDur = (k['cdDur'] as num?)?.toInt() ?? 0;
+      if (cdDur > 3600) {
+        k['cdDur'] = 30;
+        fixed++;
+      }
+      final until = (k['cdUntil'] as num?)?.toInt() ?? 0;
+      if (until <= 0 || until > now + maxCdMs || now >= until) {
+        // 无截止 / 超限（历史污染）/ 已到期 → 恢复可用
+        k['status'] = 'available';
+        k['cdUntil'] = null;
+        k['lastErr'] = '';
+        fixed++;
+        log('info', 'key',
+            'Key ${k['dname'] ?? k['kid']} 冷却数据异常（cdDur=$cdDur, until=$until），已清洗恢复');
+      }
+    }
+    if (fixed > 0) markDirty();
+    return fixed;
+  }
+
+  /// v1.4.17：一键解除全部冷却/隔离（API Keys 页按钮）。
+  int clearAllCooldown() {
+    var n = 0;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final k in keys) {
+      if (k['status'] == 'cooling' || k['status'] == 'invalid') {
+        k['status'] = 'available';
+        k['cdUntil'] = null;
+        k['lastErr'] = '';
+        n++;
+      }
+    }
+    ipLimitedUntil.removeWhere((prov, until) {
+      if (until > now) {
+        log('info', 'gateway', '手动解除「$prov」IP 限流');
+        return true;
+      }
+      return false;
+    });
+    if (n > 0) markDirty();
+    return n;
   }
 
   void markDirty() {
@@ -204,7 +273,7 @@ class Store {
     _flushTimer = null;
     try {
       Directory(dataDir).createSync(recursive: true);
-      _file.writeAsStringSync(jsonEncode({
+      final payload = jsonEncode({
         'config': config,
         'conversations': conversations,
         'keys': keys,
@@ -217,9 +286,17 @@ class Store {
         'recycled': recycled,
         'stats': stats,
         'usage_log': usageLog,
-      }));
+      });
+      // v1.4.21 P0：原子写——先写同目录临时文件，再 rename 覆盖。
+      // 旧实现 writeAsStringSync 直接覆盖：写入中被杀进程/断电 → 文件截断 →
+      // 下次启动解析失败 → 旧 seed() 静默清空全部会话（数据不可恢复）。
+      // rename 在同一文件系统内是原子操作，任何时刻目标文件都是完整旧版或
+      // 完整新版；临时文件残留不影响加载（load 只读 agn_data.json）。
+      final tmp = File('${_file.path}.tmp');
+      tmp.writeAsStringSync(payload);
+      tmp.renameSync(_file.path);
     } catch (e) {
-      log('error', 'flush', '持久化失败: $e');
+      log('error', 'flush', '持久化失败（原文件未改动）: $e');
     }
   }
 
@@ -291,7 +368,9 @@ class Store {
   }
 
   /// v1.4.2：回复完成/取消时只落库助手消息（用户消息已在请求开始落库）
-  void appendAssistantTurn(String convId, String assistantText,
+  /// v1.4.13：返回新落库消息 id（done 事件带给前端，前端无需重取会话
+  /// 也能拿到与服务端一致的 id —— 避免「完成后重新渲染」吞内容）。
+  String? appendAssistantTurn(String convId, String assistantText,
       {Map<String, dynamic>? usage,
       String? thinking,
       int? thinkingMs,
@@ -299,9 +378,10 @@ class Store {
       // v1.4.12：有序内容块（thinking/text/tool 按时间序）——历史消息按序渲染
       List<Map<String, dynamic>>? parts}) {
     final c = convById(convId);
-    if (c == null) return;
+    if (c == null) return null;
+    final msgId = 'm${DateTime.now().millisecondsSinceEpoch + 1}';
     (c['messages'] as List).add({
-      'id': 'm${DateTime.now().millisecondsSinceEpoch + 1}',
+      'id': msgId,
       'role': 'assistant',
       'content': assistantText,
       if (thinking != null) 'thinking': thinking,
@@ -313,6 +393,7 @@ class Store {
     });
     c['updatedAt'] = _now();
     markDirty();
+    return msgId;
   }
 
   void appendExchange(String convId, String userText, String assistantText,
@@ -490,14 +571,27 @@ class Store {
     return config['gateway'] as Map<String, dynamic>;
   }
 
-  /// Key 冷却懒恢复：cdUntil 已过的 cooling Key 自动回到 available。
+  /// Key 冷却懒恢复：cdUntil 已过的 cooling/invalid Key 自动回到 available。
+  /// v1.4.17：invalid（401/403/配额隔离）到期同样恢复（与 llm/strategy 对齐，
+  /// 旧实现只处理 cooling，导致 Key 页隔离状态永不自动解除）。
   /// 返回是否有状态变化（需要落盘）。
   bool recoverCooledKeys() {
     final now = DateTime.now().millisecondsSinceEpoch;
     var changed = false;
     for (final k in keys) {
-      if (k['status'] != 'cooling') continue;
+      if (k['status'] != 'cooling' && k['status'] != 'invalid') continue;
       final until = (k['cdUntil'] as num?)?.toInt() ?? 0;
+      // v1.4.19：超限自愈——cdUntil 超出现在 1h（历史版本巨值污染）直接
+      // 恢复，不再死等 68 年（实测「倒计时完了状态还在」的存量病灶）
+      if (until > now + 3600 * 1000) {
+        k['status'] = 'available';
+        k['cdUntil'] = null;
+        k['lastErr'] = '';
+        changed = true;
+        log('warn', 'key',
+            'Key ${k['dname'] ?? k['kid']} cdUntil 超限（${(until - now) ~/ 1000}s），自愈恢复');
+        continue;
+      }
       if (until > 0 && now >= until) {
         k['status'] = 'available';
         k['cdUntil'] = null;
@@ -506,8 +600,12 @@ class Store {
         log('info', 'key', 'Key ${k['dname'] ?? k['kid']} 冷却结束，恢复可用');
       }
     }
-    // v1.4.0：IP 限流到期自动解除
+    // v1.4.0：IP 限流到期自动解除；v1.4.19：超限（历史污染）一并清除
     ipLimitedUntil.removeWhere((prov, until) {
+      if (until > now + 3600 * 1000) {
+        log('warn', 'gateway', '提供商「$prov」IP 限流超限（历史污染），清除');
+        return true;
+      }
       if (now >= until) {
         log('info', 'gateway', '提供商「$prov」IP 限流解除');
         return true;
@@ -520,13 +618,21 @@ class Store {
 
   // ================= v1.4.0：IP 限流检测 =================
   /// 判断某提供商是否处于 IP 限流冷却中（该提供商所有 Key 都不发请求）
+  /// v1.4.19：超限防护——内存中的 until 若超出现在 1h（历史污染）视为无效
   bool isIpLimited(String prov) {
     final until = ipLimitedUntil[prov] ?? 0;
-    return until > DateTime.now().millisecondsSinceEpoch;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (until > now + 3600 * 1000) {
+      ipLimitedUntil.remove(prov);
+      return false;
+    }
+    return until > now;
   }
 
   /// 标记提供商按 IP 限流：全部 Key 冷却 [seconds] 秒
+  /// （v1.4.17：seconds 钳制 1~3600，防上游异常值导致超长冷却）
   void markIpLimited(String prov, int seconds) {
+    seconds = seconds.clamp(1, 3600);
     final until =
         DateTime.now().millisecondsSinceEpoch + seconds * 1000;
     ipLimitedUntil[prov] = until;

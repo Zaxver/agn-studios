@@ -28,6 +28,8 @@ import 'debug_screen.dart';
 import 'tools_screens.dart';
 import 'fullscreen_input.dart';
 import '../widgets/top_toast.dart';
+import '../services/model_icon.dart';
+import '../l10n/app_strings.dart';
 
 /// Key 池整体状态色：有可用 Key = 绿（修复「有可用却显示全红」的判定 bug）；
 /// 无可用但有冷却中 = 黄；全部无效 = 红；空池 = 无颜色（v1.2.1：此前用黄色
@@ -63,6 +65,9 @@ class _MainScreenState extends State<MainScreen> {
   /// v1.2.1：本轮生成失败原因（null = 无错误）。在消息下方显示红色全宽提示框，
   /// 点 X 或下次发送时自动清除。
   String? _genError;
+  // v1.4.19：生成中的内联提示（替代 toast——toast 会挡住消息生成框）。
+  // 普通提示绿色、警告黄色，6s 自动消失。
+  final List<Map<String, dynamic>> _inlineNotices = []; // {text, warn, at}
   /// v1.4.5：编辑重发时挂到新 user 消息的归档分支（done 后 _selectConv
   /// 拉到服务端生成的消息 id，再挂载并 persistMessage 落库）。
   /// 重发/重新生成的归档不再走延迟挂载——立即挂到锚点并落库（此前 done
@@ -99,8 +104,6 @@ class _MainScreenState extends State<MainScreen> {
   bool _terminalReady = false; // 终端是否已配置
   // v1.4.12：Termux 安装状态缓存（发送时降级判定用；启动时探测）
   bool _termuxInstalled = false;
-  // v1.4.12：终端模式提示（Termux 未安装/需开启外部应用时显示）
-  String? _termuxHint;
   // === v1.4.0：环境快照（提示词变量） ===
   String? _deviceInfo;
   String? _batteryLevel;
@@ -164,11 +167,11 @@ class _MainScreenState extends State<MainScreen> {
         title: Row(children: [
           Icon(Icons.touch_app_outlined, size: 18, color: Brand.primary),
           const SizedBox(width: 8),
-          const Text('AI 请求执行工具', style: TextStyle(fontSize: 15)),
+          Text(tr('AI 请求执行工具'), style: TextStyle(fontSize: 15)),
         ]),
         content: Column(mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('工具：$tool',
+          Text(trParams('工具：{p0}', {'p0': tool}),
               style: const TextStyle(
                   fontSize: 13, fontWeight: FontWeight.w600)),
           if (argDesc.isNotEmpty) ...[
@@ -188,15 +191,15 @@ class _MainScreenState extends State<MainScreen> {
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, 'deny'),
-              child: Text('拒绝', style: TextStyle(color: AppC.err))),
+              child: Text(tr('拒绝'), style: TextStyle(color: AppC.err))),
           TextButton(
               onPressed: () => Navigator.pop(ctx, 'always'),
-              child: Text('本会话总是允许',
+              child: Text(tr('本会话总是允许'),
                   style: TextStyle(color: AppC.fg2, fontSize: 12))),
           FilledButton(
               style: FilledButton.styleFrom(backgroundColor: Brand.primary),
               onPressed: () => Navigator.pop(ctx, 'ok'),
-              child: const Text('允许', style: TextStyle(color: Colors.black))),
+              child: Text(tr('允许'), style: TextStyle(color: Colors.black))),
         ],
       ),
     ).then((r) => r ?? 'deny').timeout(const Duration(seconds: 60),
@@ -209,21 +212,13 @@ class _MainScreenState extends State<MainScreen> {
     final term = (cfg['terminal'] ?? const {}) as Map;
     // 终端就绪 = 选了 Termux（已安装）或内置（rootfs 已下载）
     // v1.4.12：Termux 仅"已安装"不足以执行命令——还须在 Termux 中开启
-    // allow-external-apps；未安装时明确显示"需要下载"而不是"可用"
+    // allow-external-apps；未安装时降级为内置终端
     final builtin = term['builtin'] != false;
     final mode = term['mode'] ?? 'builtin';
     var ready = false;
-    String? termHint;
     if (mode == 'termux') {
       _termuxInstalled = await SystemChannel.isAppInstalled('com.termux');
-      if (_termuxInstalled) {
-        ready = true;
-        termHint = 'Termux 已安装；若执行失败，请在 Termux 中设置 '
-            'allow-external-apps=true 后重试';
-      } else {
-        ready = false;
-        termHint = 'Termux 未安装，请下载安装后使用（当前自动使用内置终端）';
-      }
+      ready = _termuxInstalled;
     } else {
       final rootfsDir = Directory(
           '${widget.api.dataDirPath}/workspace/rootfs/ubuntu');
@@ -233,7 +228,6 @@ class _MainScreenState extends State<MainScreen> {
       setState(() {
         _workspaceName = ws is String && ws.isNotEmpty ? ws : null;
         _terminalReady = ready;
-        _termuxHint = termHint;
       });
     }
   }
@@ -294,6 +288,29 @@ class _MainScreenState extends State<MainScreen> {
   int _lastTtftMs = 0;
   int _lastTotalMs = 0;
   double _lastTps = 0;
+  // v1.4.13：统计信息按会话保存——新建/切换对话时随会话切换，不再串台
+  final Map<String, _GenStats> _convStats = {};
+
+  void _saveCurrentStats() {
+    final id = _currentConvId;
+    if (id == null || id.isEmpty) return;
+    _convStats[id] = _GenStats(
+      promptTokens: _lastPromptTokens,
+      completionTokens: _lastCompletionTokens,
+      ttftMs: _lastTtftMs,
+      totalMs: _lastTotalMs,
+      tps: _lastTps,
+    );
+  }
+
+  void _applyStatsFor(String? id) {
+    final s = (id == null || id.isEmpty) ? null : _convStats[id];
+    _lastPromptTokens = s?.promptTokens ?? 0;
+    _lastCompletionTokens = s?.completionTokens ?? 0;
+    _lastTtftMs = s?.ttftMs ?? 0;
+    _lastTotalMs = s?.totalMs ?? 0;
+    _lastTps = s?.tps ?? 0;
+  }
 
   /// 用量提醒阈值（设置页「Token统计 → 用量提醒阈值」）：本次启动已提醒过
   bool _usageWarnShown = false;
@@ -363,11 +380,11 @@ class _MainScreenState extends State<MainScreen> {
   // === 长按 + → 带内容新建会话 ===
   Future<void> _newChatCarryOver() async {
     if (_isNewSession) {
-      _snack('当前已是新会话，先发条消息吧');
+      _snack(tr('当前已是新会话，先发条消息吧'));
       return;
     }
     try {
-      final conv = await widget.api.createConversation('新对话');
+      final conv = await widget.api.createConversation(tr('新对话'));
       final carry = _inputCtrl.text.trim();
       // 会话级统计基线：开启「新会话清零当前会话统计」时在此记基线
       widget.api.noteNewSession();
@@ -377,10 +394,10 @@ class _MainScreenState extends State<MainScreen> {
         _currentConv = conv;
         if (carry.isNotEmpty) _inputCtrl.text = carry;
       });
-      _snack('已新建会话，输入框与附件已带过去');
+      _snack(tr('已新建会话，输入框与附件已带过去'));
       if (Navigator.canPop(context)) Navigator.pop(context); // 关抽屉
     } catch (e) {
-      if (mounted) _snack('创建失败: $e');
+      if (mounted) _snack(trParams('创建失败: {p0}', {'p0': e}));
     }
   }
 
@@ -576,7 +593,7 @@ class _MainScreenState extends State<MainScreen> {
           _genStatus = st.state == 'generating'
               ? GenStatus(
                   state: 'generating',
-                  message: '正在接收回复',
+                  message: tr('正在接收回复'),
                   retry: st.retry,
                 )
               : st;
@@ -675,6 +692,11 @@ class _MainScreenState extends State<MainScreen> {
         // v1.4.0：原生能力桥接（后端工具请求 → MethodChannel 执行 → 回传）
         _handleBridge(data);
         break;
+      case 'memory_changed':
+        // v1.4.13：AI 通过 save_memory 工具写入记忆 → 刷新前端记忆缓存，
+        // 否则记忆库页看不到新记忆（验收反馈「AI 保存记忆无效」）
+        unawaited(widget.api.loadMemories());
+        break;
       case 'terminal_log':
         // v1.4.8：AI 执行的终端命令 → 终端页回显（此前终端页完全看不到
         // AI 跑了什么——验收反馈）；终端页未打开时由总线暂存
@@ -730,7 +752,7 @@ class _MainScreenState extends State<MainScreen> {
             widget.api.getConversations().then((convs) {
               if (mounted) setState(() => _conversations = convs);
             }).catchError((_) {});
-            TopToast.show(context, '原会话回复已完成，回到该会话可查看');
+            _snack(tr('原会话回复已完成，回到该会话可查看'));
             return;
           }
           // 真实计时：首 token 延迟 / 总时长 / tok/s（来自 usage）
@@ -755,58 +777,44 @@ class _MainScreenState extends State<MainScreen> {
             }
           }
           final cancelled = data['cancelled'] == true;
-          // v1.2.5：后端回传真实会话 id（首条消息时前端还没有 id）。此前
-          // _currentConvId 为 null 就不重取，导致生成中的工具调用卡片在
-          // done 时被清空却拿不到落库数据 —— 表现为"方框出现后又被吞掉"。
           final doneConvId = (data['conversation_id'] ?? '').toString();
           final targetConvId =
               doneConvId.isNotEmpty ? doneConvId : _currentConvId;
-          // v1.4.8：取消时先**本地落位已生成内容**（乐观插入）——
-          // 旧实现只依赖 _selectConv 重取服务端，一旦重取失败/竞态，
-          // 已生成的 partial 就消失（验收反馈"取消后内容不保留"）
-          final keepPartial = cancelled &&
-              _currentConv != null &&
-              (_pendingText.trim().isNotEmpty ||
-                  _pendingTools.isNotEmpty ||
-                  _pendingThinking.trim().isNotEmpty);
-          // v1.4.12：落库 parts 以服务端 done 携带的为准（与后端落库一致）；
-          // 服务端未带（旧版后端）时退回本地时序块
-          List<Map<String, dynamic>>? keepParts;
-          if (keepPartial) {
-            final raw = data['parts'];
-            if (raw is List && raw.isNotEmpty) {
-              keepParts = [
-                for (final p in raw)
-                  if (p is Map)
-                    {
-                      'kind': (p['kind'] ?? 'text').toString(),
-                      'text': (p['text'] ?? '').toString(),
-                      if (p['call'] is Map)
-                        'call': ToolCall.fromJson(
-                            Map<String, dynamic>.from(p['call'] as Map)),
-                    }
-              ];
-            } else if (_streamParts.isNotEmpty) {
-              keepParts = List.of(_streamParts);
-            }
+          // v1.4.13：核心修复——done 后不再 _selectConv 重取会话覆盖视图。
+          // 旧实现完成瞬间把「流式看到的内容」整体换成服务端重取结果，
+          // 表现为重新渲染、吞内容、完成与生成时显示不一致。现在直接把
+          // 同一份时序块落成消息：生成什么就是什么。
+          final rawParts = data['parts'];
+          List<Map<String, dynamic>>? finalParts;
+          if (rawParts is List && rawParts.isNotEmpty) {
+            finalParts = _convertServerParts(rawParts);
+          } else if (_streamParts.isNotEmpty) {
+            finalParts = List.of(_streamParts);
           }
+          final aiMsgId = (data['message_id'] ?? '').toString();
+          final serverText = (data['content'] ?? '').toString();
+          final bodyText = _pendingText.isNotEmpty ? _pendingText : serverText;
           setState(() {
             _genStatus = null;
             _sending = false;
             _genStart = null;
             _firstChunkAt = null;
-            if (keepPartial) {
-              // v1.4.9：partial 消息同样带计时统计（时长/速度来自本次实测）
+            if (_currentConv != null &&
+                (bodyText.isNotEmpty ||
+                    (finalParts ?? const []).isNotEmpty ||
+                    _pendingThinking.trim().isNotEmpty)) {
               _currentConv!.messages.add(ChatMessage(
-                id: 'local${DateTime.now().millisecondsSinceEpoch}',
+                id: aiMsgId.isNotEmpty
+                    ? aiMsgId
+                    : 'local${DateTime.now().millisecondsSinceEpoch}',
                 role: 'assistant',
-                content: _pendingText,
+                content: bodyText,
                 thinking:
                     _pendingThinking.trim().isEmpty ? null : _pendingThinking,
                 thinkingMs: _pendingThinkingMs,
                 toolCalls:
                     _pendingTools.isEmpty ? null : List.of(_pendingTools),
-                parts: keepParts,
+                parts: finalParts,
                 usage: TokenUsage(
                   promptTokens: _lastPromptTokens,
                   completionTokens: _lastCompletionTokens,
@@ -818,18 +826,22 @@ class _MainScreenState extends State<MainScreen> {
               ));
             }
             _pendingTools.clear();
-            _streamParts.clear(); // v1.4.12：流结束清时序块
-            if (targetConvId != null && targetConvId.isNotEmpty) {
-              _currentConvId ??= targetConvId;
-              _selectConv(targetConvId);
-              _pendingText = '';
-              _pendingThinking = '';
-            }
+            _streamParts.clear();
+            _pendingText = '';
+            _pendingThinking = '';
             _thinkingStartAt = null;
             _pendingThinkingMs = null;
-            _streamConvId = null; // v1.4.11：流结束
+            _streamConvId = null;
+            if (targetConvId != null && targetConvId.isNotEmpty) {
+              _currentConvId ??= targetConvId;
+            }
+            _saveCurrentStats();
           });
-          if (cancelled && !_stopNotified) _snack('已停止生成');
+          // 后台只对齐服务端消息 id（不动已显示的任何内容）
+          if (targetConvId != null && targetConvId.isNotEmpty) {
+            unawaited(_reconcileIds(targetConvId));
+          }
+          if (cancelled && !_stopNotified) _snack(tr('已停止生成'));
           _stopNotified = false;
           // 用量提醒阈值（设置页「Token统计」）：累计超过阈值时顶部气泡提醒一次
           _checkUsageWarn();
@@ -852,13 +864,13 @@ class _MainScreenState extends State<MainScreen> {
             _streamParts.clear(); // v1.4.12
             _streamConvId = null;
           });
-          TopToast.show(context,
-              '原会话生成失败：${(data['message'] ?? '未知错误').toString()}');
+          _snack(trParams('原会话生成失败：{p0}', {'p0': (data['message'] ?? tr('未知错误')).toString()}),
+              warn: true);
           return;
         }
         setState(() {
           // v1.2.1：错误不再伪装成状态条 —— 记到 _genError，由消息下方红框展示
-          _genError = (data['message'] ?? '未知错误').toString();
+          _genError = (data['message'] ?? tr('未知错误')).toString();
           _genStatus = null;
           _sending = false;
           _genStart = null;
@@ -877,6 +889,8 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Future<void> _selectConv(String id) async {
+    // v1.4.13：切换会话时先保存旧会话统计，再恢复目标会话的统计
+    if (_currentConvId != null && _currentConvId != id) _saveCurrentStats();
     try {
       final conv = await widget.api.getConversation(id);
       // v1.4.5：编辑重发的归档分支落库——新 user 消息 id 由服务端生成，
@@ -901,6 +915,7 @@ class _MainScreenState extends State<MainScreen> {
         _currentConvId = id;
         _currentConv = conv;
         _pendingText = '';
+        _applyStatsFor(id); // v1.4.13：统计随会话切换
       });
       // v1.4.8：恢复该对话自己记住的工作区绑定（每对话独立记忆）
       unawaited(_restoreConvWorkspace(id));
@@ -909,6 +924,47 @@ class _MainScreenState extends State<MainScreen> {
     } catch (e) {
       debugPrint('Select error: $e');
     }
+  }
+
+  /// v1.4.13：done 后**只**对齐服务端消息 id，不替换任何已显示内容。
+  /// 旧实现用 _selectConv 整会话重取，导致完成瞬间重新渲染并吞内容。
+  Future<void> _reconcileIds(String convId) async {
+    try {
+      final remote = await widget.api.getConversation(convId);
+      if (!mounted || _currentConvId != convId || _currentConv == null) return;
+      final r = remote.messages;
+      final l = _currentConv!.messages;
+      if (r.length < 2 || l.length < 2) return;
+      final rUser = r[r.length - 2];
+      final rAi = r[r.length - 1];
+      var lUser = l[l.length - 2];
+      var lAi = l[l.length - 1];
+      if (rUser.role != 'user' || rAi.role != 'assistant') return;
+      if (lUser.role != 'user' || lAi.role != 'assistant') return;
+      var changed = false;
+      if (lUser.id != rUser.id) {
+        lUser = lUser.copyWith(id: rUser.id);
+        l[l.length - 2] = lUser;
+        changed = true;
+      }
+      if (lAi.id != rAi.id) {
+        lAi = lAi.copyWith(id: rAi.id);
+        l[l.length - 1] = lAi;
+        changed = true;
+      }
+      // 编辑重发的归档分支：对齐真实 id 后再落库（保留 v1.4.5 语义）
+      if (lUser.branchSnapshots != null &&
+          lUser.branchSnapshots!.isNotEmpty) {
+        unawaited(widget.api.persistMessage(convId, lUser.id, {
+          'branch_snapshots': [
+            for (final b in lUser.branchSnapshots!)
+              [for (final m in b) m.toPersistJson()],
+          ],
+        }));
+      }
+      _pendingEditBranch = null;
+      if (changed) setState(() {});
+    } catch (_) {}
   }
 
   /// 分支切换：dir=-1 上一分支 / +1 下一分支（0 = 主分支，1..n = 归档分支）。
@@ -945,23 +1001,25 @@ class _MainScreenState extends State<MainScreen> {
 
   Future<void> _newChat() async {
     if (_isNewSession) {
-      _snack('当前已是新会话，先发条消息吧');
+      _snack(tr('当前已是新会话，先发条消息吧'));
       return;
     }
     try {
-      final conv = await widget.api.createConversation('新对话');
+      final conv = await widget.api.createConversation(tr('新对话'));
       if (!mounted) return;
       // 会话级统计基线：开启「新会话清零当前会话统计」时在此记基线
       widget.api.noteNewSession();
+      _saveCurrentStats(); // v1.4.13：保存旧会话统计
       setState(() {
         _conversations.insert(0, conv);
         _currentConvId = conv.id;
         _currentConv = conv;
         _pendingText = '';
+        _applyStatsFor(conv.id); // 新会话统计清零
       });
       if (Navigator.canPop(context)) Navigator.pop(context);
     } catch (e) {
-      if (mounted) _snack('创建失败: $e');
+      if (mounted) _snack(trParams('创建失败: {p0}', {'p0': e}));
     }
   }
 
@@ -982,15 +1040,10 @@ class _MainScreenState extends State<MainScreen> {
           ? _pendingText.length / (_lastTotalMs / 1000)
           : 0;
     });
-    _snack('已停止生成（已生成内容将保留）');
-    if (_currentConvId != null && widget.api.useRemote) {
-      // 兜底：等后端把 partial 落库后重取（done 事件正常时也会再刷一次）
-      Future.delayed(const Duration(milliseconds: 1200), () {
-        if (mounted && _currentConvId != null && !_sending) {
-          _selectConv(_currentConvId!);
-        }
-      });
-    }
+    _snack(tr('已停止生成（已生成内容将保留）'));
+    // v1.4.19：删除 1.2s 兜底重取——done(cancelled) 已把流式内容**本地固化**
+    // 成消息（生成到哪就是哪），旧兜底 _selectConv 会用服务端落库版本整体
+    // 重载视图，实测表现为「卡一下 → 重载 → 吞掉最后几条」（验收反馈）。
   }
 
   Future<void> _sendMessage() async {
@@ -1004,7 +1057,7 @@ class _MainScreenState extends State<MainScreen> {
         _pendingQueue.insert(editIdx.clamp(0, _pendingQueue.length), text);
         _inputCtrl.clear();
       });
-      _snack('已放回队列第 ${editIdx.clamp(0, _pendingQueue.length) + 1} 位');
+      _snack(trParams('已放回队列第 {p0} 位', {'p0': editIdx.clamp(0, _pendingQueue.length) + 1}));
       return;
     }
     // 正在回复中 → 加入待发送队列（当前回复完成后自动连发）
@@ -1012,14 +1065,14 @@ class _MainScreenState extends State<MainScreen> {
       // v1.4.11：会话隔离——队列条目会在回复完成后发进"当时的当前会话"，
       // 跨会话排队会把消息发到别的会话里，直接拦下
       if (_streamConvId != null && _streamConvId != _currentConvId) {
-        _snack('上一条回复仍在原会话生成中，请完成后再发送');
+        _snack(tr('上一条回复仍在原会话生成中，请完成后再发送'));
         return;
       }
       setState(() {
         _pendingQueue.add(text);
         _inputCtrl.clear();
       });
-      _snack('正在回复中，已加入待发送队列（第 ${_pendingQueue.length} 条）');
+      _snack(trParams('正在回复中，已加入待发送队列（第 {p0} 条）', {'p0': _pendingQueue.length}));
       return;
     }
     await _sendText(text, clearInput: true);
@@ -1037,8 +1090,8 @@ class _MainScreenState extends State<MainScreen> {
       // v1.2.0：诚实报错——后端没连接就明确说明，不本地模拟
       // v1.4.5：聊天页错误改走底部生成失败红框（_genError），不再用 toast
       final reason = widget.api.embeddedError != null
-          ? '内嵌后端启动失败，正在自动重试'
-          : '后端未连接，请到「设置 → 后端」检查';
+          ? tr('内嵌后端启动失败，正在自动重试')
+          : tr('后端未连接，请到「设置 → 后端」检查');
       setState(() => _genError = reason);
       // 队列有存货但主对话不通 → 暂停，等用户点「继续」
       if (_pendingQueue.isNotEmpty && mounted) {
@@ -1049,7 +1102,7 @@ class _MainScreenState extends State<MainScreen> {
 
     if (_currentConvId == null) {
       try {
-        final conv = await widget.api.createConversation('新对话');
+        final conv = await widget.api.createConversation(tr('新对话'));
         if (!mounted) return;
         setState(() {
           _conversations.insert(0, conv);
@@ -1057,7 +1110,7 @@ class _MainScreenState extends State<MainScreen> {
           _currentConv = conv;
         });
       } catch (e) {
-        if (mounted) setState(() => _genError = '创建对话失败: $e');
+        if (mounted) setState(() => _genError = trParams('创建对话失败: {p0}', {'p0': e}));
         return;
       }
     }
@@ -1093,7 +1146,7 @@ class _MainScreenState extends State<MainScreen> {
         _currentConv!.messages.add(localUserMsg!);
       }
       // v1.2.1：先显示「正在连接...」，收到上游首个事件后再转为「正在接收回复」
-      _genStatus = GenStatus(state: 'connecting', message: '正在连接...');
+      _genStatus = GenStatus(state: 'connecting', message: tr('正在连接...'));
       _genError = null; // 上一次的失败红框随新发送自动隐藏
       _genStart = DateTime.now();
       _firstChunkAt = null;
@@ -1136,7 +1189,7 @@ class _MainScreenState extends State<MainScreen> {
     }));
     if (_effectiveTerminalCfg()['downgraded_reason'] ==
         'termux_not_installed') {
-      _snack('Termux 未安装，AI 命令已改用内置终端执行');
+      _snack(tr('Termux 未安装，AI 命令已改用内置终端执行'));
     }
     _scrollToBottom(force: true);
   }
@@ -1225,7 +1278,52 @@ class _MainScreenState extends State<MainScreen> {
     });
   }
 
-  void _snack(String msg) => TopToast.show(context, msg);
+  /// v1.4.13：无权限时弹出授权引导框，而不是只提示「未授权」
+  Future<void> _askPermission(
+      String title, String message, VoidCallback openSettings) {
+    return showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppC.card,
+        title: Text(title,
+            style: TextStyle(fontSize: 15, color: AppC.fg)),
+        content: Text(message,
+            style:
+                TextStyle(fontSize: 12.5, height: 1.5, color: AppC.fgSoft)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(tr('取消'))),
+          TextButton(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                openSettings();
+              },
+              child: Text(tr('去授权'))),
+        ],
+      ),
+    );
+  }
+
+  void _snack(String msg, {bool warn = false}) {
+    // v1.4.19：页面正在生成消息时不弹 toast（顶部 toast 会挡住消息生成
+    // 框）——转为生成状态框下方的内联提示条：普通提示绿色、警告黄色，
+    // 6 秒自动消失（验收反馈）
+    if (_sending) {
+      setState(() {
+        _inlineNotices.removeWhere((n) => n['text'] == msg);
+        _inlineNotices.add({'text': msg, 'warn': warn, 'at': DateTime.now()});
+      });
+      Timer(const Duration(seconds: 6), () {
+        if (!mounted) return;
+        setState(() {
+          _inlineNotices.removeWhere((n) => n['text'] == msg);
+        });
+      });
+      return;
+    }
+    TopToast.show(context, msg);
+  }
 
   /// 累计用量达到设置页「Token统计 → 用量提醒阈值」时，顶部气泡提醒（每次启动一次）
   Future<void> _checkUsageWarn() async {
@@ -1238,7 +1336,7 @@ class _MainScreenState extends State<MainScreen> {
     final total = (st['total_tokens'] as num?)?.toInt() ?? 0;
     if (total >= threshold) {
       _usageWarnShown = true;
-      _snack('用量提醒：累计已用 $total tokens（阈值 $threshold）');
+      _snack(trParams('用量提醒：累计已用 {p0} tokens（阈值 {p1}）', {'p0': total, 'p1': threshold}));
     }
   }
 
@@ -1316,7 +1414,7 @@ class _MainScreenState extends State<MainScreen> {
                 foregroundColor: Colors.white,
                 padding: const EdgeInsets.symmetric(horizontal: 12),
               ),
-              child: const Text('重试', style: TextStyle(fontSize: 13)),
+              child: Text(tr('重试'), style: TextStyle(fontSize: 13)),
             ),
           ],
         ],
@@ -1347,7 +1445,7 @@ class _MainScreenState extends State<MainScreen> {
               FocusManager.instance.primaryFocus?.unfocus();
               _drawerKey.currentState?.openDrawer();
             },
-            tooltip: '对话列表',
+            tooltip: tr('对话列表'),
           ),
           Expanded(
             child: Column(
@@ -1355,7 +1453,7 @@ class _MainScreenState extends State<MainScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  _currentConv?.title ?? '新对话',
+                  _currentConv?.title ?? tr('新对话'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -1379,7 +1477,7 @@ class _MainScreenState extends State<MainScreen> {
                   color: _isNewSession ? Colors.grey[700] : null),
               visualDensity: VisualDensity.compact,
               onPressed: _newChat,
-              tooltip: _isNewSession ? '当前已是新会话' : '新对话（长按带内容新建）',
+              tooltip: _isNewSession ? tr('当前已是新会话') : tr('新对话（长按带内容新建）'),
             ),
           ),
           // 工作区（从三条杠释放）
@@ -1394,7 +1492,7 @@ class _MainScreenState extends State<MainScreen> {
               await _rememberConvWorkspace();
               unawaited(_refreshWorkspaceState());
             },
-            tooltip: '工作区',
+            tooltip: tr('工作区'),
           ),
           // 终端（从三条杠释放）
           IconButton(
@@ -1402,7 +1500,7 @@ class _MainScreenState extends State<MainScreen> {
             visualDensity: VisualDensity.compact,
             onPressed: () => Navigator.push(context, MaterialPageRoute(
                 builder: (_) => TerminalScreen(api: widget.api))),
-            tooltip: '终端',
+            tooltip: tr('终端'),
           ),
           // API Key 管理（Key 池状态已移至模型按钮边缘色）
           IconButton(
@@ -1415,14 +1513,14 @@ class _MainScreenState extends State<MainScreen> {
               MaterialPageRoute(
                   builder: (_) => GatewayScreen(api: widget.api)),
             ),
-            tooltip: '网关',
+            tooltip: tr('网关'),
           ),
           IconButton(
             icon: const Icon(Icons.settings_outlined, size: 20),
             visualDensity: VisualDensity.compact,
             onPressed: () => Navigator.push(context,
               MaterialPageRoute(builder: (_) => SettingsScreen(api: widget.api))),
-            tooltip: '设置',
+            tooltip: tr('设置'),
           ),
         ],
       ),
@@ -1453,8 +1551,8 @@ class _MainScreenState extends State<MainScreen> {
           Expanded(
             child: Text(
               red
-                  ? '后端未连接（内嵌启动失败：$embedErr）'
-                  : '连接后端中 / 重连中…',
+                  ? trParams('后端未连接（内嵌启动失败：{p0}）', {'p0': embedErr})
+                  : tr('连接后端中 / 重连中…'),
               style: TextStyle(
                   fontSize: 12,
                   color: red ? StatusColors.red : StatusColors.yellow),
@@ -1469,7 +1567,7 @@ class _MainScreenState extends State<MainScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
-            child: const Text('重试', style: TextStyle(fontSize: 12)),
+            child: Text(tr('重试'), style: TextStyle(fontSize: 12)),
           ),
         ],
       ),
@@ -1479,9 +1577,11 @@ class _MainScreenState extends State<MainScreen> {
   // === Message List ===
   Widget _buildMessageList() {
     // v1.2.1：状态条已移到输入框上方；这里在消息下方挂失败红框
-    if (_genError != null) {
+    // v1.4.19：生成中内联提示条（替代 toast）挂在红框上方
+    if (_genError != null || _inlineNotices.isNotEmpty) {
       return Column(children: [
         Expanded(child: _buildMessageListView()),
+        _buildInlineNotices(),
         _buildGenError(),
       ]);
     }
@@ -1496,7 +1596,7 @@ class _MainScreenState extends State<MainScreen> {
           children: [
             Icon(Icons.chat_bubble_outline, size: 56, color: Colors.grey[700]),
             const SizedBox(height: 12),
-            Text('选择一个对话或创建新对话',
+            Text(tr('选择一个对话或创建新对话'),
               style: TextStyle(fontSize: 13, color: Colors.grey[600])),
           ],
         ),
@@ -1647,7 +1747,7 @@ class _MainScreenState extends State<MainScreen> {
                         if (collapsed)
                           Padding(
                             padding: const EdgeInsets.only(top: 4),
-                            child: Text('双击展开',
+                            child: Text(tr('双击展开'),
                                 style: TextStyle(
                                     fontSize: 10, color: Colors.grey[600])),
                           ),
@@ -1668,13 +1768,13 @@ class _MainScreenState extends State<MainScreen> {
             ),
           // 快捷操作：复制 / 重发 / 编辑（v1.4.0：重发产生分支，锚点消息带切换器）
           Row(mainAxisSize: MainAxisSize.min, children: [
-            _miniAction(Icons.copy_all_outlined, '复制', () {
+            _miniAction(Icons.copy_all_outlined, tr('复制'), () {
               Clipboard.setData(ClipboardData(text: msg.content));
-              _snack('已复制');
+              _snack(tr('已复制'));
             }),
-            _miniAction(Icons.replay_outlined, '重发（分支）',
+            _miniAction(Icons.replay_outlined, tr('重发（分支）'),
                 () => _resendMessage(msg)),
-            _miniAction(Icons.edit_outlined, '编辑',
+            _miniAction(Icons.edit_outlined, tr('编辑'),
                 () => _editMessage(msg)),
             _buildBranchSwitch(msg),
           ]),
@@ -1732,11 +1832,11 @@ class _MainScreenState extends State<MainScreen> {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              _miniAction(Icons.copy_all_outlined, '复制', () {
+              _miniAction(Icons.copy_all_outlined, tr('复制'), () {
                 Clipboard.setData(ClipboardData(text: msg.content));
-                _snack('已复制');
+                _snack(tr('已复制'));
               }),
-              _miniAction(Icons.refresh, '重新生成',
+              _miniAction(Icons.refresh, tr('重新生成'),
                   () => _confirmRegenerate(msg)),
             ],
           ),
@@ -1762,7 +1862,7 @@ class _MainScreenState extends State<MainScreen> {
     if (total < 2) return const SizedBox.shrink();
     final cur = (_altViewIdx[msg.id] ?? 0) + 1;
     return Row(mainAxisSize: MainAxisSize.min, children: [
-      Text('版本 $cur/$total',
+      Text(trParams('版本 {p0}/{p1}', {'p0': cur, 'p1': total}),
           style: TextStyle(fontSize: 10.5, color: Colors.grey[500])),
       GestureDetector(
         onTap: () => _switchAlt(msg, -1),
@@ -1805,7 +1905,7 @@ class _MainScreenState extends State<MainScreen> {
           if (collapsed)
             Padding(
               padding: const EdgeInsets.only(top: 4),
-              child: Text('双击展开全部',
+              child: Text(tr('双击展开全部'),
                   style:
                       TextStyle(fontSize: 10, color: Colors.grey[600])),
             ),
@@ -1843,7 +1943,7 @@ class _MainScreenState extends State<MainScreen> {
       children: [
         for (final p in parts) ...[p, const SizedBox(height: 8)],
         if (collapsed)
-          Text('双击展开全部',
+          Text(tr('双击展开全部'),
               style: TextStyle(fontSize: 10, color: Colors.grey[600])),
       ],
     );
@@ -1948,14 +2048,10 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Widget _defaultAiAvatar() {
-    return Container(
-      width: 28, height: 28,
-      decoration: BoxDecoration(
-        gradient: Brand.logoGradient,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: const Icon(Icons.smart_toy, size: 15, color: Colors.white),
-    );
+    // v1.4.13：按模型名自动匹配品牌图标（gpt→OpenAI / claude→Claude /
+    // gemini→Gemini / deepseek→DeepSeek …），未命中回退首字母方块，
+    // 不再一律显示机器人图标。
+    return ModelIcon(name: _selectedModel ?? 'AGN', size: 28);
   }
 
   Widget _buildPendingItem() {
@@ -1989,93 +2085,97 @@ class _MainScreenState extends State<MainScreen> {
     );
   }
 
-  /// v1.4.12：把有序内容块（thinking/text/tool）渲染为 Widget 列表。
-  /// 相邻 tool 块合并为一张卡（同轮多调用）；思考卡只有"最后一块且仍在
-  /// 思考中"才实时计时，历史块显示定格时长。
-  /// [items] 元素：{'kind','text'} 或 {'kind':'tool','call':ToolCall}
-  /// （服务端 JSON 的 call 是 Map，[convertCalls] 时先转好）。
+  /// v1.4.18：按生成顺序**逐块穿插渲染**——思考卡、正文段、工具卡严格按
+  /// parts 时间序排列（连续同类块合并为一段）：思考→正文→工具→思考→正文…
+  /// 思考穿插在正文之间，不再全部堆进单个「过程」折叠卡（验收反馈：
+  /// 「应该思考-显示正文-调用工具-思考-…穿插在正文里，不是都显示在一起」）。
+  /// - 连续 thinking 合并为一个思考卡（末块无 ms 且 live 时显示计时动画）；
+  /// - 连续 text 合并为一段 Markdown（避免高速流式逐 delta 渲染卡顿）；
+  /// - tool 块渲染为独立工具卡（_ToolCallsCard），自然落在正文段之间。
   List<Widget> _streamPartWidgets(List<Map<String, dynamic>> items,
       {bool live = false, int? lastThinkingMs}) {
     final widgets = <Widget>[];
-    // 思考块的实时计时：最后一块是 thinking 且 live 时显示
-    var pendingThinkingIdx = -1;
-    if (live && items.isNotEmpty && items.last['kind'] == 'thinking') {
-      pendingThinkingIdx = items.length - 1;
-    }
+    var sawAny = false;
     var i = 0;
+    final lastIdx = items.length - 1;
     while (i < items.length) {
-      final p = items[i];
-      final kind = (p['kind'] ?? 'text').toString();
-      if (kind == 'tool') {
-        // 相邻工具合并一张卡
-        final group = <ToolCall>[];
-        while (i < items.length && items[i]['kind'] == 'tool') {
-          final c = items[i]['call'];
-          if (c is ToolCall) group.add(c);
+      final kind = (items[i]['kind'] ?? 'text').toString();
+      if (kind == 'thinking') {
+        // 收集连续思考块 → 一个思考卡
+        final buf = StringBuffer();
+        int? ms;
+        var isLive = false;
+        while (i < items.length &&
+            (items[i]['kind'] ?? 'text').toString() == 'thinking') {
+          final t = (items[i]['text'] ?? '').toString();
+          if (t.trim().isNotEmpty) {
+            buf.write(t);
+            if (items[i]['ms'] != null) {
+              ms = (items[i]['ms'] as num).toInt();
+              isLive = false;
+            } else if (live) {
+              // 无 ms 的思考块 = 仍在生成（仅流式；历史消息 ms 均已定格）
+              isLive = i == lastIdx;
+            }
+          }
           i++;
         }
-        if (group.isNotEmpty) {
-          widgets.add(_ToolCallsCard(calls: group));
-          widgets.add(const SizedBox(height: 8));
-        }
-        continue;
-      }
-      final text = ((p['text'] ?? '') as String).trim();
-      if (kind == 'thinking') {
-        if (text.isNotEmpty) {
+        if (buf.toString().trim().isNotEmpty) {
           widgets.add(_ThinkingCard(
-            text: text,
-            thinkingMs: i == pendingThinkingIdx ? lastThinkingMs : null,
-            live: i == pendingThinkingIdx,
-          ));
+              text: buf.toString(), thinkingMs: ms, live: isLive));
           widgets.add(const SizedBox(height: 8));
+          sawAny = true;
         }
+      } else if (kind == 'tool') {
+        final c = items[i]['call'];
+        if (c is ToolCall) {
+          widgets.add(_ToolCallsCard(calls: [c]));
+          widgets.add(const SizedBox(height: 8));
+          sawAny = true;
+        }
+        i++;
       } else {
-        // text 块：live 用气泡样式（含 loading 指示），历史直接 Markdown
-        if (live) {
-          widgets.add(_pendingTextChunk(((p['text'] ?? '') as String)));
-        } else if (text.isNotEmpty) {
-          widgets.add(_md(text));
+        // 收集连续正文块 → 一段 Markdown
+        final buf = StringBuffer();
+        while (i < items.length &&
+            (items[i]['kind'] ?? 'text').toString() == 'text') {
+          buf.write((items[i]['text'] ?? '').toString());
+          i++;
         }
-        widgets.add(const SizedBox(height: 8));
+        if (buf.toString().trim().isNotEmpty) {
+          widgets.add(_md(buf.toString()));
+          widgets.add(const SizedBox(height: 8));
+          sawAny = true;
+        }
       }
-      i++;
     }
-    if (widgets.isEmpty && live) {
-      // 尚无任何内容：显示 loading 占位
-      widgets.add(_pendingTextChunk(''));
+    if (!sawAny && live) {
+      // 尚无任何内容：只有一个极简 loading，不再显示浅色背景对话框
+      widgets.add(const Padding(
+        padding: EdgeInsets.symmetric(vertical: 4),
+        child: SizedBox(
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(strokeWidth: 2)),
+      ));
     }
     return widgets;
   }
 
-  /// 服务端 parts（JSON）→ 本地渲染格式（tool.call 转 ToolCall）
+  /// 服务端 parts（JSON）→ 本地渲染格式（tool.call 转 ToolCall，保留 ms）
   List<Map<String, dynamic>> _convertServerParts(List<dynamic> raw) => [
         for (final p in raw)
           if (p is Map)
             {
               'kind': (p['kind'] ?? 'text').toString(),
               'text': (p['text'] ?? '').toString(),
+              // v1.4.13：逐块思考时长（「已思考 x 秒」历史也能显示）
+              if (p['ms'] != null) 'ms': (p['ms'] as num).toInt(),
               if (p['call'] is Map)
                 'call': ToolCall.fromJson(
                     Map<String, dynamic>.from(p['call'] as Map)),
             }
       ];
-
-  Widget _pendingTextChunk(String text) {
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: AppC.card,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: text.isEmpty
-          ? const SizedBox(
-              width: 14,
-              height: 14,
-              child: CircularProgressIndicator(strokeWidth: 2))
-          : _md(text),
-    );
-  }
 
   // ============ 消息操作 ============
   /// v1.4.0：重发 = 真分支。
@@ -2090,7 +2190,7 @@ class _MainScreenState extends State<MainScreen> {
   Future<void> _resendMessage(ChatMessage msg) async {
     if (_sending) {
       setState(() => _pendingQueue.add(msg.content));
-      _snack('已加入待发送队列');
+      _snack(tr('已加入待发送队列'));
       return;
     }
     final conv = _currentConv;
@@ -2118,7 +2218,7 @@ class _MainScreenState extends State<MainScreen> {
       }
     });
     await _sendText(msg.content, resend: true);
-    _snack('已从该消息重新生成（旧内容归档为分支，可用 ‹ › 切换查看）');
+    _snack(tr('已从该消息重新生成（旧内容归档为分支，可用 ‹ › 切换查看）'));
   }
 
   /// v1.4.0：编辑 = 弹窗修改文字 → 该消息及其后全部归档为分支 → 重发修正后
@@ -2126,7 +2226,7 @@ class _MainScreenState extends State<MainScreen> {
   /// 编辑后的新消息挂归档分支（新消息 id 由服务端生成，分支为内存级显示）。
   Future<void> _editMessage(ChatMessage msg) async {
     if (_sending) {
-      _snack('正在生成中，请先停止或稍候');
+      _snack(tr('正在生成中，请先停止或稍候'));
       return;
     }
     final ctrl = TextEditingController(text: msg.content);
@@ -2134,23 +2234,23 @@ class _MainScreenState extends State<MainScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: Theme.of(ctx).colorScheme.surfaceContainer,
-        title: const Text('编辑消息', style: TextStyle(fontSize: 15)),
+        title: Text(tr('编辑消息'), style: TextStyle(fontSize: 15)),
         content: TextField(
           controller: ctrl,
           maxLines: null,
           autofocus: true,
           style: const TextStyle(fontSize: 13),
-          decoration: const InputDecoration(
-              hintText: '修改后保存，此消息及之后的内容会被替换（旧内容保留为分支）',
+          decoration: InputDecoration(
+              hintText: tr('修改后保存，此消息及之后的内容会被替换（旧内容保留为分支）'),
               isDense: true),
         ),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
+              child: Text(tr('取消'))),
           TextButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: Text('保存并重发',
+              child: Text(tr('保存并重发'),
                   style: TextStyle(color: Brand.primary))),
         ],
       ),
@@ -2158,7 +2258,7 @@ class _MainScreenState extends State<MainScreen> {
     if (ok != true) return;
     final newText = ctrl.text.trim();
     if (newText.isEmpty) {
-      _snack('内容为空，未修改');
+      _snack(tr('内容为空，未修改'));
       return;
     }
     // v1.4.5：去掉"内容未变化"检测（验收：编辑并重发不检测内容有没有变化，
@@ -2198,7 +2298,7 @@ class _MainScreenState extends State<MainScreen> {
     final quoted = '「$quote」\n';
     _inputCtrl.text = '$quoted${_inputCtrl.text}';
     _inputCtrl.selection = TextSelection.collapsed(offset: quoted.length);
-    _snack('已引用该消息');
+    _snack(tr('已引用该消息'));
   }
 
   /// v1.4.0：重新生成 = 真分支。旧回复及其后消息归档为分支，
@@ -2210,16 +2310,16 @@ class _MainScreenState extends State<MainScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: Theme.of(ctx).colorScheme.surfaceContainer,
-        title: const Text('重新生成这条回复？', style: TextStyle(fontSize: 15)),
-        content: const Text('该回复及其后的内容会归档为分支，并基于原问题重新生成（可用 ‹ › 切换查看）。',
+        title: Text(tr('重新生成这条回复？'), style: TextStyle(fontSize: 15)),
+        content: Text(tr('该回复及其后的内容会归档为分支，并基于原问题重新生成（可用 ‹ › 切换查看）。'),
             style: TextStyle(fontSize: 12, color: Colors.grey)),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
+              child: Text(tr('取消'))),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: Text('重新生成',
+            child: Text(tr('重新生成'),
                 style: TextStyle(color: Brand.primary)),
           ),
         ],
@@ -2239,7 +2339,7 @@ class _MainScreenState extends State<MainScreen> {
       }
     }
     if (userIdx == null) {
-      _snack('找不到对应的提问，无法重新生成');
+      _snack(tr('找不到对应的提问，无法重新生成'));
       return;
     }
     final userText = conv.messages[userIdx].content;
@@ -2262,22 +2362,22 @@ class _MainScreenState extends State<MainScreen> {
       }));
     });
     await _sendText(userText, resend: true);
-    _snack('已重新生成（旧回复归档为分支，可用 ‹ › 切换）');
+    _snack(tr('已重新生成（旧回复归档为分支，可用 ‹ › 切换）'));
   }
 
   /// 长按消息 → 右键菜单（经典风格）
   void _showMsgMenu(ChatMessage msg, Offset pos) {
     final isUser = msg.role == 'user';
     final items = <(String, String)>[
-      ('copy', '复制'),
-      if (isUser) ('resend', '重发') else ('regen', '重新生成'),
-      ('edit', '编辑'),
-      ('rollback', isUser ? '回滚到此处' : '回滚到此'),
-      ('delete', '删除'),
-      ('branch', '创建分支'),
-      ('summary', '生成总结'),
-      ('multiselect', '多选'),
-      if (!isUser) ('quote', '引用'),
+      ('copy', tr('复制')),
+      if (isUser) ('resend', tr('重发')) else ('regen', tr('重新生成')),
+      ('edit', tr('编辑')),
+      ('rollback', isUser ? tr('回滚到此处') : tr('回滚到此')),
+      ('delete', tr('删除')),
+      ('branch', tr('创建分支')),
+      ('summary', tr('生成总结')),
+      ('multiselect', tr('多选')),
+      if (!isUser) ('quote', tr('引用')),
     ];
     showMenu(
       context: context,
@@ -2305,7 +2405,7 @@ class _MainScreenState extends State<MainScreen> {
       switch (action) {
         case 'copy':
           Clipboard.setData(ClipboardData(text: msg.content));
-          _snack('已复制');
+          _snack(tr('已复制'));
         case 'resend':
           _resendMessage(msg);
         case 'regen':
@@ -2342,7 +2442,7 @@ class _MainScreenState extends State<MainScreen> {
       await widget.api.deleteMessage(conv.id, m.id);
     }
     setState(() => conv.messages.removeRange(idx + 1, conv.messages.length));
-    _snack('已回滚，此消息之后的内容已删除');
+    _snack(tr('已回滚，此消息之后的内容已删除'));
   }
 
   /// 创建分支：从该消息处分叉，复制前序消息到新会话并打开
@@ -2353,7 +2453,7 @@ class _MainScreenState extends State<MainScreen> {
     if (idx < 0) return;
     try {
       final branch =
-          await widget.api.createConversation('分支：${conv.title}');
+          await widget.api.createConversation(trParams('分支：{p0}', {'p0': conv.title}));
       for (final m in conv.messages.sublist(0, idx + 1)) {
         await widget.api.appendMessage(branch.id, m);
       }
@@ -2364,9 +2464,9 @@ class _MainScreenState extends State<MainScreen> {
         _currentConv = branch;
         _pendingText = '';
       });
-      _snack('已创建分支（含前 ${idx + 1} 条消息）');
+      _snack(trParams('已创建分支（含前 {p0} 条消息）', {'p0': idx + 1}));
     } catch (e) {
-      if (mounted) _snack('创建分支失败: $e');
+      if (mounted) _snack(trParams('创建分支失败: {p0}', {'p0': e}));
     }
   }
 
@@ -2374,7 +2474,7 @@ class _MainScreenState extends State<MainScreen> {
   Future<void> _summarizeConversation(ChatMessage msg) async {
     final conv = _currentConv;
     if (conv == null || conv.messages.isEmpty) {
-      _snack('会话为空，无法总结');
+      _snack(tr('会话为空，无法总结'));
       return;
     }
     final points = <String>[];
@@ -2385,10 +2485,10 @@ class _MainScreenState extends State<MainScreen> {
       points.add(c.length > 40 ? '${c.substring(0, 40)}…' : c);
       if (points.length >= 6) break;
     }
-    final content = '【对话总结】会话「${conv.title}」'
-        '（共 ${conv.messages.length} 条）：\n${points.join('\n')}';
-    final ok = await widget.api.addMemory(content, source: '对话总结');
-    _snack(ok ? '已生成总结并存入记忆库' : '总结保存失败（后端未连接）');
+    final content = trParams('【对话总结】会话「{p0}」', {'p0': conv.title}) +
+        trParams('（共 {p0} 条）：\n{p1}', {'p0': conv.messages.length, 'p1': points.join('\n')});
+    final ok = await widget.api.addMemory(content, source: tr('对话总结'));
+    _snack(ok ? tr('已生成总结并存入记忆库') : tr('总结保存失败（后端未连接）'));
   }
 
   /// 多选模式：批量复制 / 删除所选消息
@@ -2399,7 +2499,7 @@ class _MainScreenState extends State<MainScreen> {
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       child: Row(
         children: [
-          Text('已选 $n 条',
+          Text(trParams('已选 {p0} 条', {'p0': n}),
               style: TextStyle(fontSize: 12, color: AppC.fgSoft)),
           const Spacer(),
           TextButton(
@@ -2414,13 +2514,13 @@ class _MainScreenState extends State<MainScreen> {
                     if (picked.isEmpty) return;
                     Clipboard.setData(ClipboardData(
                         text: picked.map((m) => m.content).join('\n\n———\n\n')));
-                    _snack('已复制 $n 条消息');
+                    _snack(trParams('已复制 {p0} 条消息', {'p0': n}));
                   },
-            child: const Text('复制所选', style: TextStyle(fontSize: 12)),
+            child: Text(tr('复制所选'), style: TextStyle(fontSize: 12)),
           ),
           TextButton(
             onPressed: n == 0 ? null : () => _deleteSelectedMessages(),
-            child: Text('删除所选',
+            child: Text(tr('删除所选'),
                 style: TextStyle(fontSize: 12, color: AppC.err)),
           ),
           TextButton(
@@ -2428,7 +2528,7 @@ class _MainScreenState extends State<MainScreen> {
               _multiSelect = false;
               _selectedMsgIds.clear();
             }),
-            child: const Text('取消', style: TextStyle(fontSize: 12)),
+            child: Text(tr('取消'), style: TextStyle(fontSize: 12)),
           ),
         ],
       ),
@@ -2447,14 +2547,14 @@ class _MainScreenState extends State<MainScreen> {
       _selectedMsgIds.clear();
       if (_selectedMsgIds.isEmpty) _multiSelect = false;
     });
-    _snack('已删除 ${ids.length} 条消息');
+    _snack(trParams('已删除 {p0} 条消息', {'p0': ids.length}));
   }
 
   void _deleteMessage(ChatMessage msg) {
     if (_currentConvId == null) return;
     widget.api.deleteMessage(_currentConvId!, msg.id);
     setState(() => _currentConv!.messages.removeWhere((m) => m.id == msg.id));
-    _snack('已删除');
+    _snack(tr('已删除'));
   }
 
   // ================================================================
@@ -2473,10 +2573,10 @@ class _MainScreenState extends State<MainScreen> {
         ? (isNet ? AppC.errStrong : Color(0xFFFFC107))
         : Colors.grey[400]!;
     final text = switch (s.state) {
-      'connecting' => '正在连接...',
-      'summary' => '正在生成总结...',
-      'searching' => '正在联网搜索…',
-      _ => s.message ?? '正在接收回复',
+      'connecting' => tr('正在连接...'),
+      'summary' => tr('正在生成总结...'),
+      'searching' => tr('正在联网搜索…'),
+      _ => s.message ?? tr('正在接收回复'),
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
@@ -2502,6 +2602,49 @@ class _MainScreenState extends State<MainScreen> {
     );
   }
 
+  /// v1.4.19：生成中的内联提示条（替代 toast，绿=普通 / 黄=警告）
+  Widget _buildInlineNotices() {
+    if (_inlineNotices.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final n in _inlineNotices)
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            color: (n['warn'] as bool? ?? false)
+                ? const Color(0xFF4D3B12)
+                : const Color(0xFF12351E),
+            child: Row(
+              children: [
+                Icon(
+                  (n['warn'] as bool? ?? false)
+                      ? Icons.warning_amber_rounded
+                      : Icons.check_circle_outline,
+                  size: 14,
+                  color: (n['warn'] as bool? ?? false)
+                      ? const Color(0xFFF2C94C)
+                      : const Color(0xFF6FCF97),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text((n['text'] ?? '').toString(),
+                      style: TextStyle(
+                          fontSize: 11.5,
+                          height: 1.35,
+                          color: (n['warn'] as bool? ?? false)
+                              ? const Color(0xFFF2C94C)
+                              : const Color(0xFF9BE3B0))),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
   /// v1.2.1：生成失败红框（消息下方，挤满屏幕宽度）
   Widget _buildGenError() {
     final err = _genError;
@@ -2520,7 +2663,7 @@ class _MainScreenState extends State<MainScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text('消息生成失败',
+                Text(tr('消息生成失败'),
                     style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
@@ -2534,7 +2677,7 @@ class _MainScreenState extends State<MainScreen> {
           ),
           IconButton(
             icon: const Icon(Icons.close, size: 16, color: Colors.white),
-            tooltip: '关闭',
+            tooltip: tr('关闭'),
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
@@ -2600,8 +2743,8 @@ class _MainScreenState extends State<MainScreen> {
                               fontSize: 14, color: AppC.fg),
                           decoration: InputDecoration(
                             hintText: _attachmentPanelOpen
-                                ? '输入消息，可附带附件…'
-                                : '输入消息…',
+                                ? tr('输入消息，可附带附件…')
+                                : tr('输入消息…'),
                             hintStyle: TextStyle(
                                 color: Colors.grey[600], fontSize: 14),
                             contentPadding: const EdgeInsets.symmetric(
@@ -2621,7 +2764,7 @@ class _MainScreenState extends State<MainScreen> {
                               size: 17, color: AppC.fg2),
                           visualDensity: VisualDensity.compact,
                           padding: EdgeInsets.zero,
-                          tooltip: '全屏输入',
+                          tooltip: tr('全屏输入'),
                           onPressed: _openFullscreenInput,
                         ),
                       ),
@@ -2657,7 +2800,7 @@ class _MainScreenState extends State<MainScreen> {
                           // 搜索开关（思考深度左边）
                           _inputCornerIcon(
                             Icons.search,
-                            tip: _searchEnabled ? '搜索：已开启' : '搜索：已关闭',
+                            tip: _searchEnabled ? tr('搜索：已开启') : tr('搜索：已关闭'),
                             active: _searchEnabled,
                             onTap: () {
                               // v1.2.1：开关状态由图标高亮表达，不再弹提示
@@ -2670,7 +2813,7 @@ class _MainScreenState extends State<MainScreen> {
                             key: _effortBtnKey,
                             child: _inputCornerIcon(
                               Icons.psychology_outlined,
-                              tip: '思考深度：$_effortLevel',
+                              tip: trParams('思考深度：{p0}', {'p0': _effortLevel}),
                               active: _effortLevel != 'off',
                               onTap: _showEffortPanel,
                             ),
@@ -2679,7 +2822,7 @@ class _MainScreenState extends State<MainScreen> {
                           // 添加附件（发送左边）
                           _inputCornerIcon(
                             Icons.add_circle_outline,
-                            tip: '添加附件',
+                            tip: tr('添加附件'),
                             active: _attachmentPanelOpen,
                             onTap: () {
                               final opening = !_attachmentPanelOpen;
@@ -2732,8 +2875,8 @@ class _MainScreenState extends State<MainScreen> {
               const SizedBox(width: 6),
               Text(
                 _queuePaused
-                    ? '队列已暂停 · 待发送队列 ${_pendingQueue.length} 条'
-                    : '待发送队列 ${_pendingQueue.length} 条',
+                    ? trParams('队列已暂停 · 待发送队列 {p0} 条', {'p0': _pendingQueue.length})
+                    : trParams('待发送队列 {p0} 条', {'p0': _pendingQueue.length}),
                 style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
@@ -2742,7 +2885,7 @@ class _MainScreenState extends State<MainScreen> {
               ),
               const Spacer(),
               if (_queuePaused) ...[
-                Text('主对话已中断，不自动发送',
+                Text(tr('主对话已中断，不自动发送'),
                     style: TextStyle(
                         fontSize: 10, color: StatusColors.yellow)),
                 const SizedBox(width: 8),
@@ -2758,7 +2901,7 @@ class _MainScreenState extends State<MainScreen> {
                           color: StatusColors.yellow.withOpacity(0.5),
                           width: 0.8),
                     ),
-                    child: Text('继续',
+                    child: Text(tr('继续'),
                         style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.w600,
@@ -2787,9 +2930,9 @@ class _MainScreenState extends State<MainScreen> {
                             fontSize: 11, color: AppC.fgSoft)),
                   ),
                   const SizedBox(width: 8),
-                  _queueAction('编辑', () => _queueEdit(i)),
+                  _queueAction(tr('编辑'), () => _queueEdit(i)),
                   const SizedBox(width: 8),
-                  _queueAction('清除', () => _queueRemove(i),
+                  _queueAction(tr('清除'), () => _queueRemove(i),
                       color: AppC.err),
                 ],
               ),
@@ -2845,7 +2988,7 @@ class _MainScreenState extends State<MainScreen> {
       }
     } catch (e) {
       // v1.2.2：取消返回 null 不抛；抛出的都是真失败，必须可见
-      if (mounted) _snack('选择失败: $e');
+      if (mounted) _snack(trParams('选择失败: {p0}', {'p0': e}));
       return;
     }
     if (path == null || !mounted) return;
@@ -2859,29 +3002,29 @@ class _MainScreenState extends State<MainScreen> {
       try {
         bytes = await File(filePath).readAsBytes();
       } catch (e2) {
-        if (mounted) _snack('读取文件失败: $e2');
+        if (mounted) _snack(trParams('读取文件失败: {p0}', {'p0': e2}));
         return;
       }
     }
     String? stored;
     try {
-      stored = await widget.api.attachmentUpload(name ?? '附件', bytes);
+      stored = await widget.api.attachmentUpload(name ?? tr('附件'), bytes);
     } catch (e) {
       if (!mounted) return;
-      _snack('附件上传失败：$e');
+      _snack(trParams('附件上传失败：{p0}', {'p0': e}));
       return;
     }
     if (!mounted) return;
     setState(() {
       _attachments.add(_Attachment(
-          name: name ?? '附件',
+          name: name ?? tr('附件'),
           icon: kind,
           storedName: stored,
           isImage: isImage,
           localPath: path));
       _attachmentPanelOpen = false;
     });
-    _snack('附件已上传（${(bytes.length / 1024).toStringAsFixed(1)} KB）');
+    _snack(trParams('附件已上传（{p0} KB）', {'p0': (bytes.length / 1024).toStringAsFixed(1)}));
   }
 
   /// 输入盒内的小圆角图标钮（v0.6.0：整体调大一档）
@@ -2915,7 +3058,7 @@ class _MainScreenState extends State<MainScreen> {
   Widget _buildModelPickerButton() {
     final label = _selectedModel != null
         ? widget.api.modelLabel(_selectedModel!)
-        : '选择模型';
+        : tr('选择模型');
     return GestureDetector(
       onTap: _showModelPicker,
       child: Container(
@@ -2929,8 +3072,7 @@ class _MainScreenState extends State<MainScreen> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.smart_toy_outlined,
-                size: 15, color: Brand.primary),
+            ModelIcon(name: _selectedModel ?? label, size: 18),
             const SizedBox(width: 4),
             Flexible(
               child: Text(label,
@@ -2961,23 +3103,21 @@ class _MainScreenState extends State<MainScreen> {
           shrinkWrap: true,
           padding: const EdgeInsets.symmetric(vertical: 8),
           children: [
-            const Padding(
+            Padding(
               padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Text('选择模型',
+              child: Text(tr('选择模型'),
                   style: TextStyle(
                       fontSize: 14, fontWeight: FontWeight.bold)),
             ),
             for (final m in widget.api.models)
               ListTile(
                 dense: true,
-                leading: Icon(Icons.smart_toy_outlined,
-                    size: 18,
-                    color: m['on'] == true ? Brand.primary : Colors.grey[700]),
+                leading: ModelIcon(name: m['id'] as String, size: 22),
                 title: Text(widget.api.modelLabel(m['id'] as String),
                     style: const TextStyle(fontSize: 13)),
                 subtitle: Text(
-                    '上下文 ${((m['ctx'] as int) / 1000).toStringAsFixed(0)}k'
-                    ' · 输入 ¥${m['pIn']} · ${m['on'] == true ? '启用' : '禁用'}',
+                    trParams('上下文 {p0}k', {'p0': ((m['ctx'] as int) / 1000).toStringAsFixed(0)}) +
+                    trParams(' · 输入 ¥{p0} · {p1}', {'p0': m['pIn'], 'p1': m['on'] == true ? tr('启用') : tr('禁用')}),
                     style: TextStyle(fontSize: 10, color: Colors.grey[600])),
                 trailing: _selectedModel == m['id']
                     ? Icon(Icons.check,
@@ -2998,7 +3138,7 @@ class _MainScreenState extends State<MainScreen> {
   Widget _buildPersonaButton() {
     final p = _activePersona;
     final emoji = p != null ? (p['emoji'] as String) : '🤖';
-    final name = p != null ? (p['name'] as String) : '角色';
+    final name = p != null ? (p['name'] as String) : tr('角色');
     return GestureDetector(
       onTap: _showPersonaPicker,
       child: Container(
@@ -3041,9 +3181,9 @@ class _MainScreenState extends State<MainScreen> {
           shrinkWrap: true,
           padding: const EdgeInsets.symmetric(vertical: 8),
           children: [
-            const Padding(
+            Padding(
               padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Text('选择角色卡',
+              child: Text(tr('选择角色卡'),
                   style: TextStyle(
                       fontSize: 14, fontWeight: FontWeight.bold)),
             ),
@@ -3073,7 +3213,7 @@ class _MainScreenState extends State<MainScreen> {
             ListTile(
               dense: true,
               leading: Icon(Icons.add, size: 18, color: Brand.primary),
-              title: const Text('新建角色卡',
+              title: Text(tr('新建角色卡'),
                   style: TextStyle(fontSize: 13)),
               onTap: () {
                 Navigator.pop(ctx);
@@ -3084,7 +3224,7 @@ class _MainScreenState extends State<MainScreen> {
               dense: true,
               leading: const Icon(Icons.settings_outlined,
                   size: 18, color: Colors.grey),
-              title: const Text('管理角色卡',
+              title: Text(tr('管理角色卡'),
                   style: TextStyle(fontSize: 13)),
               onTap: () async {
                 Navigator.pop(ctx);
@@ -3119,7 +3259,7 @@ class _MainScreenState extends State<MainScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AppC.card,
-        title: const Text('新建角色卡', style: TextStyle(fontSize: 15)),
+        title: Text(tr('新建角色卡'), style: TextStyle(fontSize: 15)),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -3128,26 +3268,26 @@ class _MainScreenState extends State<MainScreen> {
                 controller: emojiCtrl,
                 maxLength: 2,
                 style: const TextStyle(fontSize: 20),
-                decoration: const InputDecoration(labelText: '头像 emoji'),
+                decoration: InputDecoration(labelText: tr('头像 emoji')),
               ),
               TextField(
                 controller: nameCtrl,
                 style: const TextStyle(fontSize: 14),
-                decoration: const InputDecoration(
-                    labelText: '角色名', hintText: '如：小雪'),
+                decoration: InputDecoration(
+                    labelText: tr('角色名'), hintText: tr('如：小雪')),
               ),
               TextField(
                 controller: descCtrl,
                 style: const TextStyle(fontSize: 14),
-                decoration: const InputDecoration(
-                    labelText: '一句话描述', hintText: '如：温柔耐心的编程助手'),
+                decoration: InputDecoration(
+                    labelText: tr('一句话描述'), hintText: tr('如：温柔耐心的编程助手')),
               ),
               TextField(
                 controller: promptCtrl,
                 maxLines: 4,
                 style: const TextStyle(fontSize: 14),
-                decoration: const InputDecoration(
-                    labelText: '系统提示词', hintText: '如：你是小雪，一位温柔耐心的编程助手。'),
+                decoration: InputDecoration(
+                    labelText: tr('系统提示词'), hintText: tr('如：你是小雪，一位温柔耐心的编程助手。')),
               ),
             ],
           ),
@@ -3155,7 +3295,7 @@ class _MainScreenState extends State<MainScreen> {
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('取消')),
+              child: Text(tr('取消'))),
           TextButton(
             onPressed: () async {
               final name = nameCtrl.text.trim();
@@ -3167,19 +3307,19 @@ class _MainScreenState extends State<MainScreen> {
                     : emojiCtrl.text.trim(),
                 desc: descCtrl.text.trim(),
                 prompt: promptCtrl.text.trim().isEmpty
-                    ? '你是$name。'
+                    ? trParams('你是{p0}。', {'p0': name})
                     : promptCtrl.text.trim(),
               );
               if (!mounted) return;
               Navigator.pop(ctx);
               if (p != null) {
                 setState(() => _activePersona = p);
-                _snack('角色卡「$name」已创建并启用');
+                _snack(trParams('角色卡「{p0}」已创建并启用', {'p0': name}));
               } else {
-                _snack('角色卡创建失败（后端未连接）');
+                _snack(tr('角色卡创建失败（后端未连接）'));
               }
             },
-            child: Text('创建',
+            child: Text(tr('创建'),
                 style: TextStyle(color: Brand.primary)),
           ),
         ],
@@ -3253,11 +3393,14 @@ class _MainScreenState extends State<MainScreen> {
         : _contextRatio < 0.8
             ? StatusColors.yellow
             : StatusColors.red;
+    // v1.4.13：新对话/当前没有任何消息时不显示发送按钮周围的轮廓
+    // （旧实现即使空会话也按「800 字符基线」画出一小段绿色圆环）
+    final showRing = _displayMessages.isNotEmpty || _sending;
 
     // 注意：不用 Tooltip（3.47 Tooltip 基于 OverlayPortal 延迟布局，
     // 测试环境首帧点击坐标会失效）；语义提示走 Semantics.tooltip。
     return Semantics(
-      tooltip: showStop ? '停止' : '发送（长按加入待发送队列）',
+      tooltip: showStop ? tr('停止') : tr('发送（长按加入待发送队列）'),
       button: true,
       child: GestureDetector(
         key: const ValueKey('sendButton'),
@@ -3268,10 +3411,12 @@ class _MainScreenState extends State<MainScreen> {
         child: Padding(
           padding: const EdgeInsets.all(2.5), // 圆环与按钮的边距
           child: CustomPaint(
-            painter: _ContextRingPainter(
-              ratio: _contextRatio,
-              color: ringColor,
-            ),
+            painter: showRing
+                ? _ContextRingPainter(
+                    ratio: _contextRatio,
+                    color: ringColor,
+                  )
+                : null,
             child: Container(
               width: 36, height: 36,
               decoration: BoxDecoration(shape: BoxShape.circle, color: bg),
@@ -3314,15 +3459,14 @@ class _MainScreenState extends State<MainScreen> {
         _pendingQueue.insert(0, text);
         _inputCtrl.clear();
       });
-      _snack('已插到队列第 1 位');
+      _snack(tr('已插到队列第 1 位'));
       return;
     }
     setState(() {
       _pendingQueue.add(text);
       _inputCtrl.clear();
     });
-    _snack('已加入待发送队列（第 ${_pendingQueue.length} 条），'
-        '将在当前回复完成后按序发送');
+    _snack(trParams('已加入待发送队列（第 {p0} 条），将在当前回复完成后按序发送', {'p0': _pendingQueue.length}));
     // 断网入队 → 显示「队列已暂停 + 继续」
     if (!_backendOnline || !_wsConnected) {
       setState(() => _queuePaused = true);
@@ -3333,9 +3477,9 @@ class _MainScreenState extends State<MainScreen> {
   /// 上方最近图片横滑（真实系统相册）。
   Widget _buildAttachmentPanel() {
     final options = <(IconData, String, String)>[
-      (Icons.camera_alt_outlined, '拍照', '使用相机拍摄照片'),
-      (Icons.image_outlined, '图片', '从相册选择图片'),
-      (Icons.insert_drive_file_outlined, '文件', '文档 / 代码 / 任意文件'),
+      (Icons.camera_alt_outlined, tr('拍照'), tr('使用相机拍摄照片')),
+      (Icons.image_outlined, tr('图片'), tr('从相册选择图片')),
+      (Icons.insert_drive_file_outlined, tr('文件'), tr('文档 / 代码 / 任意文件')),
     ];
     return Container(
       height: 300, // ≈ 输入法高度：面板顶起后正好占键盘位
@@ -3353,7 +3497,7 @@ class _MainScreenState extends State<MainScreen> {
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
             child: Row(
               children: [
-                Text('最近的图片',
+                Text(tr('最近的图片'),
                     style: TextStyle(fontSize: 11, color: Colors.grey[500])),
                 const Spacer(),
                 if (_recentImagesLoading)
@@ -3363,7 +3507,7 @@ class _MainScreenState extends State<MainScreen> {
                 if (!_recentImagesLoading && _recentImages.isEmpty)
                   GestureDetector(
                     onTap: _loadRecentImages,
-                    child: Text(_recentImagesTried ? '重新加载' : '加载相册',
+                    child: Text(_recentImagesTried ? tr('重新加载') : tr('加载相册'),
                         style: TextStyle(
                             fontSize: 11, color: Brand.primary)),
                   ),
@@ -3378,10 +3522,10 @@ class _MainScreenState extends State<MainScreen> {
                 ? Center(
                     child: Text(
                       _recentImagesLoading
-                          ? '正在读取相册…'
+                          ? tr('正在读取相册…')
                           : _recentImagesTried
-                              ? '未获取到相册图片（可授予权限后重试，或用下方「图片」选择）'
-                              : '点击右侧「加载相册」查看最近图片',
+                              ? tr('未获取到相册图片（可授予权限后重试，或用下方「图片」选择）')
+                              : tr('点击右侧「加载相册」查看最近图片'),
                       style: TextStyle(
                           fontSize: 11, color: Colors.grey[600]),
                     ),
@@ -3439,7 +3583,10 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   /// 加载系统相册最近图片（真实读取，需相册权限）
-  Future<void> _loadRecentImages() async {
+  /// v1.4.14：① Android 14「部分照片访问」(limited) 也视为可用；
+  /// ② 授权对话框从系统设置返回后自动重试一次（autoRetry 防循环弹框）；
+  /// ③ 聚合相册内容为空时逐相册回退；④ 空结果给出明确提示，不再静默。
+  Future<void> _loadRecentImages({bool autoRetry = false}) async {
     if (_recentImagesLoading) return;
     setState(() {
       _recentImagesLoading = true;
@@ -3450,7 +3597,17 @@ class _MainScreenState extends State<MainScreen> {
       if (!perm.isAuth) {
         if (mounted) {
           setState(() => _recentImagesLoading = false);
-          _snack('未获得相册权限，可改用下方「图片」按钮选择');
+          if (autoRetry) {
+            _snack(tr('相册权限未开启：请在系统设置的「权限」中允许访问照片'));
+            return;
+          }
+          // v1.4.13：无权限时弹出授权对话框，而不是只提示「未授权」
+          await _askPermission(
+            tr('需要相册权限'),
+            tr('读取系统相册需要相册/存储权限。请授权后重试，也可以改用下方「图片」按钮手动选择。'),
+            () => PhotoManager.openSetting(),
+          );
+          if (mounted) _loadRecentImages(autoRetry: true);
         }
         return;
       }
@@ -3471,16 +3628,29 @@ class _MainScreenState extends State<MainScreen> {
         setState(() => _recentImagesLoading = false);
         return;
       }
-      final list = await gallery.getAssetListPaged(page: 0, size: 30);
+      var list = await gallery.getAssetListPaged(page: 0, size: 30);
+      // v1.4.14：聚合相册列得出但内容为空（部分 ROM）→ 逐相册回退
+      if (list.isEmpty) {
+        final all =
+            await PhotoManager.getAssetPathList(type: RequestType.image);
+        for (final g in all) {
+          final l2 = await g.getAssetListPaged(page: 0, size: 30);
+          if (l2.isNotEmpty) {
+            list = l2;
+            break;
+          }
+        }
+      }
       if (!mounted) return;
       setState(() {
         _recentImages = list;
         _recentImagesLoading = false;
       });
+      if (list.isEmpty) _snack(tr('未读取到相册图片'));
     } catch (e) {
       if (mounted) {
         setState(() => _recentImagesLoading = false);
-        _snack('相册读取失败: $e');
+        _snack(trParams('相册读取失败: {p0}', {'p0': e}));
       }
     }
   }
@@ -3500,80 +3670,172 @@ class _MainScreenState extends State<MainScreen> {
         bytes = await file.readAsBytes();
       } catch (e) {
         if (!mounted) return;
-        _snack('图片读取失败：$e');
+        _snack(trParams('图片读取失败：{p0}', {'p0': e}));
         return;
       }
     }
     String? stored;
     try {
       stored = await widget.api
-          .attachmentUpload(name.isEmpty ? '图片' : name, bytes);
+          .attachmentUpload(name.isEmpty ? tr('图片') : name, bytes);
     } catch (e) {
       if (!mounted) return;
-      _snack('图片上传失败：$e');
+      _snack(trParams('图片上传失败：{p0}', {'p0': e}));
       return;
     }
     if (!mounted) return;
     setState(() {
       _attachments.add(_Attachment(
-          name: name.isEmpty ? '图片' : name,
+          name: name.isEmpty ? tr('图片') : name,
           icon: icon,
           storedName: stored,
           isImage: isImage,
           localPath: file.path));
       _attachmentPanelOpen = false;
     });
-    _snack('图片已上传（${(bytes.length / 1024).toStringAsFixed(1)} KB）');
+    _snack(trParams('图片已上传（{p0} KB）', {'p0': (bytes.length / 1024).toStringAsFixed(1)}));
   }
 
 
   Widget _buildAttachmentChips() {
-    return SizedBox(
-      height: 40,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
+    // v1.4.13：输入框上方**纵向**列表，一条一条列出，最多显示 5 条，
+    // 其余滚动查看；每条可删除、点击可预览。
+    const rowH = 36.0;
+    final visible = _attachments.length.clamp(0, 5);
+    final maxH = visible * rowH + 8.0;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 4, 10, 0),
+      decoration: BoxDecoration(
+        color: AppC.card2,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppC.border, width: 0.7),
+      ),
+      constraints: BoxConstraints(maxHeight: maxH),
+      child: ListView.builder(
+        shrinkWrap: true,
+        padding: const EdgeInsets.symmetric(vertical: 4),
         itemCount: _attachments.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 6),
         itemBuilder: (ctx, i) {
           final a = _attachments[i];
           final thumb = a.isImage && a.localPath != null
               ? ClipRRect(
-                  borderRadius: BorderRadius.circular(5),
+                  borderRadius: BorderRadius.circular(4),
                   child: Image.file(File(a.localPath!),
-                      width: 22, height: 22, fit: BoxFit.cover,
+                      width: 24,
+                      height: 24,
+                      fit: BoxFit.cover,
                       errorBuilder: (_, __, ___) =>
-                          Icon(a.icon, size: 13, color: Colors.grey[400])),
+                          Icon(a.icon, size: 15, color: Colors.grey[400])),
                 )
-              : Icon(a.icon, size: 13, color: Colors.grey[400]);
-          return Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            decoration: BoxDecoration(
-              color: const Color(0xFF242424),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
+              : Icon(a.icon, size: 15, color: Colors.grey[400]);
+          return SizedBox(
+            height: rowH,
+            child: InkWell(
+              onTap: () => _previewAttachment(a),
+              child: Row(children: [
+                const SizedBox(width: 8),
                 thumb,
-                const SizedBox(width: 4),
-                Text(a.name, style: TextStyle(fontSize: 11, color: Colors.grey[400])),
-                const SizedBox(width: 2),
-                // v1.2.1：移除叉的点击区扩大（此前 12px 图标太小难点中）
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(a.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style:
+                          TextStyle(fontSize: 11.5, color: AppC.fgSoft)),
+                ),
                 GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: () => setState(() => _attachments.remove(a)),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 6, vertical: 10),
-                    child:
-                        Icon(Icons.close, size: 14, color: Colors.grey[300]),
+                        horizontal: 8, vertical: 8),
+                    child: Icon(Icons.close,
+                        size: 14, color: Colors.grey[400]),
                   ),
                 ),
-              ],
+              ]),
             ),
           );
         },
+      ),
+    );
+  }
+
+  /// v1.4.13：点击附件预览（图片全屏、文本前 4KB、其他显示提示）
+  void _previewAttachment(_Attachment a) {
+    final p = a.localPath;
+    final f = (p == null) ? null : File(p);
+    String preview = '';
+    if (f != null && f.existsSync() && !a.isImage) {
+      try {
+        final bytes = f.readAsBytesSync();
+        if (!bytes.contains(0)) {
+          preview = utf8.decode(
+              bytes.length > 4000 ? bytes.sublist(0, 4000) : bytes,
+              allowMalformed: true);
+        }
+      } catch (_) {}
+    }
+    showDialog(
+      context: context,
+      builder: (_) => Dialog(
+        backgroundColor: AppC.card,
+        insetPadding: const EdgeInsets.all(16),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(children: [
+                Icon(a.icon, size: 16, color: Brand.secondary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(a.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: AppC.fg)),
+                ),
+                IconButton(
+                    icon: const Icon(Icons.close, size: 18),
+                    onPressed: () => Navigator.of(context).pop()),
+              ]),
+              const SizedBox(height: 8),
+              if (a.isImage && f != null && f.existsSync())
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                      maxHeight: MediaQuery.of(context).size.height * 0.6),
+                  child: InteractiveViewer(
+                      child: Image.file(f, fit: BoxFit.contain)),
+                )
+              else if (preview.isNotEmpty)
+                Container(
+                  constraints: const BoxConstraints(maxHeight: 360),
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                      color: AppC.card2,
+                      borderRadius: BorderRadius.circular(8)),
+                  child: SingleChildScrollView(
+                    child: SelectableText(preview,
+                        style: TextStyle(
+                            fontSize: 11,
+                            color: AppC.fgMono,
+                            fontFamily: 'monospace')),
+                  ),
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(tr('该附件暂不支持预览'),
+                      style:
+                          TextStyle(fontSize: 12, color: Colors.grey[500])),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -3717,7 +3979,7 @@ class _MainScreenState extends State<MainScreen> {
               child: FilledButton.icon(
                 onPressed: _newChat,
                 icon: const Icon(Icons.add, size: 18),
-                label: Text(_isNewSession ? '当前已是新会话' : '新对话'),
+                label: Text(_isNewSession ? tr('当前已是新会话') : tr('新对话')),
                 style: FilledButton.styleFrom(
                   minimumSize: const Size(double.infinity, 40),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -3728,7 +3990,7 @@ class _MainScreenState extends State<MainScreen> {
             ),
             Expanded(
               child: _conversations.isEmpty
-                ? Center(child: Text('没有对话记录',
+                ? Center(child: Text(tr('没有对话记录'),
                     style: TextStyle(color: Colors.grey[600], fontSize: 13)))
                 : ListView.builder(
                     padding: const EdgeInsets.symmetric(vertical: 4),
@@ -3773,18 +4035,18 @@ class _MainScreenState extends State<MainScreen> {
                 children: [
                   _drawerStripButton(
                     Icons.auto_awesome_outlined,
-                    '记忆库',
-                    '自动与手动记忆 · DevLog',
+                    tr('记忆库'),
+                    tr('自动与手动记忆 · DevLog'),
                     () => Navigator.push(context, MaterialPageRoute(
                         builder: (_) => MemoryScreen(api: widget.api))),
                   ),
                   const SizedBox(height: 6),
                   _drawerStripButton(
                     Icons.bug_report_outlined,
-                    '调试器',
+                    tr('调试器'),
                     // v1.4.1：进入真正的四 tab 调试器（权限/工作模式/电池/终端）
                     // ——旧入口误指 DebuggerScreen（日志页），与需求页混淆
-                    '权限 · 工作模式 · 电池 · 终端',
+                    tr('权限 · 工作模式 · 电池 · 终端'),
                     () => Navigator.push(context, MaterialPageRoute(
                         builder: (_) => DebugScreen(api: widget.api))),
                   ),
@@ -3805,7 +4067,7 @@ class _MainScreenState extends State<MainScreen> {
                       ),
                       onPressed: () => _showAboutDialog(),
                       icon: const Icon(Icons.info_outline, size: 15),
-                      label: const Text('关于', style: TextStyle(fontSize: 12)),
+                      label: Text(tr('关于'), style: TextStyle(fontSize: 12)),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -3819,7 +4081,7 @@ class _MainScreenState extends State<MainScreen> {
                       onPressed: () => Navigator.push(context,
                           MaterialPageRoute(builder: (_) => SettingsScreen(api: widget.api))),
                       icon: const Icon(Icons.settings_outlined, size: 15),
-                      label: const Text('设置', style: TextStyle(fontSize: 12)),
+                      label: Text(tr('设置'), style: TextStyle(fontSize: 12)),
                     ),
                   ),
                 ],
@@ -3886,16 +4148,13 @@ class _MainScreenState extends State<MainScreen> {
             ),
           ],
         ),
-        content: const Text(
-            'AGN Studios v1.1.0\n\n'
-            '自给自足的 AI 助手：Flutter 前端 + 进程内嵌真实后端（agn-server），\n'
-            '单 APK 即为完整可用应用，数据本地 JSON 持久化。\n\n'
-            'AGN Studios 原创 UI',
+        content: Text(
+            tr('AGN Studios v1.1.0\n\n自给自足的 AI 助手：Flutter 前端 + 进程内嵌真实后端（agn-server），\n单 APK 即为完整可用应用，数据本地 JSON 持久化。\n\nAGN Studios 原创 UI'),
             style: TextStyle(fontSize: 13, height: 1.6)),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: Text('关闭',
+              child: Text(tr('关闭'),
                   style: TextStyle(color: Brand.primary))),
         ],
       ),
@@ -3922,7 +4181,7 @@ class _MainScreenState extends State<MainScreen> {
             child: Row(children: [
               Icon(Icons.inventory_2_outlined, size: 16, color: AppC.fg),
               SizedBox(width: 10),
-              Text('归档', style: TextStyle(fontSize: 13, color: AppC.fg)),
+              Text(tr('归档'), style: TextStyle(fontSize: 13, color: AppC.fg)),
             ])),
         PopupMenuItem(
             value: 'branch',
@@ -3930,7 +4189,7 @@ class _MainScreenState extends State<MainScreen> {
             child: Row(children: [
               Icon(Icons.account_tree_outlined, size: 16, color: AppC.fg),
               SizedBox(width: 10),
-              Text('分支（复制当前对话）',
+              Text(tr('分支（复制当前对话）'),
                   style: TextStyle(fontSize: 13, color: AppC.fg)),
             ])),
         PopupMenuItem(
@@ -3939,7 +4198,7 @@ class _MainScreenState extends State<MainScreen> {
             child: Row(children: [
               Icon(Icons.delete_outline, size: 16, color: AppC.err),
               SizedBox(width: 10),
-              Text('删除', style: TextStyle(fontSize: 13, color: AppC.err)),
+              Text(tr('删除'), style: TextStyle(fontSize: 13, color: AppC.err)),
             ])),
       ],
     ).then((action) async {
@@ -3951,21 +4210,21 @@ class _MainScreenState extends State<MainScreen> {
           setState(() {
             _conversations[_conversations.indexOf(c)] = c.copyWith(group: '归档');
           });
-          _snack('已归档（侧滑栏列表已隐藏）');
+          _snack(tr('已归档（侧滑栏列表已隐藏）'));
           break;
         case 'branch':
           try {
             final full = await widget.api.getConversation(c.id);
             final branch =
-                await widget.api.createConversation('分支：${c.title}');
+                await widget.api.createConversation(trParams('分支：{p0}', {'p0': c.title}));
             for (final m in full.messages) {
               await widget.api.appendMessage(branch.id, m);
             }
             if (!mounted) return;
             await _loadData();
-            _snack('已复制当前对话为新分支');
+            _snack(tr('已复制当前对话为新分支'));
           } catch (e) {
-            _snack('分支创建失败: $e');
+            _snack(trParams('分支创建失败: {p0}', {'p0': e}));
           }
           break;
         case 'delete':
@@ -3973,16 +4232,16 @@ class _MainScreenState extends State<MainScreen> {
             context: context,
             builder: (ctx) => AlertDialog(
               backgroundColor: AppC.card,
-              title: const Text('删除对话？', style: TextStyle(fontSize: 15)),
-              content: Text('「${c.title}」将被永久删除，不可恢复。',
+              title: Text(tr('删除对话？'), style: TextStyle(fontSize: 15)),
+              content: Text(trParams('「{p0}」将被永久删除，不可恢复。', {'p0': c.title}),
                   style: const TextStyle(fontSize: 12, color: Colors.grey)),
               actions: [
                 TextButton(
                     onPressed: () => Navigator.pop(ctx, false),
-                    child: const Text('取消')),
+                    child: Text(tr('取消'))),
                 TextButton(
                     onPressed: () => Navigator.pop(ctx, true),
-                    child: Text('删除',
+                    child: Text(tr('删除'),
                         style: TextStyle(color: AppC.err))),
               ],
             ),
@@ -3995,7 +4254,7 @@ class _MainScreenState extends State<MainScreen> {
             _currentConvId = null;
             _currentConv = null;
           }
-          _snack('已删除');
+          _snack(tr('已删除'));
           break;
       }
     });
@@ -4061,7 +4320,7 @@ class _RecentImageTileState extends State<_RecentImageTile> {
       if (file == null) {
         // originBytes 是唯一跨 ROM 稳定的字节源（loadAsync 在 3.12 已移除）
         final bytes = await widget.asset.originBytes;
-        if (bytes == null) throw Exception('无法读取图片数据（相册权限或文件已移动）');
+        if (bytes == null) throw Exception(tr('无法读取图片数据（相册权限或文件已移动）'));
         final tmp = File(
             '${Directory.systemTemp.path}/agn-pick-${DateTime.now().millisecondsSinceEpoch}.jpg');
         await tmp.writeAsBytes(bytes);
@@ -4071,7 +4330,7 @@ class _RecentImageTileState extends State<_RecentImageTile> {
       await widget.onPicked(file);
     } catch (e) {
       if (mounted) {
-        TopToast.show(context, '图片添加失败: $e');
+        TopToast.show(context, trParams('图片添加失败: {p0}', {'p0': e}));
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -4242,7 +4501,7 @@ class _EffortPanelState extends State<_EffortPanel> {
               children: [
                 Icon(Icons.bolt, size: 16, color: Brand.primary),
                 const SizedBox(width: 6),
-                const Text('推理等级',
+                Text(tr('推理等级'),
                     style: TextStyle(
                         fontSize: 13, fontWeight: FontWeight.bold)),
                   const SizedBox(width: 8),
@@ -4288,7 +4547,7 @@ class _EffortPanelState extends State<_EffortPanel> {
                     Icon(Icons.bolt,
                         size: 12, color: AppC.warn),
                     const SizedBox(width: 5),
-                    Text('最近生成 ${widget.tps.toStringAsFixed(1)} tok/s',
+                    Text(trParams('最近生成 {p0} tok/s', {'p0': widget.tps.toStringAsFixed(1)}),
                         style: TextStyle(
                             fontSize: 11, color: AppC.warn)),
                   ],
@@ -4336,7 +4595,7 @@ class _EffortPanelState extends State<_EffortPanel> {
                             ? AppC.warn
                             : Colors.grey[600]),
                     const SizedBox(width: 3),
-                    Text('闪电',
+                    Text(tr('闪电'),
                         style: TextStyle(
                             fontSize: 10,
                             color: _lightning
@@ -4356,26 +4615,26 @@ class _EffortPanelState extends State<_EffortPanel> {
   String get _desc {
     final parts = <String>[];
     if (!widget.supported) {
-      parts.add('当前模型不支持推理等级，可调节但不会随请求发送。');
+      parts.add(tr('当前模型不支持推理等级，可调节但不会随请求发送。'));
     }
     if (_levels[_idx] == 'off') {
-      parts.add('关闭：不发送推理等级，模型按默认行为响应（思考按钮熄灭）。');
+      parts.add(tr('关闭：不发送推理等级，模型按默认行为响应（思考按钮熄灭）。'));
     } else {
       switch (_levels[_idx]) {
         case 'max':
-          parts.add('max：最高档深推理，验收标准先行、证据先于断言。');
+          parts.add(tr('max：最高档深推理，验收标准先行、证据先于断言。'));
         case 'xhigh':
-          parts.add('xhigh：接近上限的深推理，长链任务。');
+          parts.add(tr('xhigh：接近上限的深推理，长链任务。'));
         case 'high':
-          parts.add('high：深度推理，适合复杂问题。');
+          parts.add(tr('high：深度推理，适合复杂问题。'));
         case 'medium':
-          parts.add('medium：均衡模式（默认）。');
+          parts.add(tr('medium：均衡模式（默认）。'));
         default:
-          parts.add('low：快速响应，轻量任务。');
+          parts.add(tr('low：快速响应，轻量任务。'));
       }
     }
     if (_lightning) {
-      parts.add('闪电模式：父 agent 只做编排，活全部派给子代理（约 15× token）。');
+      parts.add(tr('闪电模式：父 agent 只做编排，活全部派给子代理（约 15× token）。'));
     }
     return parts.join(' ');
   }
@@ -4472,7 +4731,9 @@ class _EnergySliderPainter extends CustomPainter {
 class _ThinkingCard extends StatefulWidget {
   final String text;
   final int? thinkingMs; // 实测思考耗时（无则隐藏时长）
-  final bool live; // 生成中：无时长时每秒实时跳动显示已思考秒数
+  // v1.4.18：思考进行中（流式）——标题显示「思考中 · x 秒」并每秒刷新；
+  // 结束后由父级传入定格 ms 自动转静态。
+  final bool live;
   const _ThinkingCard({required this.text, this.thinkingMs, this.live = false});
 
   @override
@@ -4481,21 +4742,15 @@ class _ThinkingCard extends StatefulWidget {
 
 class _ThinkingCardState extends State<_ThinkingCard> {
   bool _open = false;
-  Timer? _tick;
-  late final DateTime _start = DateTime.now(); // 卡片创建≈思考开始
+  Timer? _tick; // v1.4.18：live 计时驱动（上游不吐 token 时时间也在走）
+  late final DateTime _liveStart = DateTime.now();
 
   @override
   void initState() {
     super.initState();
-    // v1.4.8：生成中的思考卡每秒刷新一次标题（实时显示已思考秒数）；
-    // 拿到实测时长（思考结束）即停表定格。
-    if (widget.live && widget.thinkingMs == null) {
+    if (widget.live) {
       _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (mounted && widget.thinkingMs == null) {
-          setState(() {});
-        } else {
-          _tick?.cancel();
-        }
+        if (mounted) setState(() {});
       });
     }
   }
@@ -4503,7 +4758,11 @@ class _ThinkingCardState extends State<_ThinkingCard> {
   @override
   void didUpdateWidget(covariant _ThinkingCard old) {
     super.didUpdateWidget(old);
-    if (widget.thinkingMs != null) _tick?.cancel();
+    // 思考结束（live → 静态）：停表
+    if (!widget.live && _tick != null) {
+      _tick!.cancel();
+      _tick = null;
+    }
   }
 
   @override
@@ -4512,10 +4771,25 @@ class _ThinkingCardState extends State<_ThinkingCard> {
     super.dispose();
   }
 
+  /// v1.4.19：取文本最后 [n] 行（思考流式时自动跟随最新内容）
+  String _tailLines(String text, int n) {
+    final lines = text.split('\n');
+    return lines.length <= n ? text : lines.sublist(lines.length - n).join('\n');
+  }
+
   @override
   Widget build(BuildContext context) {
     final ms = widget.thinkingMs;
     final seconds = ms == null ? null : (ms / 1000);
+    final title = widget.live
+        ? trParams('思考中 · {p0} 秒',
+            {'p0': DateTime.now().difference(_liveStart).inSeconds})
+        : seconds != null
+            ? trParams('思考（用时 {p0} 秒）', {
+                'p0':
+                    seconds < 10 ? seconds.toStringAsFixed(1) : seconds.round()
+              })
+            : tr('思考');
     return Container(
       width: double.infinity,
       decoration: BoxDecoration(
@@ -4536,12 +4810,7 @@ class _ThinkingCardState extends State<_ThinkingCard> {
                   Icon(Icons.psychology_outlined,
                       size: 13, color: Brand.secondary),
                   const SizedBox(width: 6),
-                  Text(
-                      seconds != null
-                          ? '思考（用时 ${seconds < 10 ? seconds.toStringAsFixed(1) : seconds.round()} 秒）'
-                          : widget.live
-                              ? '思考中 · ${DateTime.now().difference(_start).inSeconds} 秒'
-                              : '思考',
+                  Text(title,
                       style: const TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
@@ -4558,11 +4827,15 @@ class _ThinkingCardState extends State<_ThinkingCard> {
               ),
             ),
           ),
-          if (_open)
+          if (widget.live || _open)
             Padding(
               padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
               child: Text(
-                widget.text,
+                // v1.4.19：思考进行中默认自动展开**最后五行**（滚动跟随最新
+                // 思考），点击标题切换为完整全文；结束后回到默认折叠态
+                widget.live && !_open
+                    ? _tailLines(widget.text, 5)
+                    : widget.text,
                 style: TextStyle(
                     fontSize: 12,
                     height: 1.5,
@@ -4619,7 +4892,7 @@ class _ToolCallsCardState extends State<_ToolCallsCard> {
                 Icon(Icons.build_outlined,
                     size: 13, color: Brand.primaryDeep),
                 const SizedBox(width: 6),
-                Text('工具调用(${calls.length})',
+                Text(trParams('工具调用({p0})', {'p0': calls.length}),
                     style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w600,
@@ -4693,4 +4966,19 @@ class _ToolCallsCardState extends State<_ToolCallsCard> {
       ),
     );
   }
+}
+
+class _GenStats {
+  final int promptTokens;
+  final int completionTokens;
+  final int ttftMs;
+  final int totalMs;
+  final double tps;
+  const _GenStats({
+    required this.promptTokens,
+    required this.completionTokens,
+    required this.ttftMs,
+    required this.totalMs,
+    required this.tps,
+  });
 }

@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import '../services/agn_api.dart';
 import '../services/brand.dart';
 import '../services/agn_theme.dart';
+import '../l10n/app_strings.dart';
 
 class _TermLine {
   final String text;
@@ -107,10 +108,10 @@ class _TerminalScreenState extends State<TerminalScreen>
     final remote = widget.api.useRemote;
     s.lines.add(_TermLine(
         remote
-            ? 'AGN Studios Terminal — 已连接 agn-server（命令真实执行，工作目录 = $_cwd）'
-            : 'AGN Studios Terminal — 后端未连接：命令无法执行，请到「设置 → 后端」检查',
+            ? trParams('AGN Studios Terminal — 已连接 agn-server（命令真实执行，工作目录 = {p0}）', {'p0': _cwd})
+            : tr('AGN Studios Terminal — 后端未连接：命令无法执行，请到「设置 → 后端」检查'),
         color: remote ? AppC.ok : AppC.err));
-    s.lines.add(_TermLine('输入 clear 清屏；命令历史用 ↑ / ↓ 切换\n'));
+    s.lines.add(_TermLine(tr('输入 clear 清屏；命令历史用 ↑ / ↓ 切换\n')));
   }
 
   @override
@@ -233,20 +234,20 @@ class _TerminalScreenState extends State<TerminalScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AppC.card,
-        title: const Text('重命名终端窗口', style: TextStyle(fontSize: 15)),
+        title: Text(tr('重命名终端窗口'), style: TextStyle(fontSize: 15)),
         content: TextField(
           controller: ctrl,
           autofocus: true,
           style: const TextStyle(fontSize: 13),
-          decoration: const InputDecoration(labelText: '窗口名称'),
+          decoration: InputDecoration(labelText: tr('窗口名称')),
         ),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('取消')),
+              child: Text(tr('取消'))),
           TextButton(
             onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            child: Text('确定', style: TextStyle(color: Brand.primary)),
+            child: Text(tr('确定'), style: TextStyle(color: Brand.primary)),
           ),
         ],
       ),
@@ -281,12 +282,12 @@ class _TerminalScreenState extends State<TerminalScreen>
           actions: [
             // 新建终端按钮（移到清屏左边）
             IconButton(
-              tooltip: '新建终端',
+              tooltip: tr('新建终端'),
               icon: Icon(Icons.add, size: 20, color: Brand.primary),
               onPressed: _addTab,
             ),
             IconButton(
-              tooltip: '清屏',
+              tooltip: tr('清屏'),
               icon: const Icon(Icons.cleaning_services_outlined, size: 18),
               onPressed: () => setState(() => _cur.lines.clear()),
             ),
@@ -367,9 +368,9 @@ class _TerminalScreenState extends State<TerminalScreen>
                         fontFamily: 'monospace',
                       ),
                       cursorColor: _promptColor,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         isDense: true,
-                        hintText: '输入命令…',
+                        hintText: tr('输入命令…'),
                         hintStyle: TextStyle(
                             color: Color(0xFF555555), fontSize: 12.5),
                         border: InputBorder.none,
@@ -379,13 +380,13 @@ class _TerminalScreenState extends State<TerminalScreen>
                     ),
                   ),
                   IconButton(
-                    tooltip: '上一条命令',
+                    tooltip: tr('上一条命令'),
                     icon: const Icon(Icons.arrow_upward, size: 15),
                     color: _cur.busy ? Colors.grey[800] : AppC.fg3,
                     onPressed: _cur.busy ? null : _historyPrev,
                   ),
                   IconButton(
-                    tooltip: '下一条命令',
+                    tooltip: tr('下一条命令'),
                     icon: const Icon(Icons.arrow_downward, size: 15),
                     color: _cur.busy ? Colors.grey[800] : AppC.fg3,
                     onPressed: _cur.busy ? null : _historyNext,

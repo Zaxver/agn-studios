@@ -84,6 +84,23 @@ class ChatMessage {
     this.parts,
   });
 
+  /// v1.4.13：仅替换 id 用（done 后对齐服务端消息 id，不重渲染、不吞内容）
+  ChatMessage copyWith({String? id, List<Map<String, dynamic>>? parts}) => ChatMessage(
+        id: id ?? this.id,
+        role: role,
+        content: content,
+        toolCalls: toolCalls,
+        toolCallId: toolCallId,
+        usage: usage,
+        timestamp: timestamp,
+        thinking: thinking,
+        thinkingMs: thinkingMs,
+        attachments: attachments,
+        alts: alts,
+        branchSnapshots: branchSnapshots,
+        parts: parts ?? this.parts,
+      );
+
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
     return ChatMessage(
       id: json['id'] ?? '',
@@ -109,7 +126,17 @@ class ChatMessage {
               .toList())
           .toList(),
       parts: (json['parts'] as List?)
-          ?.map((p) => Map<String, dynamic>.from(p as Map))
+          ?.map((p) {
+            final m = Map<String, dynamic>.from(p as Map);
+            // v1.4.18：tool 块的 call 必须转 ToolCall——旧实现保持 Map，
+            // 历史重取后渲染端 `is ToolCall` 判定失败，工具卡静默消失
+            //（生成失败重取后「已生成内容被吞」的根因之一）
+            if (m['call'] is Map) {
+              m['call'] = ToolCall.fromJson(
+                  Map<String, dynamic>.from(m['call'] as Map));
+            }
+            return m;
+          })
           .toList(),
     );
   }
@@ -187,6 +214,18 @@ class ToolCall {
       at: (json['at'] as num?)?.toInt(),
     );
   }
+
+  /// v1.4.18：序列化（parts 落库本地持久化时 jsonEncode 需要——
+  /// 旧实现 ToolCall 无 toJson，jsonEncode(parts) 直接抛
+  /// JsonUnsupportedObjectError，本地持久化静默失败）
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'arguments': arguments,
+        if (result != null) 'output': result,
+        if (success != null) 'success': success,
+        if (at != null) 'at': at,
+      };
 }
 
 class TokenUsage {

@@ -12,6 +12,7 @@ import 'services/agn_theme.dart';
 import 'services/brand.dart';
 import 'screens/main_screen.dart';
 import 'screens/oobe_screen.dart';
+import 'l10n/app_strings.dart';
 
 Future<void> main() async {
   HttpOverrides.global = _MyHttpOverrides();
@@ -128,15 +129,20 @@ class _AgnAppState extends State<AgnApp> {
             final showSplash = _checkingOobe || (!_oobeCompleted ? false : !ready);
             // v1.4.0：语言设置可点——English 切换 MaterialApp locale
             final langCode = (general['language_code'] ?? 'zh') as String;
+            // v1.4.13：业务文案本地化开关——configRevision 变更会重建
+            // MaterialApp 及其子树，tr() 随即按新 locale 返回英文。
+            AgnStrings.locale =
+                (langCode == 'en' || langCode == 'ja') ? langCode : 'zh';
             final locale = switch (langCode) {
               'en' => const Locale('en'),
+              'ja' => const Locale('ja'),
               _ => const Locale('zh'),
             };
             return MaterialApp(
               title: 'AGN Studios',
               debugShowCheckedModeBanner: false,
               locale: locale,
-              supportedLocales: const [Locale('zh'), Locale('en')],
+              supportedLocales: const [Locale('zh'), Locale('en'), Locale('ja')],
               localizationsDelegates: const [
                 GlobalMaterialLocalizations.delegate,
                 GlobalWidgetsLocalizations.delegate,
@@ -207,7 +213,7 @@ class _SplashGateState extends State<_SplashGate> {
                       color: Colors.white)),
             ),
             const SizedBox(height: 12),
-            Text('内嵌后端启动中…',
+            Text(tr('内嵌后端启动中…'),
                 style: TextStyle(fontSize: 12, color: Colors.grey[500])),
           ],
         ),

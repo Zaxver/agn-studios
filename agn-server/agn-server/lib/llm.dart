@@ -197,7 +197,7 @@ class LlmService {
         status = 'invalid';
         cd = 30;
       } else if (retryAfter != null && int.tryParse(retryAfter) != null) {
-        cd = int.parse(retryAfter).clamp(1, 900);
+        cd = int.parse(retryAfter);
       } else {
         cd = ((key['cdDur'] ?? globalCd) as num).toInt();
       }
@@ -208,6 +208,9 @@ class LlmService {
     } else {
       cd = globalCd;
     }
+    // v1.4.17：冷却时长统一钳制 1~3600 秒——per-key cdDur（Key 详情可编辑）
+    // 旧实现无上限，曾被填成巨值导致「一冷却就冷却 21 亿秒」。
+    cd = cd.clamp(1, 3600);
     key['status'] = status;
     key['cdDur'] = cd;
     key['cdUntil'] = DateTime.now().millisecondsSinceEpoch + cd * 1000;
@@ -464,6 +467,16 @@ class LlmService {
         .where((m) => m['id'] == model)
         .map(_cfgMap)
         .firstOrNull;
+    // v1.4.15：模型禁用真实生效（设置 → 模型设置 的开关）——
+    // 目录内 on==false 的模型直接报错，不再路由（此前后端不消费 on 字段）
+    if (modelInfo != null && modelInfo['on'] == false) {
+      onEvent({
+        'type': 'error',
+        'message': '模型「$model」已被禁用。请在 设置 → 模型设置 中重新启用，'
+            '或更换其他模型继续对话。',
+      });
+      return;
+    }
     // v1.4.5：无提供商/无模型目录时不再硬编码"网关"（验收：提示文案
     // 不应显示不存在的提供商）——提供商列表为空时用空串，错误文案随之分流
     final provName = (modelInfo?['prov'] ??
@@ -478,6 +491,31 @@ class LlmService {
     Object? lastErr;
     var netAttempt = 0; // 网络类失败重试计数（不换 Key）
     DateTime? first429At; // v1.4.0：IP 限流检测锚点
+    var holdWaited = 0; // v1.4.17：无可用 Key 等待秒数（状态条展示）
+    var totalRetries = 0; // v1.4.19：重试总次数（状态条「已重试 x 次」）
+    // v1.4.17：失败时已生成内容累积（跨 Key 轮换各轮追加，与前端显示一致），
+    // 最终报错前落库——「消息生成失败 AI 已生成的内容被吞」修复
+    String? failThinking;
+    final failParts = <Map<String, dynamic>>[];
+    // v1.4.18：统一失败落库——**所有**中断路径（上游全失败 / IP 限流判定 /
+    // 等待超时等）在发 error 前都把已生成的流式内容落库，正文从 failParts
+    // 的 text 块提取（旧 failText += 跨 Key 重试会重复累积 prevText）。
+    void persistFailure() {
+      if (failParts.isEmpty) return;
+      final text = [
+        for (final p in failParts)
+          if ((p['kind'] ?? '') == 'text') ((p['text'] ?? '') as String),
+      ].join();
+      store.appendAssistantTurn(convId, text,
+          thinking: (failThinking ?? '').isNotEmpty ? failThinking : null,
+          usage: {
+            'prompt_tokens': content.length + 18,
+            'completion_tokens': text.length,
+            'total_tokens': content.length + text.length + 18,
+            'failed': true,
+          },
+          parts: failParts);
+    }
 
     for (var attempt = 0; attempt < maxRetry; attempt++) {
       if (isCancelled != null && isCancelled()) {
@@ -485,34 +523,76 @@ class LlmService {
           'conversation_id': convId});
         return;
       }
-      // v1.4.0：该提供商被判定按 IP 限流 → 不再逐 Key 尝试，直接提示等待
+      // v1.4.0：该提供商被判定按 IP 限流 → 全部 Key 同步冷却。
+      // v1.4.19：不再中断报错——冷却结束自动重试、一直重试（直到成功/取消），
+      // 状态条实时显示剩余秒与已重试次数（验收反馈）
       if (store.isIpLimited(provName)) {
-        final until = store.ipLimitedUntil[provName] ?? 0;
-        final remain =
-            ((until - DateTime.now().millisecondsSinceEpoch) / 1000).ceil();
-        onEvent({
-          'type': 'error',
-          'message': '「$provName」检测到按 IP 限流（多个 Key 同步触发 rpm），'
-              '已进入全提供商冷却，约 $remain 秒后自动恢复。',
-        });
-        return;
+        String ipMsg() {
+          final u2 = store.ipLimitedUntil[provName] ?? 0;
+          final r = store.isIpLimited(provName)
+              ? ((u2 - DateTime.now().millisecondsSinceEpoch) / 1000)
+                  .ceil()
+                  .clamp(0, 3600)
+              : 0;
+          return '「$provName」IP 限流冷却中，${r}s 后自动重试'
+              '（已重试 $totalRetries 次）';
+        }
+
+        onEvent({'type': 'status', 'state': 'waiting', 'message': ipMsg()});
+        while (store.isIpLimited(provName)) {
+          await Future<void>.delayed(const Duration(seconds: 2));
+          if (isCancelled != null && isCancelled()) {
+            onEvent({'type': 'done', 'content': '', 'cancelled': true,
+              'conversation_id': convId});
+            return;
+          }
+          onEvent({'type': 'status', 'state': 'waiting', 'message': ipMsg()});
+        }
+        attempt--; // IP 冷却重试不消耗 Key 轮换额度
+        totalRetries++;
+        continue;
       }
       var key = _pickKeyUntried(provName, tried);
-      // 全部 Key 冷却中：按「全冷却最长等待」轮询等待恢复
+      // v1.4.17：全部 Key 冷却中 → 按 hold 等待恢复。
+      // hold 语义升级：-1=不等待直接报错；0=一直等到有 Key 恢复；N>0=最长等 N 秒。
+      // 旧默认 120 且上限 600s——验收反馈要求「没有可用 Key 就一直等待+重试，
+      // 不要中断，一有可用的 Key 就开始请求（可在设置里调）；网络异常再中断」。
       if (key == null) {
-        final hold = ((g['hold'] ?? 120) as num).toInt().clamp(0, 600);
-        if (hold > 0 && _hasCoolingKeys()) {
-          store.log('info', 'llm', '全部 Key 冷却中，等待恢复（最长 ${hold}s）');
-          final deadline = DateTime.now().add(Duration(seconds: hold));
-          while (DateTime.now().isBefore(deadline)) {
-            await Future.delayed(const Duration(seconds: 2));
-            _recoverCooling();
-            key = _pickKeyUntried(provName, tried);
-            if (key != null) break;
+        final hold = ((g['hold'] ?? 0) as num).toInt();
+        // 最近一次失败是网络异常（连接失败/超时）→ 不等待，直接走报错中断
+        final netFail = lastErr != null && _isNetworkError(lastErr);
+        if (hold >= 0 && _hasCoolingKeys() && !netFail) {
+          final deadline = hold > 0
+              ? DateTime.now().add(Duration(seconds: hold))
+              : null; // 0 = 无 deadline（一直等）
+          store.log('info', 'llm',
+              '全部 Key 冷却中，等待恢复（${hold == 0 ? '一直等' : '最长 ${hold}s'}）');
+          while (true) {
+            onEvent({
+              'type': 'status',
+              'state': 'waiting',
+              'message': '所有 Key 冷却中，等待恢复…'
+                  '（已等待 ${holdWaited}s，已重试 $totalRetries 次）',
+            });
+            await Future<void>.delayed(const Duration(seconds: 2));
+            holdWaited += 2;
             if (isCancelled != null && isCancelled()) {
               onEvent({'type': 'done', 'content': '', 'cancelled': true});
               return;
             }
+            _recoverCooling();
+            if (_pickKeyUntried(provName, tried) != null) {
+              // v1.4.17：一有可用 Key → 清空已试记录，重新获得完整轮换机会
+              //（旧实现恢复的 Key 若已试过会立即 break 报错，等于白等）
+              // v1.4.18：等待成功后必须把 key 重新赋值——旧写法只检查不赋值，
+              // 落到下方 if (key == null) break 直接报错，等待全部白等（实测）
+              tried.clear();
+              attempt = -1; // for 循环 ++ 后从 0 重新计数
+              key = _pickKeyUntried(provName, tried);
+              store.log('info', 'llm', 'Key 冷却恢复，重新开始请求');
+              break;
+            }
+            if (deadline != null && !DateTime.now().isBefore(deadline)) break;
           }
         }
       }
@@ -544,7 +624,12 @@ class LlmService {
         // + 这里再发一个 cancelled done —— 前端提示两遍「已停止生成」）；
         // ③ 已执行的工具调用一并落库（旧实现取消丢工具卡片）。
         final partial = c.partial;
-        if (partial.isNotEmpty || (c.toolCalls?.isNotEmpty ?? false)) {
+        // v1.4.18：思考中取消（正文未开始）也要落库保留思考内容——
+        // 旧条件 partial 非空才落库，思考被整段吞掉（实测）
+        if (partial.isNotEmpty ||
+            (c.toolCalls?.isNotEmpty ?? false) ||
+            (c.thinking?.isNotEmpty ?? false) ||
+            (c.parts?.isNotEmpty ?? false)) {
           final u = {
             'prompt_tokens': content.length + 18,
             'completion_tokens': partial.length,
@@ -563,6 +648,13 @@ class LlmService {
         return;
       } catch (e) {
         lastErr = e;
+        // v1.4.17：失败异常携带的已生成内容累积（各轮追加，与前端显示一致）
+        if (e is _UpstreamError) {
+          if (e.thinking != null && e.thinking!.isNotEmpty) {
+            failThinking = (failThinking ?? '') + e.thinking!;
+          }
+          failParts.addAll(e.parts);
+        }
         store.log('warn', 'llm',
             '上游调用失败（$model@$provName key=${key['kid']}，第 ${attempt + 1}/$maxRetry 次）: $e');
         // v1.4.0：IP 限流检测——本 key 429 记锚点，下一个 key 3s 内也 429 →
@@ -572,25 +664,30 @@ class LlmService {
           final now = DateTime.now();
           if (first429At != null &&
               now.difference(first429At).inSeconds <= 3) {
-            final cd = ((g['cooldown'] ?? 30) as num).toInt();
+            final cd = ((g['cooldown'] ?? 30) as num).toInt().clamp(1, 3600);
             store.markIpLimited(provName, cd);
+            // v1.4.19：不再中断报错——标记 IP 冷却后 continue，循环开头
+            // isIpLimited 分支会等待冷却结束并自动重试（一直重试直到成功/取消）
+            totalRetries++;
+            attempt--; // IP 限流重试不消耗 Key 轮换额度
             onEvent({
-              'type': 'error',
-              'message': '「$provName」判定为按 IP 限流：Key ${tried.first} 与 '
-                  '${key['kid']} 在 3 秒内先后触发 rpm，同源 Key 全部冷却 ${cd}s。'
-                  '冷却结束自动恢复，无需手动处理。',
+              'type': 'status',
+              'state': 'retrying',
+              'message': '「$provName」按 IP 限流（3s 内两个 Key 先后 rpm），'
+                  '全部 Key 冷却 ${cd}s 后自动重试（已重试 $totalRetries 次）',
             });
-            return;
+            continue;
           }
           first429At ??= now;
         }
         // v1.2.1：网络类失败（连接/超时/5xx）先原地重试，红色「重试中[i/5]」
         if (_isNetworkError(e) && netAttempt < _maxNetRetry) {
           netAttempt++;
+          totalRetries++;
           onEvent({
             'type': 'status',
             'state': 'retrying',
-            'message': '重试中[$netAttempt/$_maxNetRetry]',
+            'message': '重试中[$netAttempt/$_maxNetRetry]（已重试 $totalRetries 次）',
             'retry': {'i': netAttempt, 'total': _maxNetRetry, 'kind': 'net'},
           });
           await Future<void>.delayed(const Duration(milliseconds: 600));
@@ -608,11 +705,13 @@ class LlmService {
         store.addRotation(provName);
         // v1.2.1：把重试进度推给前端（Key 冷却轮换 = 黄色「重试中…[i/n]」）
         if (attempt + 1 < maxRetry) {
+          totalRetries++;
           onEvent({
             'type': 'status',
             'state': 'retrying',
             'message': '重试中…[${attempt + 1}/$maxRetry]'
-                '（已试 ${tried.length}/${_keyCount(provName)} 个 Key）',
+                '（已试 ${tried.length}/${_keyCount(provName)} 个 Key，'
+                '已重试 $totalRetries 次）',
             'retry': {
               'i': attempt + 1,
               'total': maxRetry,
@@ -631,9 +730,17 @@ class LlmService {
       // 只配 1 个 Key 也提示"3 个 Key"，验收反馈）。
       store.log('warn', 'llm', '上游调用失败 → 返回错误（不回退演示流）');
       final keyPart = tried.length <= 1 ? '' : '（已尝试 ${tried.length} 个 Key）';
+      // v1.4.17：失败前已生成的流式内容先落库——修复「消息生成失败时
+      // AI 已生成的内容被吞掉」（多次验收反馈）。前端收到 error 后整会话
+      // 重取，落库的 partial 消息随之固化显示，红框错误提示附在其后。
+      // v1.4.18：统一走 persistFailure（正文从 failParts 提取，不再用
+      // 跨 Key 重复累积的 failText）；等待超时等 lastErr==null 的中断
+      // 路径也各有落库。
+      persistFailure();
       onEvent({
         'type': 'error',
         'message': '上游调用失败$keyPart：$lastErr\n'
+            '${failParts.isNotEmpty ? '已保留 AI 已生成的内容；' : ''}'
             '请检查 API Key 与提供商 base 地址，或稍后重试。',
       });
       return;
@@ -808,8 +915,10 @@ class LlmService {
     if (res.statusCode != 200) {
       final err = await res.transform(utf8.decoder).join();
       // v1.4.0：错误消息保留完整上游响应（截断到 800 字，够定位问题）
-      throw Exception('HTTP ${res.statusCode}: '
-          '${err.length > 800 ? '${err.substring(0, 800)}…' : err}');
+      // v1.4.17：携带前轮已生成内容（多轮工具场景 round>0 时 prevText 非空）
+      throw _UpstreamError('HTTP ${res.statusCode}: '
+          '${err.length > 800 ? '${err.substring(0, 800)}…' : err}',
+          partial: prevText, parts: parts);
     }
 
     if (!streamEnabled) {
@@ -820,7 +929,9 @@ class LlmService {
       }
       final j = jsonDecode(raw) as Map<String, dynamic>;
       final choices = (j['choices'] as List?) ?? const [];
-      if (choices.isEmpty) throw Exception('上游返回空内容');
+      if (choices.isEmpty) {
+        throw _UpstreamError('上游返回空内容', partial: prevText, parts: parts);
+      }
       final msg = _cfgMap(choices.first['message']);
       final rc = msg['reasoning_content'];
       if (rc is String && rc.isNotEmpty) {
@@ -832,7 +943,9 @@ class LlmService {
         ttftMs ??= DateTime.now().difference(t0).inMilliseconds;
         onEvent({'type': 'text_chunk', 'content': c});
       }
-      if (c.isEmpty) throw Exception('上游返回空内容');
+      if (c.isEmpty) {
+        throw _UpstreamError('上游返回空内容', partial: prevText, parts: parts);
+      }
       final u = j['usage'] != null
           ? Map<String, dynamic>.from(j['usage'] as Map)
           : {
@@ -875,6 +988,22 @@ class LlmService {
     // SSE 解析 → 事件
     final thinkingBuf = StringBuffer();
     final replyBuf = StringBuffer();
+    // v1.4.13：每个思考块独立计时（用户要求「已思考 x 秒」逐块显示，
+    // 而不是整轮共用 thinkingMs）。思考被正文/工具打断时结算该块用时，
+    // 写入 parts 的 'ms' 字段随 done 落库，历史消息也能逐块显示时长。
+    DateTime? thinkingBlockStart;
+    void closeThinking() {
+      final s = thinkingBlockStart;
+      if (s == null) return;
+      thinkingBlockStart = null;
+      final ms = DateTime.now().difference(s).inMilliseconds;
+      for (var k = parts.length - 1; k >= 0; k--) {
+        if (parts[k]['kind'] == 'thinking') {
+          parts[k]['ms'] = ms < 1 ? 1 : ms;
+          break;
+        }
+      }
+    }
     // tool_calls 增量累积：index → {id, name, arguments}
     final toolBuf = <int, Map<String, dynamic>>{};
     Map<String, dynamic>? usage;
@@ -914,6 +1043,7 @@ class LlmService {
         final delta = _cfgMap(choices.first['delta']);
         final rc = delta['reasoning_content'];
         if (rc is String && rc.isNotEmpty) {
+          thinkingBlockStart ??= DateTime.now();
           thinkingBuf.write(rc);
           _partsAppend(parts, 'thinking', rc);
           ttftMs ??= DateTime.now().difference(t0).inMilliseconds;
@@ -921,6 +1051,7 @@ class LlmService {
         }
         final c = delta['content'];
         if (c is String && c.isNotEmpty) {
+          closeThinking(); // 思考段结束 → 定格该块用时
           replyBuf.write(c);
           _partsAppend(parts, 'text', c);
           ttftMs ??= DateTime.now().difference(t0).inMilliseconds;
@@ -952,6 +1083,7 @@ class LlmService {
             'SSE 单行解析失败已跳过（长度 ${data.length}）: $e');
       }
       }
+      closeThinking(); // 结算末段思考（整轮只有思考 / 末尾仍是思考时）
       // v1.4.8：上游断流（EOF 未收到 [DONE]）——已生成内容照常落库保留，
       // 但明确标注"内容可能不完整"，不再假装正常完成
       if (!sawDone) {
@@ -964,8 +1096,15 @@ class LlmService {
       }
     } catch (e) {
       // 取消轮询 detachSocket 会令 SSE 流报错断开——这是预期路径；
-      // 非取消状态下的真网络错误继续向上抛（换 Key 重试）
-      if (isCancelled == null || !isCancelled()) rethrow;
+      // 非取消状态下的真网络错误带 partial 上抛（换 Key 重试；
+      // 最终失败时已生成内容随 _UpstreamError 落库保留——v1.4.17）
+      if (isCancelled == null || !isCancelled()) {
+        throw _UpstreamError(
+            e is _UpstreamError ? e.message : e.toString(),
+            partial: '$prevText${replyBuf.toString()}',
+            thinking: thinkingBuf.isEmpty ? null : thinkingBuf.toString(),
+            parts: parts);
+      }
     } finally {
       cancelWatch?.cancel();
     }
@@ -1089,7 +1228,11 @@ class LlmService {
     var reply = replyBuf.toString();
     // 取消时保留已生成的部分内容
     if (reply.isEmpty && (isCancelled == null || !isCancelled())) {
-      throw Exception('上游返回空内容');
+      throw _UpstreamError(
+          '上游返回空内容',
+          partial: prevText,
+          thinking: thinkingBuf.isEmpty ? null : thinkingBuf.toString(),
+          parts: parts);
     }
     // 尾部一次性补齐（避免超大块没推完）
     final thinking = thinkingBuf.isEmpty ? null : thinkingBuf.toString();
@@ -1111,7 +1254,10 @@ class LlmService {
       u['tokens_per_second'] =
           (compTokens * 1000 / durMs * 10).roundToDouble() / 10;
     }
-    await _finish(convId, content, reply, thinking, u, onEvent,
+    // v1.4.13：落库正文必须是**跨轮累积全文**——旧实现只传本轮 replyBuf，
+    // 多轮工具调用时前几轮正文被丢弃（验收反馈「完成时会吞掉一些东西」）。
+    final fullReply = '$prevText$reply';
+    await _finish(convId, content, fullReply, thinking, u, onEvent,
         attachments: attachments,
         thinkingMs: ttftMs,
         toolCalls: toolCallsSoFar,
@@ -1174,6 +1320,8 @@ class LlmService {
         .where((m) => m['id'] == model)
         .map(_cfgMap)
         .firstOrNull;
+    // v1.4.15：禁用模型不用于总结/标题等后台任务（回退本地启发式）
+    if (modelInfo != null && modelInfo['on'] == false) return null;
     // v1.4.5：同 streamChat——无提供商时不硬编码"网关"
     final provName = (modelInfo?['prov'] ??
             (store.providers.isNotEmpty
@@ -2108,7 +2256,7 @@ class LlmService {
       bool cancelled = false}) async {
     // v1.4.2：只落库助手消息——用户消息已在 streamChat 开始时落库
     // （appendUserTurn）。旧 appendExchange 会重复添加用户消息。
-    store.appendAssistantTurn(convId, reply,
+    final msgId = store.appendAssistantTurn(convId, reply,
         thinking: thinking,
         usage: usage,
         thinkingMs: thinkingMs,
@@ -2116,9 +2264,13 @@ class LlmService {
         parts: parts);
     store.addUsage(usage['prompt_tokens'] as int,
         usage['completion_tokens'] as int);
+    // v1.4.13：AI 通过 save_memory 工具写入记忆后，前端本地缓存需要刷新，
+    // 否则「记忆库」页看不到新记忆 → 表现为「AI 保存记忆无效」。
+    onEvent({'type': 'memory_changed'});
     onEvent({
       'type': 'done',
       'content': reply,
+      'message_id': msgId,
       'thinking': thinking,
       'usage': usage,
       'tool_calls': toolCalls ?? const [],
@@ -2234,4 +2386,19 @@ class _Cancelled implements Exception {
   final List<Map<String, dynamic>>? parts;
   const _Cancelled(
       {this.partial = '', this.thinking, this.toolCalls, this.parts});
+}
+
+/// v1.4.17：上游失败（HTTP 错误/空内容/流中断），携带失败前已生成的
+/// 部分内容——外层轮换重试耗尽后把 partial 落库，修复「消息生成失败
+/// AI 已生成的内容被吞掉」。toString() 返回 message，保持外层
+/// 状态码正则解析兼容。
+class _UpstreamError implements Exception {
+  final String message;
+  final String partial;
+  final String? thinking;
+  final List<Map<String, dynamic>> parts;
+  _UpstreamError(this.message,
+      {this.partial = '', this.thinking, this.parts = const []});
+  @override
+  String toString() => message;
 }

@@ -93,8 +93,8 @@ class AgnServer {
     });
 
     final handler = const shelf.Pipeline()
-        .addMiddleware(_cors)
-        .addMiddleware(_auth(store))
+        .addMiddleware(corsMiddleware)
+        .addMiddleware(authMiddleware(store))
         .addMiddleware(shelf.logRequests(logger: (_, __) {}))
         .addHandler(root.call);
 
@@ -108,7 +108,14 @@ class AgnServer {
         );
         final actual = _instance!.port; // port=0（测试）时返回真实分配端口
         store.log('info', 'boot',
-            'AGN Server v1.2.0 已启动: port=$actual loopback=$loopbackOnly');
+            'AGN Server v1.4.21 已启动: port=$actual loopback=$loopbackOnly');
+        // v1.4.21 P0：对外监听但没开鉴权 → 明确告警（不改变行为，避免
+        // 破坏 v1.4.4 验收过的「OOBE 完成即可局域网访问」体验）。
+        if (!loopbackOnly && store.gatewayConfig['auth_enabled'] != true) {
+          store.log('warn', 'boot',
+              '服务正监听所有网卡但未开启网关鉴权：局域网设备可访问 /api 与 /v1。'
+              '建议在网关设置中开启鉴权并配置访问令牌。');
+        }
         return actual;
       } on SocketException catch (e) {
         if (e.osError?.errorCode == 98 || e.osError?.errorCode == 13) {
@@ -146,29 +153,84 @@ class AgnServer {
   }
 }
 
-shelf.Middleware get _cors => (inner) => (req) async {
+/// v1.4.21 P0：CORS 收紧。旧实现无条件返回 `access-control-allow-origin: *`，
+/// 任意第三方网页都能跨域读取 /api/config、/api/keys（明文 Key）、
+/// /api/conversations。现在只对**同源 / 本地来源**回显 CORS 头；其它来源
+/// 不带 ACAO，浏览器直接阻断跨域读取。App（原生）不带 Origin，不受影响。
+shelf.Middleware get corsMiddleware => (inner) => (req) async {
       final res = await inner(req);
+      final origin = req.headers['origin'];
+      if (origin == null || !_originAllowed(req, origin)) return res;
       return res.change(headers: {
-        'access-control-allow-origin': '*',
+        'access-control-allow-origin': origin,
         'access-control-allow-methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS',
-        'access-control-allow-headers': 'content-type,x-agn-token',
+        'access-control-allow-headers':
+            'content-type,x-agn-token,authorization',
+        'vary': 'Origin',
       });
     };
 
-/// 本地鉴权：config.gateway.auth_enabled 开启时，
-/// /api/*（除 /api/health）要求请求头 x-agn-token 与 auth_token 一致。
-shelf.Middleware _auth(Store store) => (inner) => (req) async {
+bool _originAllowed(shelf.Request req, String origin) {
+  Uri u;
+  try {
+    u = Uri.parse(origin);
+  } catch (_) {
+    return false;
+  }
+  final host = u.host.toLowerCase();
+  // 本地开发 / 迷你 WebUI（localhost、127.0.0.1、[::1]）
+  if (host == 'localhost' || host == '127.0.0.1' || host == '::1') return true;
+  // 同源（origin 的 host 与请求 Host 一致）——同源请求本身也无需 CORS
+  final reqHost = req.headers['host']?.split(':').first.toLowerCase();
+  return reqHost != null && host == reqHost;
+}
+
+/// 是否来自本机回环（App 内嵌后端、本地 curl / 测试）。
+/// shelf_io 会在 request.context 注入 dart:io HttpConnectionInfo（shelf 1.4.3）。
+bool _isLoopback(shelf.Request req) {
+  final info = req.context['shelf.io.connection_info'];
+  return info is HttpConnectionInfo && info.remoteAddress.isLoopback;
+}
+
+/// 令牌三种传参：x-agn-token 头 / Authorization: Bearer / ?token=（WS/浏览器）
+String? _providedToken(shelf.Request req) {
+  final h = req.headers['x-agn-token'];
+  if (h != null && h.isNotEmpty) return h;
+  final auth = req.headers['authorization'];
+  if (auth != null && auth.toLowerCase().startsWith('bearer ')) {
+    return auth.substring(7).trim();
+  }
+  return req.url.queryParameters['token'];
+}
+
+/// v1.4.21 P0：鉴权覆盖 /api/*（除 health）、/v1/* 对外网关、/ws 聊天。
+/// 旧实现只判断 `path.startsWith('api/')`，`/v1/*` 与 `/ws` 完全绕过 →
+/// 局域网任意设备可无密钥调用网关消耗 Key 额度、连 WS 发起聊天。
+/// · **回环豁免**：App 内嵌后端与本地调试自动放行（前端无需带 token，零回归）；
+/// · 非回环（局域网/远程）必须提供 token，三处传参任选其一。
+shelf.Middleware authMiddleware(Store store) => (inner) => (req) async {
       final g = store.gatewayConfig;
-      if (g['auth_enabled'] == true && (g['auth_token'] as String?)?.isNotEmpty == true) {
-        final path = req.url.path;
-        if (path.startsWith('api/') && path != 'api/health') {
-          final token = req.headers['x-agn-token'];
-          if (token != g['auth_token']) {
-            return shelf.Response(401,
-                body: jsonEncode({'error': '未授权：x-agn-token 不匹配'}),
-                headers: {'content-type': 'application/json; charset=utf-8'});
-          }
-        }
+      final expected = (g['auth_token'] as String?) ?? '';
+      if (g['auth_enabled'] != true || expected.isEmpty) return inner(req);
+      if (req.method == 'OPTIONS') return inner(req); // CORS 预检放行
+      final path = req.url.path;
+      final protected =
+          (path.startsWith('api/') && path != 'api/health') ||
+              path.startsWith('v1/') ||
+              path == 'ws' ||
+              path.startsWith('ws/');
+      if (!protected) return inner(req);
+      if (_isLoopback(req)) return inner(req);
+      if (_providedToken(req) != expected) {
+        return shelf.Response(401,
+            body: jsonEncode({
+              'error': {
+                'code': 'unauthorized',
+                'message': '未授权：请在 x-agn-token / '
+                    'Authorization: Bearer / ?token= 提供访问令牌'
+              }
+            }),
+            headers: {'content-type': 'application/json; charset=utf-8'});
       }
       return inner(req);
     };

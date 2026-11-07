@@ -13,6 +13,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:agn_app/main.dart';
 import 'package:agn_app/services/agn_api.dart';
+import 'package:agn_app/models/agn_models.dart';
+import 'package:agn_app/screens/api_keys_screen.dart';
 
 import 'helpers/test_backend.dart';
 
@@ -73,6 +75,55 @@ void main() {
         return '/tmp/agn-shell-test';
       }
       return null;
+    });
+  });
+
+  // v1.4.20：Key 状态自动刷新判定回归（纯逻辑，不依赖真实时钟/网络）。
+  // 旧实现 `hadCooling && every(coolLeft<=0)` 在多个 Key 到期时间错开时
+  // 两个半条件互斥、几乎永不触发，表现为「倒计时完状态不变，必须重进页面」。
+  group('v1.4.20 Key 状态自动刷新判定', () {
+    ApiKeyInfo mk(String status, {int coolUntil = 0}) => ApiKeyInfo(
+          kid: 'k',
+          dname: 'k',
+          realKey: 'sk-test',
+          prov: 'p',
+          status: status,
+          coolUntil: coolUntil,
+        );
+
+    test('全部可用且无限流 → 停止轮询（无常驻空请求）', () {
+      expect(needsKeyStatusPoll([mk('available'), mk('available')], 0), isFalse);
+    });
+
+    test('单个 Key 冷却中 → 继续轮询', () {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      expect(
+          needsKeyStatusPoll(
+              [mk('available'), mk('cooling', coolUntil: now + 3000)], 0),
+          isTrue);
+    });
+
+    test('多个 Key 到期时间错开 → 仍继续轮询（旧实现此场景永不重取）', () {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      expect(
+          needsKeyStatusPoll([
+            mk('cooling', coolUntil: now + 2000), // 先到期
+            mk('cooling', coolUntil: now + 90000), // 后到期
+            mk('available'),
+          ], 0),
+          isTrue);
+    });
+
+    test('invalid 隔离态 → 继续轮询（旧实现完全不覆盖）', () {
+      expect(needsKeyStatusPoll([mk('invalid')], 0), isTrue);
+    });
+
+    test('仅 IP 限流 → 继续轮询', () {
+      expect(needsKeyStatusPoll([mk('available')], 8), isTrue);
+    });
+
+    test('全部恢复为 available → 立即停止轮询', () {
+      expect(needsKeyStatusPoll([mk('available'), mk('available')], 0), isFalse);
     });
   });
 

@@ -12,6 +12,7 @@ import '../services/agn_api.dart';
 import '../services/agn_theme.dart';
 import '../services/brand.dart';
 import '../widgets/top_toast.dart';
+import '../l10n/app_strings.dart';
 
 class FullscreenInputPage extends StatefulWidget {
   final AgnApi api;
@@ -115,14 +116,14 @@ class _FullscreenInputPageState extends State<FullscreenInputPage> {
         : _ctrl.text;
     if (text.isEmpty) return;
     Clipboard.setData(ClipboardData(text: text));
-    TopToast.show(context, hasSelection ? '已复制所选内容' : '已复制全部内容');
+    TopToast.show(context, hasSelection ? tr('已复制所选内容') : tr('已复制全部内容'));
   }
 
   Future<void> _paste() async {
     final data = await Clipboard.getData('text/plain');
     final text = data?.text ?? '';
     if (text.isEmpty) {
-      TopToast.show(context, '剪贴板为空');
+      TopToast.show(context, tr('剪贴板为空'));
       return;
     }
     final sel = _ctrl.selection;
@@ -170,19 +171,19 @@ class _FullscreenInputPageState extends State<FullscreenInputPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AppC.card,
-        title: const Text('新建常用语', style: TextStyle(fontSize: 15)),
+        title: Text(tr('新建常用语'), style: TextStyle(fontSize: 15)),
         content: TextField(
           controller: ctrl,
           autofocus: true,
           maxLines: 3,
           style: const TextStyle(fontSize: 13),
-          decoration: const InputDecoration(
-              hintText: '常用语内容…', hintStyle: TextStyle(fontSize: 12)),
+          decoration: InputDecoration(
+              hintText: tr('常用语内容…'), hintStyle: TextStyle(fontSize: 12)),
         ),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('取消')),
+              child: Text(tr('取消'))),
           TextButton(
             onPressed: () {
               final t = ctrl.text.trim();
@@ -194,9 +195,9 @@ class _FullscreenInputPageState extends State<FullscreenInputPage> {
               widget.api.persistSnippets();
               Navigator.pop(ctx);
               if (mounted) setState(() {});
-              TopToast.show(context, '常用语已添加');
+              TopToast.show(context, tr('常用语已添加'));
             },
-            child: Text('添加', style: TextStyle(color: Brand.primary)),
+            child: Text(tr('添加'), style: TextStyle(color: Brand.primary)),
           ),
         ],
       ),
@@ -232,7 +233,7 @@ class _FullscreenInputPageState extends State<FullscreenInputPage> {
                   Icon(Icons.notes_outlined,
                       size: 14, color: Brand.primary),
                   const SizedBox(width: 6),
-                  const Text('常用语',
+                  Text(tr('常用语'),
                       style: TextStyle(
                           fontSize: 12, fontWeight: FontWeight.w600)),
                   const Spacer(),
@@ -245,7 +246,7 @@ class _FullscreenInputPageState extends State<FullscreenInputPage> {
                         color: Brand.primary.withOpacity(0.12),
                         borderRadius: BorderRadius.circular(999),
                       ),
-                      child: Text('+ 新建',
+                      child: Text(tr('+ 新建'),
                           style: TextStyle(
                               fontSize: 10, color: Brand.primary)),
                     ),
@@ -266,7 +267,7 @@ class _FullscreenInputPageState extends State<FullscreenInputPage> {
               child: items.isEmpty
                   ? Padding(
                       padding: const EdgeInsets.all(16),
-                      child: Text('暂无常用语，点「+ 新建」添加',
+                      child: Text(tr('暂无常用语，点「+ 新建」添加'),
                           style: TextStyle(
                               fontSize: 11, color: Colors.grey[600])),
                     )
@@ -372,7 +373,7 @@ class _FullscreenInputPageState extends State<FullscreenInputPage> {
                 child: Row(
                   children: [
                     IconButton(
-                      tooltip: '关闭（需连点两次）',
+                      tooltip: tr('关闭（需连点两次）'),
                       icon: Icon(Icons.close,
                           size: 20,
                           color: _confirmExit
@@ -383,7 +384,7 @@ class _FullscreenInputPageState extends State<FullscreenInputPage> {
                     const SizedBox(width: 2),
                     Expanded(
                       child: Text(
-                        _confirmExit ? '再点一次退出全屏输入' : '全屏输入',
+                        _confirmExit ? tr('再点一次退出全屏输入') : tr('全屏输入'),
                         style: TextStyle(
                           fontSize: 12,
                           color: _confirmExit
@@ -399,7 +400,7 @@ class _FullscreenInputPageState extends State<FullscreenInputPage> {
                         padding:
                             const EdgeInsets.symmetric(horizontal: 12),
                       ),
-                      child: const Text('完成',
+                      child: Text(tr('完成'),
                           style: TextStyle(fontSize: 13)),
                     ),
                   ],
@@ -424,7 +425,7 @@ class _FullscreenInputPageState extends State<FullscreenInputPage> {
                             color: Color(0xFFE4E4E4)),
                         cursorColor: Brand.primary,
                         decoration: InputDecoration(
-                          hintText: '输入消息…',
+                          hintText: tr('输入消息…'),
                           hintStyle: TextStyle(
                               color: Colors.grey[700], fontSize: 14),
                           contentPadding: const EdgeInsets.fromLTRB(
@@ -452,15 +453,15 @@ class _FullscreenInputPageState extends State<FullscreenInputPage> {
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     children: [
-                      _tool('撤销',
+                      _tool(tr('撤销'),
                           onTap: _undo,
                           enabled: _canUndo),
-                      _tool('重做',
+                      _tool(tr('重做'),
                           onTap: _redo,
                           enabled: _canRedo),
-                      _tool('复制', onTap: _copy),
-                      _tool('粘贴', onTap: _paste),
-                      _tool('常用语',
+                      _tool(tr('复制'), onTap: _copy),
+                      _tool(tr('粘贴'), onTap: _paste),
+                      _tool(tr('常用语'),
                           onTap: () =>
                               setState(() => _snippetsOpen = !_snippetsOpen),
                           active: _snippetsOpen),

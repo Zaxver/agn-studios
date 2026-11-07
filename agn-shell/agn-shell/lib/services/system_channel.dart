@@ -7,6 +7,8 @@ library;
 
 import 'package:flutter/services.dart';
 
+import '../l10n/app_strings.dart';
+
 class SystemChannel {
   static const _ch = MethodChannel('agn/system');
 
@@ -115,7 +117,7 @@ class SystemChannel {
         'success': r['success'] == true,
       };
     }
-    return {'output': '桥接不可用（当前环境无原生通道）', 'success': false};
+    return {'output': tr('桥接不可用（当前环境无原生通道）'), 'success': false};
   }
 
   /// v1.4.0：Dhizuku 式 Device Owner 激活——用 root（su -c dpm set-device-owner）

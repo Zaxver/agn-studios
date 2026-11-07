@@ -23,6 +23,7 @@ import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/agn_models.dart';
+import '../l10n/app_strings.dart';
 
 class _NoMockHttpOverrides extends HttpOverrides {
   // 不 override createHttpClient：基类默认返回未经 override 的真实 client
@@ -34,8 +35,8 @@ class BackendNotConnected implements Exception {
   BackendNotConnected([this.detail = '']);
   @override
   String toString() => detail.isEmpty
-      ? '后端未连接：请到「设置 → 后端」检查自带后端或远程地址'
-      : '后端未连接：$detail';
+      ? tr('后端未连接：请到「设置 → 后端」检查自带后端或远程地址')
+      : trParams('后端未连接：{p0}', {'p0': detail});
 }
 
 class ImportResult {
@@ -128,12 +129,12 @@ class AgnApi {
   /// 连接状态描述（横幅/设置页用）
   /// v1.4.1：区分三态——启动中 / 已连接 / 失败原因；远程模式带完整地址。
   String get connectionDetail {
-    if (backendStarting) return '自带后端启动中…';
+    if (backendStarting) return tr('自带后端启动中…');
     // v1.4.6：后端崩溃自愈中（isolate 已退出、退避重启进行时）
-    if (backendRestarting.value) return '后端异常退出，自动恢复中…';
-    if (useRemote) return '已连接 $_remoteBase';
-    if (embeddedError != null) return '内嵌后端启动失败：$embeddedError';
-    return '后端未连接（自带后端启动中或远程地址未配置）';
+    if (backendRestarting.value) return tr('后端异常退出，自动恢复中…');
+    if (useRemote) return trParams('已连接 {p0}', {'p0': _remoteBase});
+    if (embeddedError != null) return trParams('内嵌后端启动失败：{p0}', {'p0': embeddedError});
+    return tr('后端未连接（自带后端启动中或远程地址未配置）');
   }
 
   /// 由设置页调用：host+port → 启用远程；null → 断开。
@@ -364,7 +365,7 @@ class AgnApi {
       _backendIso = null;
       _backendCtrlPort = null;
       if (_backendDesired && !ready.isCompleted) {
-        ready.completeError(StateError('后端 isolate 在就绪前退出'));
+        ready.completeError(StateError(tr('后端 isolate 在就绪前退出')));
         return;
       }
       if (_backendDesired) {
@@ -395,7 +396,7 @@ class AgnApi {
       _backendIso = iso;
       return ready.future.timeout(const Duration(seconds: 12),
           onTimeout: () =>
-              throw StateError('后端 isolate 启动超时（12s 未就绪）'));
+              throw StateError(tr('后端 isolate 启动超时（12s 未就绪）')));
     });
   }
 
@@ -444,7 +445,7 @@ class AgnApi {
       }) as Map<String, dynamic>;
       return (d['output'] ?? '') as String;
     } catch (e) {
-      return '执行失败: $e';
+      return trParams('执行失败: {p0}', {'p0': e});
     }
   }
 
@@ -616,6 +617,18 @@ class AgnApi {
       await _http('DELETE', '/api/keys/$kid/cooldown', null);
     } catch (_) {}
     await _syncRemoteKeys();
+  }
+
+  /// v1.4.17：一键解除全部冷却/隔离（含 IP 限流），返回解除的 Key 数
+  Future<int> clearAllCooldowns() async {
+    _ensure();
+    var n = 0;
+    try {
+      final r = await _http('POST', '/api/keys/cooldown-clear-all', null);
+      n = (r['cleared'] as num?)?.toInt() ?? 0;
+    } catch (_) {}
+    await _syncRemoteKeys();
+    return n;
   }
 
   /// 远程网关数据同步（提供商 + 模型目录，GET /api/providers | /api/models）
@@ -1140,7 +1153,7 @@ class AgnApi {
       if (m['id'] != null && providers.any((e) => e['id'] == m['id'])) {
         if (await updateProvider(m['id'] as String, m)) imported++;
       } else if ((await createProvider(
-              (m['name'] ?? '未命名') as String,
+              (m['name'] ?? tr('未命名')) as String,
               (m['base'] ?? '') as String,
               (m['proto'] ?? 'openai') as String,
               rpmLimit: (m['rpmLimit'] as num?)?.toInt() ?? 60,
@@ -1155,7 +1168,7 @@ class AgnApi {
       final m = Map<String, dynamic>.from(k);
       final key = (m['real_key'] ?? m['realKey'] ?? '') as String;
       if (key.isEmpty) continue;
-      await addApiKeys((m['prov'] ?? '未知') as String, key);
+      await addApiKeys((m['prov'] ?? tr('未知')) as String, key);
       imported++;
     }
     // 模型目录
@@ -1169,7 +1182,7 @@ class AgnApi {
       } else {
         if (await addModel(
             id: id,
-            prov: (m['prov'] ?? '网关') as String,
+            prov: (m['prov'] ?? tr('网关')) as String,
             effort: m['effort'] == true,
             ctx: (m['ctx'] as num?)?.toInt() ?? 32768)) {
           imported++;
@@ -1197,7 +1210,7 @@ class AgnApi {
     for (final p in (sak['providers'] as List?) ?? const []) {
       if (p is! Map) continue;
       final pm = Map<String, dynamic>.from(p);
-      final name = (pm['name'] ?? '未命名') as String;
+      final name = (pm['name'] ?? tr('未命名')) as String;
       provs.add({
         'id': pm['id'] ?? name,
         'name': name,
@@ -1445,9 +1458,9 @@ class AgnApi {
     } catch (_) {}
     if (snippets.isEmpty) {
       snippets.addAll([
-        {'id': 's1', 'content': '请帮我检查这段代码的边界情况和潜在 bug'},
-        {'id': 's2', 'content': '总结一下上面的内容，用要点列出'},
-        {'id': 's3', 'content': '继续'},
+        {'id': 's1', 'content': tr('请帮我检查这段代码的边界情况和潜在 bug')},
+        {'id': 's2', 'content': tr('总结一下上面的内容，用要点列出')},
+        {'id': 's3', 'content': tr('继续')},
       ]);
       persistSnippets();
     }
@@ -1717,7 +1730,7 @@ class AgnApi {
           await deleteConversation(dup.id);
         }
         final created =
-            await createConversation(title.isEmpty ? '导入的对话' : title);
+            await createConversation(title.isEmpty ? tr('导入的对话') : title);
         for (final msg in (m['messages'] as List?) ?? const []) {
           final mm = Map<String, dynamic>.from(msg as Map);
           await appendRemoteMessage(
@@ -1741,7 +1754,7 @@ class AgnApi {
         if (dup != null && mergePolicy == 'overwrite') {
           await deleteMemory(dup['id'] as String);
         }
-        await addMemory(content, source: (mm['source'] ?? '导入') as String);
+        await addMemory(content, source: (mm['source'] ?? tr('导入')) as String);
         memN++;
       }
       // —— 角色卡（按名称判重） ——
@@ -1817,12 +1830,14 @@ class AgnApi {
   final Map<String, int> ipLimited = {};
 
   /// IP 限流全局剩余秒数（0 = 未限流；取所有提供商中最大剩余）
+  /// v1.4.19：修复单位错位——旧实现用「毫秒 until − 秒 now」算出巨值
+  ///（实测横幅显示「2147483639 秒后自动恢复」而明细行实时计算已为 0）
   int get ipLimitedLeft {
     if (ipLimited.isEmpty) return 0;
-    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final now = DateTime.now().millisecondsSinceEpoch;
     var maxLeft = 0;
     for (final until in ipLimited.values) {
-      final left = until - now;
+      final left = ((until - now) ~/ 1000).clamp(0, 1 << 31);
       if (left > maxLeft) maxLeft = left;
     }
     return maxLeft;

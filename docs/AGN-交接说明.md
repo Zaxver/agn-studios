@@ -1,6 +1,239 @@
 # AGN Studios — 项目交付包（Handoff）
 
-**版本：v1.4.12 ｜ 交接日期：2026-11-04 ｜ 平台：Android (arm64) + 服务端全平台**
+**版本：v1.4.21 ｜ 交接日期：2026-11-07 ｜ 平台：Android (arm64) + 服务端全平台**
+
+---
+
+## GitLab 自动推送（v1.4.21 起，每版交付末尾自动执行）
+
+仓库：`https://gitlab.com/tshe3806/agn-studios`（项目 ID `87869674`）｜历史约定：**一版一 Release**，APK 与源码 zip 托管于项目通用包仓库 `agn-release-assets`。
+
+**工具**：`tools/agn_gitlab_push.py`（幂等、断点续跑；进度写 `state` 文件；token 不落盘、不写入任何交付物）。
+
+| 命令 | 用途 |
+|---|---|
+| `AGN_GITLAB_TOKEN=… python3 tools/agn_gitlab_push.py upload 1.4.13 …` | 只上传资产（可后台预热，已上传自动跳过） |
+| `python3 tools/agn_gitlab_push.py sync` | 把 `src/` 源码同步进 git 副本、commit、push main |
+| `python3 tools/agn_gitlab_push.py release 1.4.13 …` | 建 tag + Release（资产未传会自动先传） |
+| **`python3 tools/agn_gitlab_push.py publish 1.4.22 --notes "…"`** | **以后每版交付用这一条：sync + 单版本 Release 一键完成** |
+
+凭据从环境变量 `AGN_GITLAB_TOKEN` 或 `~/.agn_gitlab_token` 读取。Tag 基于 `main` HEAD，Release 名 `AGN Studios vX.Y.Z`，Assets 同时附 APK 与源码 zip（浏览器链接 + API 链接）。脚本自身随 `sync` 进仓库 `tools/`，从仓库也能推送。
+
+**资产约定**：`AGN-source-vX.Y.Z.zip` 沿用 v1.4.12 起的历史结构，**只含 `agn-shell/` 与 `agn-server/` 两个可构建源码根目录**（内含各自的 `tools/` 子目录，如服务端 `fake_provider.dart`）；推送脚本、交接文档、规划文件属于交付工具链，放在 Handoff 根目录 `tools/` 与 `src/` 旁，并随 `sync` 进入 git 仓库的 `tools/` / `docs/`，**不塞进源码 zip**，以保持与历史 19 个源码包结构一致。
+
+**本次补推**：v1.4.13~v1.4.20 共 8 个积压版本（此前 GitLab main 停在 v1.4.12）+ v1.4.21 本版；8 个版本 APK + 源码 zip 共 607MB 已全部上传。
+
+---
+
+## 二一、v1.4.21 变更记录（二十轮：GitLab 自动推送 + P0 安全与数据加固开工）
+
+### ① GitLab 推送与自动推送机制
+- 补齐 v1.4.13~v1.4.20 共 8 个积压版本 Release（此前 GitLab 仅到 v1.4.12）；新增 `tools/agn_gitlab_push.py`，以后每版交付末尾自动 `publish`。
+- 源码 `main` 同步到 v1.4.21；文档、规划、测试提示词与推送脚本一并进仓库 `docs/` / `tools/`。
+
+### ② P0 安全与数据加固（规划第 1 期，本期开工）
+- **鉴权覆盖 `/v1/*` 与 `/ws`**（`bootstrap.dart`）：旧 `_auth` 只判 `api/` 前缀，局域网任意设备可无密钥调网关消耗 Key 额度、连 WS 聊天。现覆盖 `/api/*`（除 health）/`/v1/*`/`/ws`，支持 `x-agn-token` / `Authorization: Bearer` / `?token=` 三种传参。
+- **回环豁免**：App 内嵌后端走 127.0.0.1，通过 `HttpConnectionInfo.remoteAddress.isLoopback` 自动放行——**前端零改动**，不会把自己锁在门外（真实服务 e2e 已验证：开启鉴权后 health/config/v1models 全 200）。
+- **CORS 收紧**：不再无条件 `access-control-allow-origin: *`，仅同源/本地来源回显具体 origin；第三方网页跨域读取被浏览器阻断，原生 App（无 Origin）不受影响。
+- **JSON 原子写 + 损坏不清空**（`store.dart`，最高优先）：`flush()` 改为「写 `.tmp` → `rename` 原子替换」，写入中被杀进程/断电不再产生截断文件；`seed()` 遇损坏文件**另存 `.corrupt.<时间戳>.json` 备份 + 抛异常 + 原件不动**，绝不再 `catch(_){}` 静默 seed 覆盖导致会话/Key/记忆全丢。
+- **可选正式签名**：`build.gradle.kts` 存在 `android/key.properties` 时用正式密钥，否则回退 debug；模板 `android/key.properties.example`，密钥被 `.gitignore` 排除，不入库。
+- **启动告警**：服务监听所有网卡但未开启网关鉴权时写 warn 日志。
+
+### ③ 如实标注的取舍（不做「假瘦身」）
+- `broadcast_lan` 默认关闭：规划提了，但 v1.4.4 你验收过「OOBE 完成自动开局域网，不然没法用」。**不擅自破坏已验收行为**，改用「鉴权覆盖 + 回环豁免 + 启动告警」兜底，是否改默认由你定。
+- Manifest 权限：`CAMERA/RECORD_AUDIO/LOCATION` 等被 `MainActivity.kt:519-525` 的**权限探测功能**真实引用，删了会破坏 OOBE/调试器权限检测，保留并如实标注，不做名义瘦身。
+- API Key 加密 / Android Keystore、release 正式密钥实签：需原生通道与你的密钥，未在纯 Dart 层做「假加密」，列为后续。
+
+### ④ 本期不做（用户明确）
+- **Skills 市场、插件市场**：不施工。规划第 3 期原本只列 MCP 客户端 / 角色卡 Tavern 导入导出 / 多语言，均未涉及市场；据此明确永久排除市场类生态功能。
+
+### 验证
+`dart analyze` 0 issue；`dart test` **48/48**（新增 15 条 P0 回归：鉴权 9 / CORS 4 / 原子写与损坏备份 2）；`flutter analyze` 0 error/0 warning；`flutter test` **33/33**；真实服务回环豁免 e2e 通过；AOT health → 1.4.21；APK versionCode 29 / versionName 1.4.21。
+
+---
+
+## 二〇、v1.4.20 变更记录（十九轮反馈：网关 Key 状态自动刷新 + 深度规划）
+
+### ① 网关 API Key 状态不自动刷新（冷却→可用必须重进页面）
+
+- **根因**（`api_keys_screen.dart` 旧 tick）：自动重取条件是 `hadCooling && _keys.every((k) => k.coolLeft <= 0)`——要求**所有 Key 的本地倒计时同时归零**。多个 Key 冷却到期时间错开时，只要有 1 个未到期 `every` 就为 false；而当最后一个也归零的那一 tick，`hadCooling` 已变 false，条件再次不成立。**两个半条件互斥，实际几乎永不触发**。
+- 同时 `coolLeft` 只是基于 `coolUntil` 动态计算的 getter，卡片状态取的是 `k.status` 字段——倒计时归零后 `status` 仍是 `cooling`，显示「冷却中」而非「可用」，且不再有任何重取机会。`invalid` 隔离态 `coolLeft` 恒 0，旧机制完全不覆盖。
+- **修复**：抽出纯函数 `needsKeyStatusPoll(keys, ipLeft)`（存在任一非 available 的 Key 或 IP 限流即为 true）；tick 每秒刷新本地倒计时，**只要 needsPoll 就每 2 秒主动 `reload()` 一次**——后端 `GET /api/keys` 的 `recoverCooledKeys()` 懒恢复返回真实 `status`，任意单个 Key 到期 ≤2s 自动变「可用」；全部恢复后自动停止轮询。抽 `_autoReload()` 统一 `reload()` 入口并加 `_syncing` 防并发重入。
+- **验收**：多个 Key 到期时间错开、停在页面上观察，各自到期后自动变「可用」；`invalid` 隔离态到期同样自动恢复；无需重进页面。
+
+### ② 新增《AGN-下一步规划-深度思考与Todolist.md》
+
+用户提供了《AGN vs Operit / RikkaHub 源码级差距全分析》并要求「先规划、列 todolist」。规划文件做了诚实的深度评估并给出分期路线，**本版只执行第 0 期，后续期次待用户拍板**：
+
+- **报告质量**：源码级、证据扎实，「AGN 是带网关与 Key 池的聊天客户端外壳、不是 Agent 平台」的方向判断成立。
+- **盲区一（版本滞后）**：报告分析的是 GitLab `main@ba0f15d` v1.4.12，本地已是 v1.4.19；报告点名的多语言（现 3 种）、思考块覆盖、停止吞消息、Toast、冷却 21 亿秒、IP 限流静默重试等**已在 v1.4.13~1.4.19 修掉**，逐项对照见规划文件 3.2 节。
+- **盲区二（把「参照项目有」当成「AGN 该补」）**：Operit 49.9 万行 / RikkaHub 17.5 万行 Kotlin 原生工程的多数能力（proot、无障碍、STT/TTS、MNN/GGUF、工作流、Room、浏览器 Agent）在 Flutter+Dart 单 APK 下是**重写级**，且会丢掉报告自己承认的相对优势（单 APK 自给自足 + 内置 OpenAI/Anthropic 兼容网关与 Key 池策略引擎）。
+- **仍成立且已逐项回查确认**（v1.4.19 源码）：`_auth` 仍只覆盖 `api/` 前缀（`/v1/*` 与 `/ws` 绕过）、CORS 仍 `*`、`writeAsStringSync` 非原子写 + 损坏静默 seed、明文 Key、debug 签名、minSdk 33、工具串行 + 4 轮硬编码、DDG 正则搜索、Anthropic 互译 usage 硬编码 0、embeddings 501。
+- **分期**：第 1 期 P0 安全与数据加固（**建议优先，纯 Dart 可改**，尤其「原子写 + 损坏保留备份不静默清空」直接保护会话数据）→ 第 2 期 P1 链路补强（工具并行、真 token 预算、可配置搜索、UUID）→ 第 3 期 MCP/角色卡（需决策）→ 明确不承诺的重写级边界。
+
+### 验证
+
+`dart analyze` 0 issue；`dart test` **33/33**；`flutter analyze` 0 error/0 warning；`flutter test` **33/33**（新增 6 条 `needsKeyStatusPoll` 回归，含「到期时间错开」这一旧实现必漏场景）；AOT health → 1.4.20；APK versionCode 28 / versionName 1.4.20。
+
+---
+
+## 一九、v1.4.19 变更记录（十八轮反馈：终止不吞内容 + IP 限流自动重试 + 思考尾部展开 + toast 内联）
+
+### ① 点终止不再重载/吞消息
+- 删除 `_snackStop` 里 v1.4.0 遗留的 **1.2s 兜底 `_selectConv` 重取**——done(cancelled) 已把流式内容本地固化成消息，旧兜底反而用服务端落库版本整体重载视图（实测「卡一下 → 重载 → 吞掉最后几条」）。**现在点终止：输出到哪就是哪，不重载。**
+
+### ② IP 限流不再中断——冷却后自动重试、一直重试
+- 循环开头 isIpLimited 命中：不再报错 return，改为**等待冷却结束自动重试**（每 2s 检查，随时可停）。
+- 3s 内双 Key 429 判定 IP 限流：标记全提供商冷却（钳制 ≤3600s）后 continue 重试，不再中断。
+- 所有等待/重试状态条统一显示「**已重试 x 次**」；重试不消耗 Key 轮换额度。
+
+### ③ 冷却超限运行期自愈（21 亿秒存量病灶根治）
+- `recoverCooledKeys`：cdUntil 超出现在 1h 的 Key **直接恢复**（历史巨值不再死等 68 年）；`ipLimitedUntil` 超限一并清除。
+- `isIpLimited` 超限防护：内存污染值视为无效。
+- 前端 `ipLimitedLeft` **单位错位修复**——旧实现「毫秒 until − 秒 now」算出 2147483639（横幅显示巨值而明细行实时为 0 的矛盾根因）。
+
+### ④ 思考卡：流式自动展开最后五行
+- 思考进行中默认显示**末尾 5 行**（滚动跟随最新思考），点击标题切换完整全文；结束后回到折叠态。
+
+### ⑤ 生成中 toast 转内联提示
+- 页面正在生成消息时不弹顶部 toast（会挡住生成框）——转为消息框下方内联提示条：**普通提示绿色、警告黄色**，6s 自动消失。
+
+### 验证
+`dart analyze` 0 issue；`dart test` **33/33**（新增 4 条自愈回归）；`flutter analyze` 0 error/0 warning；`flutter test` 27/27；AOT health → 1.4.19；APK versionCode 27 / versionName 1.4.19。
+
+---
+
+## 一八、v1.4.18 变更记录（十七轮反馈：失败吞内容根修 + 思考/正文穿插渲染）
+
+### ① 生成失败仍吞消息——找到真正根因（三层修复）
+- **前端渲染层根因（关键）**：`ChatMessage.fromJson` 解析历史消息 parts 时，tool 块的 `call` 保持 Map、未转 `ToolCall`——重取会话后渲染端 `is ToolCall` 判定失败，**工具卡静默消失**（v1.4.17 后端明明已落库，前端却渲染不出来，这就是「反复反馈仍吞」的真因）。已修复转换；`ToolCall` 补 `toJson`（parts 本地持久化 jsonEncode 曾直接抛异常、静默失败）。
+- **后端落库统一**：新增 `persistFailure()`——**所有**中断路径（上游全失败 / IP 限流判定 / 等待超时）发 error 前统一落库；正文改从 failParts 的 text 块提取（旧 `failText +=` 跨 Key 重试会重复累积 prevText）；IP 限流中断点（v1.4.17 漏网）补落库。
+- **取消时思考保留**：思考中点停止（正文未开始）也落库思考内容——旧条件 partial 非空才落库，思考被整段吞掉。
+
+### ② 思考/正文/工具按序穿插渲染（不都堆在一起）
+- `_streamPartWidgets` 重写：**按生成顺序逐块渲染**——思考卡 → 正文段 → 工具卡 → 思考卡 → 正文段…连续同类块合并为一段（正文仍整段 Markdown，避免高速流式截断）；思考穿插在正文之间，不再全部塞进单个「过程」折叠卡（删除 `_ProcessCard`/`_ProcessItem` 共 292 行）。
+- `_ThinkingCard` 支持 `live` 流式计时（「思考中 · x 秒」每秒刷新，卡内 Timer 驱动；结束后自动转「思考（用时 x 秒）」静态）。
+
+### ③ 顺带修复：等待恢复后不请求（v1.4.17 引入）
+- 无可用 Key 等待循环里 `_pickKeyUntried` 只检查不赋值，等待成功后落到 `if (key == null) break` 直接报错——**等待全部白等**。已修复为等待成功即取 Key 开始请求。
+
+### 验证
+`dart analyze` 0 issue；`dart test` 29/29；`flutter analyze` 0 error/0 warning；`flutter test` 27/27；AOT health → 1.4.18；APK versionCode 26 / versionName 1.4.18。
+
+---
+
+## 一七、v1.4.17 变更记录（十六轮反馈：冷却体系修复 + 无 Key 等待重试 + 失败内容保留）
+
+| # | 反馈 | 根因与修复 |
+|---|---|---|
+| 1 | **樱花网关冷却问题非常大：一冷却就冷却 21 亿秒** | 根因是 **per-key 冷却时长（cdDur）全链路无钳制**——Key 详情页「智能冷却时长」可编辑，旧实现 PATCH `/api/keys/<kid>` 原样入库、429 冷却时 `cdDur ?? 全局` 直接取值，巨值（2^31 量级）直通成 21 亿秒。修复：① `llm._coolKey` 冷却时长统一钳制 **1~3600 秒**（Retry-After 同受钳制）；② PATCH 端点入库前钳制；③ `store.sanitizeCooldowns()` **启动清洗**——加载旧数据时巨值 cdDur 重置 30、cdUntil 超出现在+1h 或已过期的直接恢复可用（**已污染的存量数据自动痊愈**）；④ `markIpLimited` 同步钳制 |
+| 2 | **冷却 10 秒倒计时完只是时间消失，没有解除冷却** | 前端 Key 页倒计时归零会重取 `GET /keys`，但该端点**不触发懒恢复**（只有 key-status/dry-run 有），重取回来的 Key 仍是 cooling 态。修复：① `GET /keys` 读池前先 `recoverCooledKeys()`——归零重取即解除；② `recoverCooledKeys()` 补 **invalid（401/403/配额隔离）到期恢复**（旧实现只处理 cooling，隔离态永不自动解除）；③ 各路由选 Key 前的恢复逻辑本就存在，保持不变 |
+| 3 | **添加一键解除冷却按钮** | 后端新增 `POST /api/keys/cooldown-clear-all`：全部 cooling/invalid Key 一次性恢复可用并清掉 IP 限流；前端 API Keys 页 **Key 池状态条下方**新增「一键解除冷却」按钮（存在冷却或异常 Key 时显示），点击后刷新列表 + Toast 报告解除数量 |
+| 4 | **没有可用 Key 就一直等待+重试，不要中断，一有可用的 Key 就开始请求（可在设置里调）；网络异常再中断** | 旧机制：全冷却时等待（默认 120s、上限 600s），且恢复的 Key 若已试过会立即 break 报错（等于白等）。修复：① **hold 语义升级**：`-1`=不等待直接报错；`0`=**一直等到有 Key 恢复**；`N`=最长等 N 秒（上限放宽到 86400），默认改为 0（一直等）——网关设置「基本」里该字段改为「全部冷却等待（秒）」，hint 说明新语义；② 等待期间每 2s 恢复检查 + 状态条实时显示「所有 Key 冷却中，等待恢复…（已等待 Ns）」；③ **恢复即请求**：一拿到可用 Key 就清空已试记录、轮换次数重置，重新获得完整轮换机会；④ **网络异常不等待**：最近一次失败是连接失败/超时类（`_isNetworkError`）时跳过等待直接报错中断，避免"网络持续异常时冷却→等待→恢复→再失败"死循环；⑤ 用户可随时点停止（等待循环响应取消） |
+| 5 | **消息生成失败，AI 已生成的内容会被吞掉而不保留（多次反馈）** | 根因链条：流式内容逐块推给前端显示，但**失败路径从不落库**——前端收到 error 后整会话重取，服务端没有那条助手消息 → 已显示内容全部消失。修复：① 新增 `_UpstreamError` 异常（message + partial + thinking + parts），`_streamFromProvider` 全部失败出口（HTTP 非 200、空内容、**SSE 流中断**、多轮工具前轮累积）都携带已生成内容；② 外层 Key 轮换重试循环累积各轮 partial（与前端逐块追加显示一致）；③ 最终报错前把 partial **先落库**（appendAssistantTurn，usage 标记 failed），error 消息注明「已保留 AI 已生成的内容」；④ 前端 error 后重取会话，partial 消息固化显示、红色错误框附在其后——**生成什么就保留什么** |
+
+### 验证
+
+- 后端 `dart analyze` **0 issue**；`dart test` **29/29**（新增 v1.4.17 回归 5 条：巨值清洗、invalid 恢复、GET /keys 懒恢复、一键解除端点、cdDur 钳制）
+- 前端 `flutter analyze` **0 error / 0 warning**；`flutter test` **27/27**
+- AOT 冒烟：health 返回 1.4.17；`flutter build apk --release` → `agn-shell-v1.4.17.apk`（versionName 1.4.17 / versionCode 25）
+
+---
+
+## 一六、v1.4.16 变更记录（十五轮反馈：English 本地化补全 + 日语本地化）
+
+| # | 反馈 | 根因与修复 |
+|---|---|---|
+| 1 | **english 本地化不完全** | 既有 en 字典仅覆盖约百条高频文案，大量界面（网关控制台、提供商、模型设置、工作区、终端、OOBE、设置深层页…）仍是中文硬编码。修复：**轻量本地化层完全重写**——① Dart 状态机扫描全部 70+ 个 UI 源文件（正确处理 `${}` 插值嵌套、字符串转义、注释剥离，避免 `https://` 被误当注释、插值内引号切碎匹配）；② **776+ 处文案包 `tr(...)`**，153 处含变量插值的模板改 `trParams('...{p0}...{p1}...', {...})` 参数化翻译；③ 相邻字符串拼接合并、`tr('A') tr('B')` 语法修正为 `+` 连接；④ 41 处 const 传播错误逐一清理（`static const`→`static final`、去 const 构造）；⑤ **存储值与显示值分离**：`theme_color`/`font_scale`/`bubble_style` 等配置仍存中文原值（兼容旧数据），仅显示层翻译；⑥ OOBE 权限映射键保持中文、渲染处 `tr(name)`，保证键匹配逻辑不受语言影响 |
+| 2 | **需要日语本地化** | 新增 ja 字典 903 条，回退链 **ja → en → zh**（日语缺词自动落英文再落中文，界面永不出现裸键）。语言切换真实生效：`AgnStrings.locale` 全局单点切换，OOBE 首启引导与「设置 → 通用」新增 **日本語** 选项，选择即全 UI 即时翻译并持久化。运行时动态 key（主题色 淡蓝/淡紫/樱粉、字号 小/标准/大/特大、气泡 圆角/直角/气泡尾巴 等 9 条）一并补齐——这些 key 由变量查表（`tr(c.$1)`），提取阶段易漏，已专项校验 |
+
+### 字典规模与校验
+
+- `lib/l10n/app_strings.dart` 完全重写：**en / ja 各 903 条**（纯文案 + `{pN}` 参数模板），代码中 `tr` 字面量 key 去重 879 个 + trParams 模板 key 全量，**逐一比对全覆盖，0 缺失**
+- 日语翻译覆盖全部设置/网关/提供商/模型/会话/工作区/终端/记忆/OOBE 文案；专有名词（AGN Studios、agn-server、MCP 等）保留原文
+
+### 验证
+
+- `flutter analyze` **0 error / 0 warning**（余 info 级提示）；`flutter test` **27/27**
+- 后端 `dart analyze` **0 issue**；`dart test` **24/24**（后端零改动，仅版本串同步 1.4.16）
+- AOT 冒烟：health 返回 1.4.16；`flutter build apk --release` → `agn-shell-v1.4.16.apk`（versionName 1.4.16 / versionCode 24）
+
+---
+
+## 一五、v1.4.15 变更记录（十四轮实测修复 2 项：模型禁用真实生效 + Toast 渐动）
+
+| # | 反馈 | 根因与修复 |
+|---|---|---|
+| 1 | **模型禁用无效** | 前端「模型设置」开关 PATCH `on:false` 成功且 UI 显示「禁用」，但**后端路由从不消费 `on` 字段**——主聊天（llm.dart）与 /v1 网关（gateway.dart）照样路由请求。修复：① 主聊天请求禁用模型直接报错「模型已禁用，请重新启用或更换」；② /v1 网关对目录内禁用模型返回 404 `model_disabled`；③ 模型组成员轮换也剔除禁用模型；④ 标题/总结等后台功能模型任务遇禁用模型回退本地启发式。附带修复网关历史 bug：`_json()` 忽略状态码参数导致 /v1 所有错误恒回 HTTP 200，现 400/404/503 真实生效（外部 OpenAI 客户端按状态码判错）。新增回归测试：禁用模型网关拒绝 + 启用模型正常走到无 Key |
+| 2 | **Toast 已正常但进度条生硬、没有渐动** | v1.4.14 用 50ms `Timer.periodic` 离散刷新剩余比例（2 秒仅 40 帧且不等间隔），视觉上一跳一跳。修复：改 `Ticker` 每帧 vsync 回调（60~120fps 连续渐变），剩余比例仍从**同一块 Stopwatch** 计算——关闭判定与进度显示保持同一条时间线，不回退 v1.4.13 的脱节问题 |
+
+### 验证
+
+- `dart analyze` 0 issue；`dart test` **24/24**（含新增禁用模型回归 1 条）
+- `flutter analyze` 0 error / 0 warning；`flutter test` **27/27**
+- AOT 冒烟：health 返回 1.4.15
+- `flutter build apk --release` → `agn-shell-v1.4.15.apk`（versionName 1.4.15 / versionCode 23）
+
+---
+
+## 一四、v1.4.14 变更记录（十三轮实测修复 7 项：网关瘦身 + Toast 收口）
+
+### 实测反馈逐条修复
+
+| # | 反馈 | 根因与修复 |
+|---|---|---|
+| 1 | 导入 API Keys 提示「已导入 25 个」但 API Keys 页没刷新 | 数据实际已落库，只是 API Key 板随 IndexedStack 常驻构建、不会自己重取。修复：**底部导航切 tab 即刷新**——切到 API Key → `reload()` 重取 Key 池，切到提供商 → `refresh()` 重取列表（`ApiKeysBoardState` 公开化 + GlobalKey 直达）。导入入口本身按下一条移除 |
+| 2 | 樱花网关设置太啰嗦，只留基本/路由策略/模型组/回收站 | 设置 tab **删掉「对外 API」「本地鉴权」「服务信息」三整节**；各节副标题（"真实读写服务端 config.gateway"等）与「冷却自动分类…5xx 5 秒」长说明全部删除；字段 hint 保留（简短有用）；模型组空态缩为「暂无模型组」；回收站只留计数 |
+| 3 | 移除导入和导出功能 | 「配置文件」节（导出配置/导入配置/导入网关配置）整体移除，`_exportConfig` / `_importConfig` 及 `file_picker`、`path_provider`、`dart:io`/`dart:convert` 引用一并清掉；后端 `/api/gateway/import|export` 端点不动（协议兼容） |
+| 4 | 提供商页移除配额保留速率、删介绍文字、左上角新建按钮移除右上角保留 | 详情卡「配额与速率」→「速率」：**删除配额重置时间 / 重置配额两行与说明文字，RPM/TPM 保留**（仍可编辑保存）；删除「托管模型 x 个 · Key x 把」介绍行与空态副文案；**列表左上角「新建提供商」按钮移除，右上角 AppBar「+」保留**（空态页保留居中新建按钮） |
+| 5 | 禁用余额查询并关闭显示 | 前端删除详情卡余额行（余额值/探测中/刷新按钮）与 10 分钟轮询；**后端 `Api` 构造器不再 `BalanceProbe.startPolling`**（启动即探测的自动链路下线）；`GET /providers/balance` 端点保留但无调用方 |
+| 6 | 最近图片已授权，但仍然加载不出来 | 四层修复：① Manifest 补 `READ_MEDIA_VISUAL_USER_SELECTED`（Android 14「部分照片访问」必须声明，否则拿不到任何结果）；② Android 14 limited（部分授权）也视为已授权；③ 聚合相册列得出但内容为空时**逐相册回退**取图；④ 授权对话框从系统设置返回后**自动重试一次**（防循环弹框），空结果明确提示「未读取到相册图片」 |
+| 7 | toast 只要 2 秒，且进度条和 toast 时间不统一 | `_showDuration` 5s → **2s**；根因是进度条走 AnimationController、关闭走 Timer，**切后台时 Ticker 暂停而 Timer 不停**，两者脱节。现在进度条与关闭共用**同一块 Stopwatch**（`Timer.periodic(50ms)` 按真实流逝时间算剩余比例，归零即退出）——只有一条时间线，严格同步 |
+
+### 验证
+
+- 后端 `dart analyze` **0 issue**；`dart test` **23/23**
+- 前端 `flutter analyze` **0 error / 0 warning**（余 info 级提示）；`flutter test` **27/27**（网关控制台 e2e 断言更新为新 UI，并新增「导入配置/本地鉴权/服务信息/对外 API 已移除」「余额不显示」「新建入口在右上角」回归断言）
+- `dart compile exe` 重编服务端 AOT（health 返回 1.4.14）；`flutter build apk --release` 产出 `agn-shell-v1.4.14.apk`（versionName 1.4.14 / versionCode 22）
+
+---
+
+## 一三、v1.4.13 变更记录（十二轮实测修复 12 项：渲染收口 + 会话数据不丢）
+
+> 本轮最高约束：**「会话数据第一重要，丢失无法挽回」**。凡涉及消息落库 / 重取的改动，
+> 一律先保证「生成什么就存什么、完成不重渲染覆盖」，再谈展示效果。
+
+### 实测反馈逐条修复
+
+| # | 反馈 | 根因与修复 |
+|---|---|---|
+| 1 | 仍然只创建单个思考，多个思考覆盖第一个；思考 / 工具要参考别家统一折叠成「工具调用和思考（6）」 | 前端 `_streamPartWidgets()` 重写：所有 `thinking`/`tool` 按时间序收进**单个 `_ProcessCard`**（标题按内容自动为「工具调用和思考（n）」/「工具调用（n）」/「思考（n）」），展开后逐条显示「已思考 x 秒」「✓ / ✗ 调用工具 xxx」，点击工具条弹窗看参数与返回结果；所有 `text` 合并为一段 Markdown **一次渲染**（顺带修掉高速流把上一行正文截断到工具行的问题）。后端 `llm.dart` 新增 `closeThinking()` 逐块结算 `ms`，`parts` 每块带自己的思考耗时，历史消息同样逐块显示 |
+| 2 | 新建 / 切换对话时统计信息不跟随；当前无消息时发送按钮仍有绿色轮廓 | 新增 per-conversation `_GenStats`，`_selectConv()` / `_newChat()` 时 `_saveCurrentStats()` + `_applyStatsFor()` 切换；发送按钮轮廓条件改为 `showRing = _displayMessages.isNotEmpty \|\| _sending`，空会话不画环 |
+| 3 | AI 回复时先显示浅色背景对话框，完成才消失变 md | 删除 `_pendingTextChunk()` 的气泡外壳（本轮清理中该方法已整体移除），流式与完成态都直接走 `_md()` 渲染，不再有中间态背景框 |
+| 4 | ai 保存记忆无效 | 后端 `save_memory` 本就 `markDirty()` 落盘，缺的是**前端缓存刷新**：`_finish()` 新增 `onEvent({'type': 'memory_changed'})`，前端 `_handleWsMessage` 收到后 `loadMemories()`。新增 HTTP 回归测试验证记忆写入后重启仍可读 |
+| 5 | 回复中和完成时显示内容不一样，似乎重新渲染并吞掉东西；不要重新渲染 | **根因**：done 后 `_selectConv()` 整会话重取覆盖 UI。改为：done 读取 `data['parts']` → `_convertServerParts()`，本地插入 `ChatMessage`（沿用生成时的同一份 parts），再 `_reconcileIds()` 只把本地临时 id 换成服务端 `message_id`；`store.appendAssistantTurn()` 由 `void` 改为返回 `String?` 落库 id，`done` 带 `message_id` 供对齐。编辑重发的 `branch_snapshots` 仍单独落库 |
+| 6 | toast 时间仍然太短（目测一秒） | 根因：`AnimationController.addStatusListener` 当关闭判定会被 MediaQuery / 键盘 / Overlay 重建打断。`top_toast.dart` 改为显式 `Timer(Duration(seconds: 5))` + `_startOnce()`/`_armTimer()`，`_hold` 控制器只驱动进度条视觉 |
+| 7 | 无权限时应弹授权框，而不是提示未授权 | `_loadRecentImages()` 无权限改走 `_askPermission()` 弹框，提供「去授权」按钮调用 `PhotoManager.openSetting()` |
+| 8 | 附件应纵向列表列在输入框上方，最多显示 5 条、可滚动、可删除、可点击预览 | `_buildAttachmentChips()` 由横向 chips 改为输入框上方 `ListView.builder` 纵向列表（高度 `5*36+8`，超出滚动），每条带删除按钮；新增 `_previewAttachment()` 支持图片 / 文本预览 |
+| 9 | 每个模型图标应自动换成对应品牌，而不是机器人 | 移植 rikkahub `AIIconMatcher` 规则为 `lib/services/model_icon.dart`（`ModelIconMatcher`，正则匹配 54 个品牌）；从 `rikkahub/app/src/main/assets/icons/` 转换 54 个 SVG/PNG 到 `assets/icons/*.png`（128×128），`pubspec.yaml` 声明 `assets/icons/`；`ModelIcon` 命中显示品牌图，未命中回退首字母方块。AI 头像、模型选择按钮、模型选择弹窗全部替换 |
+| 10 | API Keys 页每个 key 的框轮廓渲染为状态色，而不是整框填色 | `_buildKeyCard()` 由整框 `color: statusBg` 改为 `color: _card` + `Border.all(color: borderColor.withOpacity(0.75), width: 1.3)`，状态色只描边 |
+| 11 | 切换语言无效 | 根因：`MaterialApp.locale` / delegates 齐全，但 2301 行业务文案全是硬编码中文、无 `.arb`/`AppLocalizations`。新增轻量字典 `lib/l10n/app_strings.dart`（234 条主要文案）+ `AgnStrings.locale` / `tr()`，批量包装约 358 处 UI 字符串；`main.dart` 按 `langCode` 设 locale 并配合 `configRevision` 顶层 rebuild 即时生效 |
+| 12 | 会话数据第一重要，丢失无法挽回 | 见下节「会话数据保障」——done 不覆盖 UI、per-conversation stats、新增 2 条落库 / 重启回归测试 |
+
+### 会话数据保障（本版重点）
+
+- **不重渲染**：done 分支不再 `_selectConv(targetConvId)`；界面保留流式期间已生成的同一份 parts，仅对齐 id。
+- **落库即真相**：`appendAssistantTurn()` 返回落库消息 id，`parts`（含每块 `ms`）、`thinking_ms`、`usage`、`tool_calls` 一次性写盘；`done` 事件的 parts 与落库内容同源。
+- **回归测试** `agn-server/test/v1413_conversation_integrity_test.dart`（新增 2 条）：
+  1. `Store` 层：`appendAssistantTurn` 返回 msgId，6 块有序 parts（2 个不同耗时思考 + 2 个工具 + 2 段正文）完整落库，`flush()` 后全新 `Store` 从同一目录 `load()`，**逐字段核对一字不差**（专防「多思考互相覆盖」「内容被吞」）。
+  2. `HTTP` 层：真实 shelf Router 跑两轮对话 + 编辑重发 `branch_snapshots` + AI 保存记忆，`flush()` 后重启服务端（全新 Store / Router），`GET /conversations/<id>` 与 `GET /memories` 全部读回，**4 条消息 / 分支 / 记忆一条不丢**。
+- 清理 v1.4.13 重构遗留的 6 处死代码 warning（`_okBg`/`_errBg`、`_termuxHint`、`_pendingTextChunk`、`_ThinkingCard.live`、重复 import），`flutter analyze` 回到 0 error / 0 warning。
+
+### 验证
+
+- 后端 `dart analyze` **0 issue**；`dart test` **23/23**（原 21 + 新增 2 条会话完整性回归）
+- 前端 `flutter analyze` **0 error / 0 warning**（余 info 级提示）；`flutter test` **27/27**（全量 e2e 打真实 agn-server）
+- `dart compile exe` 重编服务端 AOT；`flutter build apk --release` 产出 `agn-shell-v1.4.13.apk`
 
 ---
 
@@ -471,19 +704,23 @@ dart run tools/fake_provider.dart 8888
 
 ```
 AGN-Studios-Handoff/
-├── AGN-交接说明.md          ← 本文件（先读这个）
-├── agn-shell-v1.4.3.apk     ← 可直接安装的成品 APK（含内嵌后端）【当前版本】
-├── agn-shell-v1.4.1.apk     ← 上一版存档
-├── agn-shell-v1.4.0.apk     ← 存档（含 v1.4.1 修复前的 P0 缺陷）
-├── agn-shell-v1.3.0.apk     ← 旧版存档
-├── agn-shell-v1.2.0.apk     ← 旧版存档
-├── agn-shell-v1.1.0.apk     ← 历史版本存档（含本地模拟与已知 bug，勿用于验收）
-├── agn-server               ← 服务端 AOT 二进制（linux-x64，免依赖运行，v1.4.3）
-├── agn-server-source.zip    ← 服务端完整源码（Dart/shelf，v1.4.3）
-├── agn-shell-source.zip     ← Flutter App 完整源码（v1.4.3）
-└── 参考源码/                 ← 开发期间参照的上游项目（完整含 .git）
+├── AGN-交接说明.md              ← 本文件（先读这个）
+├── AGN-下一步规划-深度思考与Todolist.md ← 差距报告深度评估 + 分期路线（v1.4.20 新增）
+├── AGN-AI自动测试提示词.md       ← 交给 AI 即可自动跑分层测试（v1.4.16 新增）
+├── tools/agn_gitlab_push.py     ← GitLab 自动推送脚本（v1.4.21 新增，每版交付自动执行）
+├── agn-shell-v1.4.21.apk        ← 可直接安装的成品 APK（含内嵌后端）【当前版本】
+├── AGN-source-v1.4.21.zip       ← 前后端完整源码（Flutter App + Dart/shelf 后端）【当前版本】
+├── agn-server                   ← 服务端 AOT 二进制（linux-x64，免依赖运行，v1.4.21）
+├── agn-shell-v1.4.20.apk … agn-shell-v1.1.0.apk  ← 18 个历史版本 APK 存档
+├── AGN-source-v1.4.20.zip       ← 上一版完整源码存档
+├── agn-shell-source.zip         ← 早期 App 分包源码存档
+├── agn-server-source.zip        ← 早期服务端分包源码存档
+├── src/                         ← 可构建源码工作副本（保持 agn-shell/agn-shell 与
+│                                  agn-server/agn-server 双层路径依赖，见「构建方法」）
+├── data/                        ← 服务端数据目录（agn_data.json）
+└── 参考源码/                     ← 开发期间参照的上游项目（完整含 .git）
     ├── operit-source.zip    ← 参考应用（设置结构/角色卡/调试器/工具确认门控的参照）
-    ├── rikkahub-source.zip  ← rikkahub tag 2.5.6（聊天气泡/消息交互的参照，注意是旧版而非最新）
+    ├── rikkahub-source.zip  ← rikkahub tag 2.5.6（聊天气泡/消息交互/品牌图标的参照，注意是旧版而非最新）
     ├── sakura-source.zip    ← 网关（网关控制台/策略引擎的参照）
     └── dsh-source.zip       ← dsh-effort-slider（推理等级面板的参照）
 ```
@@ -579,8 +816,9 @@ AGN_DATA=./data ./agn-server 11828
    填 PC 的局域网 IP → 自动连接；手机也可做服务端（内嵌服务仅回环，需走远程模式互通）。
 3. **WebUI**：浏览器开 `http://<后端IP>:11828/` 直接聊天。
 4. **数据位置**：App 内嵌数据在 `应用私有目录/files/agn-data/`（含 workspace/ 工作区与 uploads/ 附件）。
-5. **测试**：`flutter test`（25 条 e2e，全部打真实 agn-server + 假 OpenAI 上游，无本地模拟）；
-   服务端另有 3 条 cast 回归：`cd agn-server && dart test`。
+5. **测试**：`flutter test`（27 条 e2e，全部打真实 agn-server + 假 OpenAI 上游，无本地模拟）；
+   服务端 `cd agn-server && dart test`（24 条，含 v1.4.13 会话完整性回归 2 条、v1.4.15 禁用模型回归 1 条与
+   v1.4.14 网关控制台新 UI / 移除项回归断言）。
 
 ## 五、已知限制 / 后续建议
 
@@ -604,4 +842,4 @@ AGN_DATA=./data ./agn-server 11828
 | `agn-server/lib/store.dart` | 存储层（种子/持久化/统计） |
 
 ---
-*构建环境参考：Flutter 3.47.8 / Dart 3.13.7 / AGP 9.1.0 / Gradle 9.3.1 / JDK 20；`flutter analyze` / `dart analyze` 0 error / 0 warning（余 info 级提示）。v1.4.1 APK 即在本环境 `flutter build apk --release` 实际产出。*
+*构建环境参考：Flutter 3.47.8 / Dart 3.13.7 / AGP 9.1.0 / Gradle 9.3.1 / JDK 20 / Android SDK 36（build-tools 36.0.0）；`flutter analyze` / `dart analyze` 0 error / 0 warning（余 info 级提示）。v1.4.14 的 APK 与服务端 AOT 均在本环境由 `flutter build apk --release` 与 `dart compile exe bin/server.dart` 实际产出。*
