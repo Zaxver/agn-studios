@@ -15,17 +15,17 @@
 | `AGN_GITLAB_TOKEN=… python3 tools/agn_gitlab_push.py upload 1.4.13 …` | 只上传资产（可后台预热，已上传自动跳过） |
 | `python3 tools/agn_gitlab_push.py sync` | 把 `src/` 源码同步进 git 副本、commit、push main |
 | `python3 tools/agn_gitlab_push.py release 1.4.13 …` | 建 tag + Release（资产未传会自动先传） |
-| **`python3 tools/agn_gitlab_push.py publish 1.4.22 --notes "…"`** | **以后每版交付用这一条：sync + 单版本 Release 一键完成** |
+| **`python3 tools/agn_gitlab_push.py publish 1.4.23 --notes "…"`** | **以后每版交付用这一条：sync + 单版本 Release 一键完成** |
 
 凭据从环境变量 `AGN_GITLAB_TOKEN` 或 `~/.agn_gitlab_token` 读取。Tag 基于 `main` HEAD，Release 名 `AGN Studios vX.Y.Z`，Assets 同时附 APK 与源码 zip（浏览器链接 + API 链接）。脚本自身随 `sync` 进仓库 `tools/`，从仓库也能推送。
 
 **资产约定**：`AGN-source-vX.Y.Z.zip` 沿用 v1.4.12 起的历史结构，**只含 `agn-shell/` 与 `agn-server/` 两个可构建源码根目录**（内含各自的 `tools/` 子目录，如服务端 `fake_provider.dart`）；推送脚本、交接文档、规划文件属于交付工具链，放在 Handoff 根目录 `tools/` 与 `src/` 旁，并随 `sync` 进入 git 仓库的 `tools/` / `docs/`，**不塞进源码 zip**，以保持与历史 19 个源码包结构一致。
 
-**本次补推结果（2026-11-07 21:19 已核验）**：
-- `sync` 成功：`ba0f15d → fca9368`，main 同步到 v1.4.21 源码，`docs/` 与 `tools/agn_gitlab_push.py` 一并入库。
-- v1.4.13~v1.4.20 共 8 个积压版本 tag + Release 全部创建（v1.4.14 遇一次 GitLab 500，脚本自动重试成功）；`publish 1.4.21` 完成自动推送闭环验证（源码无变化跳过 commit → 上传 APK 75.9MB + 源码 zip → 建 tag/Release）。
-- **GitLab 现有 20 个 tag、20 个 Release**（v1.1.0 … v1.4.21）；每个补推版本 Assets 同时附 APK 与源码 zip 的浏览器链接 + API 链接。清单见 `/workspace/AGN-Studios-GitLab-发布清单.md`。
-- **如实标注**：本次 9 个 tag 均基于 push 后的 main HEAD `fca9368`（v1.4.21 源码快照），因本地未留存中间源码提交；**各版本精确源码以对应 Release 的 `AGN-source-vX.Y.Z.zip` 为准**，tag 仅作版本锚点。
+**推送结果（2026-11-07 22:42 已核验）**：
+- `sync` 成功：`ba0f15d → fca9368 → 47c5fbf → 6d86f8d`，main 同步到 v1.4.22 源码，`docs/` 与 `tools/agn_gitlab_push.py` 一并入库。
+- v1.4.13~v1.4.20 共 8 个积压版本 tag + Release 全部创建（v1.4.14 遇一次 GitLab 500，脚本自动重试成功）；`publish 1.4.21` 完成闭环验证；**`publish 1.4.22` 再次验证自动推送**（sync 15 文件变更 → 上传 APK 75.9MB + 源码 zip → 建 tag/Release）。以后每版交付末尾固定执行，无需再提醒。
+- **GitLab 现有 21 个 tag、21 个 Release**（v1.1.0 … v1.4.22）；每个版本 Assets 同时附 APK 与源码 zip 的浏览器链接 + API 链接。清单见 `/workspace/AGN-Studios-GitLab-发布清单.md`。
+- **如实标注**：v1.4.13~v1.4.21 这 9 个 tag 均基于 main HEAD `fca9368`（v1.4.21 源码快照），因本地未留存中间源码提交，**其精确源码以对应 Release 的 `AGN-source-vX.Y.Z.zip` 为准**；v1.4.22 起 tag 基于真实源码提交 `6d86f8d`，与该版源码一致。
 
 ---
 
