@@ -1,6 +1,6 @@
 # AGN Studios — 项目交付包（Handoff）
 
-**版本：v1.4.21 ｜ 交接日期：2026-11-07 ｜ 平台：Android (arm64) + 服务端全平台**
+**版本：v1.4.22 ｜ 交接日期：2026-11-07 ｜ 平台：Android (arm64) + 服务端全平台**
 
 ---
 
@@ -26,6 +26,39 @@
 - v1.4.13~v1.4.20 共 8 个积压版本 tag + Release 全部创建（v1.4.14 遇一次 GitLab 500，脚本自动重试成功）；`publish 1.4.21` 完成自动推送闭环验证（源码无变化跳过 commit → 上传 APK 75.9MB + 源码 zip → 建 tag/Release）。
 - **GitLab 现有 20 个 tag、20 个 Release**（v1.1.0 … v1.4.21）；每个补推版本 Assets 同时附 APK 与源码 zip 的浏览器链接 + API 链接。清单见 `/workspace/AGN-Studios-GitLab-发布清单.md`。
 - **如实标注**：本次 9 个 tag 均基于 push 后的 main HEAD `fca9368`（v1.4.21 源码快照），因本地未留存中间源码提交；**各版本精确源码以对应 Release 的 `AGN-source-vX.Y.Z.zip` 为准**，tag 仅作版本锚点。
+
+---
+
+## 二二、v1.4.22 变更记录（二十一轮：P0 收尾 + 附件随消息显示）
+
+> 用户指令原话：「**广播局域网不动。key加密随便弄一下就行。瘦身什么的也随便。你权限随便申请，反正没后门代码，自用而已。**」
+
+### ① API Key 落盘轻量加密（「随便弄一下就行」）
+
+- 新增 `agn-server/lib/key_cipher.dart`：纯 Dart、零依赖、可逆混淆。每份数据文件用独立 16 字节随机盐（`vault.salt` 随 JSON 一起落盘，备份/迁移不丢），xorshift32 密钥流 + 头部长度/tag 自检，密文前缀 `enc:v1:`。
+- `store.dart`：`flush()` 时把 `keys[].realKey` 换成密文写入，`load()` 时还原。**内存中始终是明文**，所以 `llm.dart` / `api.dart` / 网关 / 模型组轮换等所有业务代码零改动。
+- **平滑升级**：老版本写入的明文 Key 读入时原样返回，下一次 `flush()` 自动转密文；错盐 / 篡改 / 非法 base64 一律原样返回，不抛异常、不产出乱码 Key，不破坏「会话数据第一重要」。
+- **强度如实标注**：这是防「打开 JSON / 备份文件一眼看到 `sk-xxx`」的**轻量混淆，不是密码学安全加密**——盐与算法都在 App 内、纯 Dart、不接 Android Keystore，可被逆向还原。按你的自用定位刻意不做重方案，也不做「假加密」式安全承诺。
+
+### ② 附件显示在对应用户消息下方（v1.4.17 历史未闭环，本轮根修）
+
+- **根因**：附件数据链路其实一直是通的——`_sendText` 传 `attachments` → 后端 `appendUserTurn` 落库 → `ChatMessage.fromJson` 还原字段；唯独 `_buildUserMessage` **从未渲染** `msg.attachments`，且本地乐观用户消息不带该字段。所以表现为「文件发过去了，但那条消息下面什么都不显示」。
+- **修复**：用户气泡下方新增右对齐附件 chips（图片/文件图标 + 可读名，自动去掉 `up-<时间戳>-` 前缀）；本地乐观消息发出瞬间就挂上附件，无需等会话重载。
+- **可点预览**：新增后端 `GET /api/files/raw?path=uploads/<name>` 返回原始字节（仅限 `uploads/`、复用防目录穿越、受 `/api/*` 鉴权保护且回环豁免）；前端 `AgnApi.attachmentBytes()` 读取，图片用 `Image.memory` 预览、文本读前 4KB、其余如实提示。此前 `/files/read` 会 `utf8.decode` 把图片变成乱码，必须走原始字节。
+- 抽纯函数 `attachmentDisplayName` / `attachmentIsImage` 便于回归。
+
+### ③ 按你的决策关闭的取舍（不擅自改）
+
+| 项 | 你的答复 | 处理 |
+|---|---|---|
+| `broadcast_lan` 默认关闭 | 「广播局域网不动」 | **永久不改**，OOBE 完成自动开局域网保持 v1.4.4 已验收行为；由 v1.4.21 的鉴权 + 回环豁免 + 启动告警兜底 |
+| Manifest 权限瘦身 | 「瘦身什么的也随便」「权限随便申请，自用」 | **不做名义瘦身**；`CAMERA/RECORD_AUDIO/LOCATION` 被权限探测真实引用，删了会坏 OOBE/调试器 |
+| release 正式密钥实签 | 未提供材料 | 配置保持就绪（`key.properties.example`），无 `.jks` 时回退 debug，不阻塞交付 |
+| Skill / 插件市场 | 上一轮已明确 | 规划文件「🔴 永久排除边界」继续生效 |
+
+### 验证
+
+后端 `dart analyze` 0 issue、`dart test` **61/61**（新增 Key 加密 9 条 + `/files/raw` 安全 4 条）；前端 `flutter analyze` 0 error / 0 warning、`flutter test` **40/40**（新增附件 7 条）；AOT health → 1.4.22；APK versionCode 30 / versionName 1.4.22。
 
 ---
 
@@ -712,11 +745,11 @@ AGN-Studios-Handoff/
 ├── AGN-下一步规划-深度思考与Todolist.md ← 差距报告深度评估 + 分期路线（v1.4.20 新增）
 ├── AGN-AI自动测试提示词.md       ← 交给 AI 即可自动跑分层测试（v1.4.16 新增）
 ├── tools/agn_gitlab_push.py     ← GitLab 自动推送脚本（v1.4.21 新增，每版交付自动执行）
-├── agn-shell-v1.4.21.apk        ← 可直接安装的成品 APK（含内嵌后端）【当前版本】
-├── AGN-source-v1.4.21.zip       ← 前后端完整源码（Flutter App + Dart/shelf 后端）【当前版本】
-├── agn-server                   ← 服务端 AOT 二进制（linux-x64，免依赖运行，v1.4.21）
-├── agn-shell-v1.4.20.apk … agn-shell-v1.1.0.apk  ← 18 个历史版本 APK 存档
-├── AGN-source-v1.4.20.zip       ← 上一版完整源码存档
+├── agn-shell-v1.4.22.apk        ← 可直接安装的成品 APK（含内嵌后端）【当前版本】
+├── AGN-source-v1.4.22.zip       ← 前后端完整源码（Flutter App + Dart/shelf 后端）【当前版本】
+├── agn-server                   ← 服务端 AOT 二进制（linux-x64，免依赖运行，v1.4.22）
+├── agn-shell-v1.4.21.apk … agn-shell-v1.1.0.apk  ← 19 个历史版本 APK 存档
+├── AGN-source-v1.4.21.zip       ← 上一版完整源码存档
 ├── agn-shell-source.zip         ← 早期 App 分包源码存档
 ├── agn-server-source.zip        ← 早期服务端分包源码存档
 ├── src/                         ← 可构建源码工作副本（保持 agn-shell/agn-shell 与

@@ -1134,6 +1134,11 @@ class _MainScreenState extends State<MainScreen> {
           id: 'p${DateTime.now().millisecondsSinceEpoch}',
           role: 'user',
           content: text,
+          // v1.4.22：发出瞬间就把附件挂到这条消息上，气泡下方立即显示，
+          // 无需等会话重载（此前本地乐观消息不带 attachments）。
+          attachments: attachmentNames.isEmpty
+              ? null
+              : List<String>.of(attachmentNames),
         );
         // v1.4.0：编辑重发的归档分支挂到新 user 消息（内存级显示）。
         // v1.4.5：_pendingEditBranch 留到 done/error 后由 _selectConv
@@ -1758,6 +1763,11 @@ class _MainScreenState extends State<MainScreen> {
               ),
             ],
           ),
+          // v1.4.22：附件显示在这条用户消息下方（不是输入框上方）。
+          // 数据链路（发送 → 后端 appendUserTurn 落库 → fromJson）早已通，
+          // 此前缺的只是渲染层这一块，导致 v1.4.17 反馈一直没闭环。
+          if (msg.attachments != null && msg.attachments!.isNotEmpty)
+            _buildMessageAttachments(msg.attachments!),
           // 时间戳（设置页开关真实生效）
           if (_showTimestamp && time.isNotEmpty)
             Padding(
@@ -1779,6 +1789,135 @@ class _MainScreenState extends State<MainScreen> {
             _buildBranchSwitch(msg),
           ]),
         ],
+      ),
+    );
+  }
+
+  // ---------- v1.4.22：用户消息下方的附件 ----------
+  Widget _buildMessageAttachments(List<String> stored) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 5, right: 2, bottom: 2),
+      child: Wrap(
+        alignment: WrapAlignment.end,
+        spacing: 6,
+        runSpacing: 5,
+        children: [for (final s in stored) _messageAttachmentChip(s)],
+      ),
+    );
+  }
+
+  Widget _messageAttachmentChip(String stored) {
+    final name = attachmentDisplayName(stored);
+    final isImage = attachmentIsImage(name);
+    return InkWell(
+      onTap: () {
+        _previewStoredAttachment(stored);
+      },
+      borderRadius: BorderRadius.circular(7),
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 220),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: AppC.card2,
+          borderRadius: BorderRadius.circular(7),
+          border: Border.all(color: AppC.border, width: 0.7),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(isImage ? Icons.image_outlined : Icons.attach_file,
+              size: 13, color: Brand.secondary),
+          const SizedBox(width: 5),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 175),
+            child: Text(name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: AppC.fgSoft)),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  /// 点击历史消息附件：图片读原始字节预览，文本读前 4KB，其余如实提示。
+  Future<void> _previewStoredAttachment(String stored) async {
+    final name = attachmentDisplayName(stored);
+    final isImage = attachmentIsImage(name);
+    List<int>? bytes;
+    String? textPreview;
+    if (widget.api.useRemote) {
+      bytes = await widget.api.attachmentBytes(stored);
+      if (!isImage && bytes != null && !bytes.contains(0)) {
+        try {
+          textPreview = utf8.decode(
+              bytes.length > 4000 ? bytes.sublist(0, 4000) : bytes,
+              allowMalformed: true);
+        } catch (_) {}
+      }
+    }
+    if (!mounted) return;
+    final imageBytes =
+        (isImage && bytes != null) ? Uint8List.fromList(bytes) : null;
+    showDialog(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: AppC.card,
+        insetPadding: const EdgeInsets.all(16),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(children: [
+                Icon(isImage ? Icons.image_outlined : Icons.attach_file,
+                    size: 16, color: Brand.secondary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: AppC.fg)),
+                ),
+                IconButton(
+                    icon: const Icon(Icons.close, size: 18),
+                    onPressed: () => Navigator.of(ctx).pop()),
+              ]),
+              const SizedBox(height: 8),
+              if (imageBytes != null)
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                      maxHeight: MediaQuery.of(ctx).size.height * 0.6),
+                  child: InteractiveViewer(
+                      child: Image.memory(imageBytes, fit: BoxFit.contain)),
+                )
+              else if (textPreview != null && textPreview.isNotEmpty)
+                Container(
+                  constraints: const BoxConstraints(maxHeight: 360),
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                      color: AppC.card2,
+                      borderRadius: BorderRadius.circular(8)),
+                  child: SingleChildScrollView(
+                    child: SelectableText(textPreview,
+                        style: TextStyle(
+                            fontSize: 11,
+                            color: AppC.fgMono,
+                            fontFamily: 'monospace')),
+                  ),
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(tr('该附件暂不支持预览或已不在服务端'),
+                      style:
+                          TextStyle(fontSize: 12, color: Colors.grey[500])),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -7,11 +7,17 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'key_cipher.dart';
+
 class Store {
-  Store(this.dataDir);
+  Store(this.dataDir) : _vault = KeyCipher.fresh();
 
   final String dataDir;
   File get _file => File('$dataDir/agn_data.json');
+
+  /// v1.4.22：API Key 落盘轻量混淆用的盐。随数据文件一起持久化；
+  /// 内存中 `keys[i]['realKey']` 始终是明文，业务代码零改动。
+  KeyCipher _vault;
 
   // ================= 内存数据（与前端 Mock 同构） =================
   Map<String, dynamic> config = {};
@@ -157,6 +163,7 @@ class Store {
       }
     }
     config = defaultConfig();
+    _vault = KeyCipher.fresh(); // 全新数据文件用独立随机盐
 
     // —— 提供商（v1.4.0：不内置，全部由用户自行添加）——
 
@@ -187,9 +194,12 @@ class Store {
   // ================= 持久化 =================
   void load() {
     final j = jsonDecode(_file.readAsStringSync()) as Map<String, dynamic>;
+    // v1.4.22：先恢复盐，再解密 Key。老文件无 vault → 新建盐，
+    // 其中的明文 Key 由 _openKeys 原样保留，下次 flush 自动转密文。
+    _vault = KeyCipher.fromJson(j['vault']);
     config = (j['config'] ?? {}) as Map<String, dynamic>;
     conversations = (j['conversations'] as List).cast<Map<String, dynamic>>();
-    keys = (j['keys'] as List).cast<Map<String, dynamic>>();
+    keys = _openKeys((j['keys'] as List).cast<Map<String, dynamic>>());
     providers = (j['providers'] as List).cast<Map<String, dynamic>>();
     models = (j['models'] as List).cast<Map<String, dynamic>>();
     personas = (j['personas'] as List).cast<Map<String, dynamic>>();
@@ -205,6 +215,30 @@ class Store {
     log('info', 'load', '已从 ${_file.path} 恢复');
     sanitizeCooldowns();
   }
+
+  /// v1.4.22：读入时把密文 realKey 还原成内存明文。
+  /// 只复制含密文的那一把，明文 Key 保持原 Map 引用，避免无谓拷贝。
+  List<Map<String, dynamic>> _openKeys(List<Map<String, dynamic>> raw) =>
+      raw.map((k) {
+        final v = k['realKey'];
+        if (v is String && KeyCipher.isSealed(v)) {
+          final m = Map<String, dynamic>.from(k);
+          m['realKey'] = _vault.open(v);
+          return m;
+        }
+        return k;
+      }).toList();
+
+  /// v1.4.22：落盘时把 realKey 换成密文（深拷贝，**不修改内存**，
+  /// 否则本次进程内后续请求会拿到密文当 API Key 发出去）。
+  List<Map<String, dynamic>> _sealKeys(List<Map<String, dynamic>> src) =>
+      src.map((k) {
+        final v = k['realKey'];
+        if (v is! String) return k;
+        final m = Map<String, dynamic>.from(k);
+        m['realKey'] = _vault.seal(v);
+        return m;
+      }).toList();
 
   /// v1.4.17：冷却数据清洗（load/启动兜底）。
   /// 历史 bug：per-key cdDur 无上限，曾被写成巨值（如 21 亿秒 ≈ 2^31 ms 量级），
@@ -276,7 +310,9 @@ class Store {
       final payload = jsonEncode({
         'config': config,
         'conversations': conversations,
-        'keys': keys,
+        // v1.4.22：Key 明文不出内存；盐随文件走，备份/迁移后可正常解密
+        'vault': _vault.toJson(),
+        'keys': _sealKeys(keys),
         'providers': providers,
         'models': models,
         'personas': personas,

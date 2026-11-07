@@ -43,6 +43,25 @@ class Conversation {
   }
 }
 
+/// v1.4.22：附件「存储名 → 可读显示名」。
+/// 上传时格式为 `up-<毫秒时间戳>-<原文件名>`（见 agn_api.attachmentUpload），
+/// 历史消息里只有存储名，直接展示会带一长串无意义时间戳前缀。
+String attachmentDisplayName(String stored) {
+  final m = RegExp(r'^up-\d+-').firstMatch(stored);
+  return (m != null && stored.length > m.end) ? stored.substring(m.end) : stored;
+}
+
+/// v1.4.22：按扩展名判断附件是否为可预览图片（大小写不敏感）。
+bool attachmentIsImage(String name) {
+  final n = name.toLowerCase();
+  return n.endsWith('.png') ||
+      n.endsWith('.jpg') ||
+      n.endsWith('.jpeg') ||
+      n.endsWith('.gif') ||
+      n.endsWith('.webp') ||
+      n.endsWith('.bmp');
+}
+
 class ChatMessage {
   final String id;
   final String role;

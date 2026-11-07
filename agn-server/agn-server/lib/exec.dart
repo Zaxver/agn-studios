@@ -153,6 +153,38 @@ class ExecService {
       return _json({'path': rel, 'content': utf8.decode(bytes, allowMalformed: true)});
     });
 
+    // ---- v1.4.22：附件原始字节（历史消息里的图片/文件预览）----
+    // /files/read 会把二进制 utf8.decode 成乱码，图片必须用原始字节。
+    // 仅允许 uploads/ 目录，且复用 _resolve 的防目录穿越校验；
+    // 该端点挂在 /api/ 下，受鉴权中间件保护，回环来源豁免。
+    r.get('/files/raw', (Request req) async {
+      final rel = req.url.queryParameters['path'] ?? '';
+      if (!rel.startsWith('uploads/')) {
+        return _json({'error': '仅允许访问聊天附件'}, 403);
+      }
+      final f = _resolve(rel);
+      if (f == null || !f.existsSync() || f is! File) {
+        return _json({'error': '文件不存在'}, 404);
+      }
+      final n = rel.split('/').last.toLowerCase();
+      final mime = n.endsWith('.png')
+          ? 'image/png'
+          : (n.endsWith('.jpg') || n.endsWith('.jpeg'))
+              ? 'image/jpeg'
+              : n.endsWith('.gif')
+                  ? 'image/gif'
+                  : n.endsWith('.webp')
+                      ? 'image/webp'
+                      : n.endsWith('.bmp')
+                          ? 'image/bmp'
+                          : 'application/octet-stream';
+      final bytes = await f.readAsBytes();
+      return Response.ok(bytes, headers: {
+        'content-type': mime,
+        'cache-control': 'private, max-age=3600',
+      });
+    });
+
     // ---- 写文件（新建/覆盖）----
     r.post('/files/write', (Request req) async {
       final denied = deny('file-io');

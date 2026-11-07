@@ -108,7 +108,7 @@ class AgnServer {
         );
         final actual = _instance!.port; // port=0（测试）时返回真实分配端口
         store.log('info', 'boot',
-            'AGN Server v1.4.21 已启动: port=$actual loopback=$loopbackOnly');
+            'AGN Server v1.4.22 已启动: port=$actual loopback=$loopbackOnly');
         // v1.4.21 P0：对外监听但没开鉴权 → 明确告警（不改变行为，避免
         // 破坏 v1.4.4 验收过的「OOBE 完成即可局域网访问」体验）。
         if (!loopbackOnly && store.gatewayConfig['auth_enabled'] != true) {

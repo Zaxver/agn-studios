@@ -544,6 +544,23 @@ class AgnApi {
     }
   }
 
+  /// v1.4.22：读取已发送附件的原始字节，供历史消息里的图片预览。
+  /// 走与上传同一套 http 客户端（回环来源由后端鉴权豁免），
+  /// 因此不需要在 Image.network 的 URL 里拼 token。
+  Future<List<int>?> attachmentBytes(String storedName) async {
+    _ensure();
+    try {
+      final uri = Uri.parse('$_remoteBase/api/files/raw?path=uploads/'
+          '${Uri.encodeQueryComponent(storedName)}');
+      final r = await _bypassHttpMock(
+          () => http.get(uri).timeout(const Duration(seconds: 20)));
+      if (r.statusCode >= 400) return null;
+      return r.bodyBytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 真实聊天 WS。未连接抛 [BackendNotConnected]。
   /// 每次返回**新**连接：main_screen 重连/重挂载时先关旧连接再取新，
   /// 复用已关闭的 channel 会抛 "Stream has already been listened to"。
