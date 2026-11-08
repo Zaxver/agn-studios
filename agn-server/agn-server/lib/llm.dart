@@ -11,8 +11,12 @@ import 'dart:math' as math;
 
 import 'package:archive/archive_io.dart';
 
+import 'ids.dart';
+import 'memory_rank.dart';
+import 'search_providers.dart';
 import 'skill_repo.dart';
 import 'store.dart';
+import 'token_estimator.dart';
 
 /// v1.4.1：安全取 config 嵌套 map——defaultConfig 的嵌套字面量推断为
 /// Map<String, Object>，const {} 为 Map<dynamic, dynamic>，直接
@@ -20,6 +24,21 @@ import 'store.dart';
 /// （实测：上游失败: type '_Map<dynamic, dynamic>' is not a subtype...）。
 Map<String, dynamic> _cfgMap(dynamic v) =>
     v is Map<String, dynamic> ? v : (v is Map ? Map<String, dynamic>.from(v) : <String, dynamic>{});
+
+/// v1.4.23 MCP 动态工具注入点（契约 §3）。
+/// 主 agent 收尾时把 McpManager.toolSchemas() 的返回值整体赋给本列表，
+/// _toolSchemas() 会把它们追加到工具声明末尾；签名仅依赖
+/// List<Map<String, dynamic>>，不 import / 不依赖 D（mcp_client.dart）的具体类型。
+// MCP_HOOK
+List<Map<String, dynamic>> mcpDynamicTools = <Map<String, dynamic>>[];
+
+/// v1.4.23：MCP 工具调用回调（由 bootstrap 的 McpRegistry 注入）。
+/// llm.dart 不 import mcp_client.dart，保持「工具循环」与具体 MCP 实现解耦；
+/// 未注入时 _runTool 的 default 分支仍返回原有「未知工具」。
+typedef McpToolInvoker = Future<Map<String, dynamic>> Function(
+    String name, Map<String, dynamic> args);
+
+McpToolInvoker? mcpToolInvoker;
 
 
 class _NoMockOverrides extends HttpOverrides {
@@ -358,66 +377,89 @@ class LlmService {
     return '【工具调用】你可以调用以下工具完成任务：\n${caps.join('\n')}';
   }
 
-  /// 记忆检索：按关键词重叠度取相关记忆（真实读取记忆库）
+  /// v1.4.23：记忆检索接线到 memory_rank.dart 的纯函数
+  /// （关键词加权 + 小同义词归一 + 时间衰减），取 top5。
   String relevantMemories(String? query) {
     if (query == null || query.trim().isEmpty || store.memories.isEmpty) return '';
-    String norm(String s) =>
-        s.replaceAll(RegExp(r'[\s，。！？、；：""''（）()【】\[\]<>《》~·…—\-_/\\.,!?;:"\']'), ' ')
-            .toLowerCase();
-    final qs = norm(query).split(' ').where((w) => w.length >= 2).toSet();
-    if (qs.isEmpty) return '';
-    final scored = <(int, Map<String, dynamic>)>[];
-    for (final m in store.memories) {
-      final content = norm((m['content'] ?? '') as String);
-      if (content.isEmpty) continue;
-      var score = 0;
-      for (final w in qs) {
-        if (content.contains(w)) score += w.length;
-      }
-      if (score > 0) scored.add((score, m));
-    }
-    scored.sort((a, b) => b.$1.compareTo(a.$1));
-    return scored
-        .take(5)
-        .map((e) => '- ${(e.$2['content'] as String)}')
-        .join('\n');
+    final entries = <MemoryEntry>[
+      for (final m in store.memories)
+        MemoryEntry(
+          content: (m['content'] ?? '').toString(),
+          title: (m['title'] ?? '').toString(),
+          tags: _memoryTags(m),
+          timestampMs: _memoryTimeMs(m),
+        ),
+    ];
+    final ranked = rankMemories(entries, query, topN: 5);
+    return <String>[for (final r in ranked) '- ${r.entry.content}'].join('\n');
   }
 
-  /// 真实联网搜索（DuckDuckGo HTML，取前 5 条摘要；失败静默返回空）。
+  /// 记忆标签（兼容 List 字段或逗号/空格分隔字符串；缺失则空）。
+  List<String> _memoryTags(Map<String, dynamic> m) {
+    final t = m['tags'];
+    if (t is List) return t.map((e) => e.toString()).toList();
+    if (t is String && t.isNotEmpty) {
+      return t.split(RegExp(r'[\s,，]+')).where((e) => e.isNotEmpty).toList();
+    }
+    return const <String>[];
+  }
+
+  /// 记忆时间：支持 ms 时间戳 / ISO / 'yyyy-MM-dd HH:mm' 格式字符串。
+  int? _memoryTimeMs(Map<String, dynamic> m) {
+    final t = m['time'] ?? m['ts'] ?? m['createdAt'] ?? m['created_at'];
+    if (t is num) return t.toInt();
+    if (t is String && t.isNotEmpty) {
+      final iso = t.contains('T') ? t : t.replaceAll(' ', 'T');
+      return DateTime.tryParse(iso)?.millisecondsSinceEpoch;
+    }
+    return null;
+  }
+
+  /// v1.4.23：可配置搜索 provider + 失败可见（不再静默返回空）。
   /// web-search 技能被禁用时直接返回空（权限页真实生效）。
-  Future<String> webSearch(String query) async {
+  Future<String> webSearch(String query,
+      {void Function(Map<String, dynamic>)? onEvent}) async {
     if (!_skillOn('web-search')) {
       store.log('warn', 'search', '搜索技能已禁用，跳过联网搜索');
       return '';
     }
+    final sc = _cfgMap(store.config['search']);
+    final provider = resolveSearchProvider(sc['provider']);
+    final customEndpoint = (sc['custom_endpoint'] ?? '').toString();
+    final failVisible = (sc['fail_visible'] ?? true) == true;
+    late final SearchOutcome outcome;
     try {
-      final uri = Uri.parse(
-          'https://html.duckduckgo.com/html/?q=${Uri.encodeQueryComponent(query)}');
+      final uri =
+          buildSearchUri(provider, query, customEndpoint: customEndpoint);
       final req = await _http.getUrl(uri);
       req.headers.set('user-agent', 'Mozilla/5.0 (AGN-Server)');
       final res = await req.close().timeout(const Duration(seconds: 6));
-      if (res.statusCode != 200) return '';
-      final html = await res.transform(utf8.decoder).join();
-      final re = RegExp(
-          r'<a[^>]*class="result__a"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</a>',
-          multiLine: true,
-          dotAll: true);
-      String clean(String s) => s
-          .replaceAll(RegExp(r'<[^>]+>'), '')
-          .replaceAll('&amp;', '&')
-          .replaceAll('&quot;', '"')
-          .replaceAll('&#x27;', "'")
-          .trim();
-      final lines = <String>[];
-      for (final m in re.allMatches(html).take(5)) {
-        lines.add('- ${clean(m.group(1)!)}：${clean(m.group(2)!)}');
-      }
-      store.log('info', 'search', '搜索「$query」→ ${lines.length} 条结果');
-      return lines.join('\n');
+      final body = await res.transform(utf8.decoder).join();
+      outcome = makeSearchOutcome(provider, body,
+          statusCode: res.statusCode, failVisible: failVisible);
     } catch (e) {
-      store.log('warn', 'search', '搜索失败: $e');
-      return '';
+      outcome = makeSearchOutcome(provider, '',
+          statusCode: 0,
+          failVisible: failVisible,
+          networkError: '网络请求失败: $e');
     }
+    if (outcome.ok) {
+      store.log('info', 'search',
+          '搜索「$query」[${searchProviderName(provider)}] → ${outcome.hits.length} 条结果');
+      return outcome.toVisibleText();
+    }
+    // 失败绝不静默吞掉：记日志 + 按 search.fail_visible 把原因作为可见文本/status 回传。
+    store.log('warn', 'search',
+        '搜索失败[${searchProviderName(provider)}]: ${outcome.error}');
+    final visible = outcome.toVisibleText();
+    if (failVisible && visible.isNotEmpty) {
+      onEvent?.call(<String, dynamic>{
+        'type': 'status',
+        'state': 'search_failed',
+        'message': visible,
+      });
+    }
+    return visible;
   }
 
   /// 流式对话：优先真实 LLM，失败按 config.gateway.max_retry 换 Key 重试，
@@ -460,7 +502,7 @@ class LlmService {
     var searchCtx = '';
     if (search) {
       onEvent({'type': 'status', 'state': 'searching', 'message': '正在联网搜索…'});
-      searchCtx = await webSearch(content);
+      searchCtx = await webSearch(content, onEvent: onEvent);
     }
     // 2. 路由 Key + 提供商（失败换 Key 重试，次数取 config.gateway.max_retry）
     final modelInfo = store.models
@@ -816,8 +858,11 @@ class LlmService {
         .map(_cfgMap)
         .firstOrNull;
     // 工具调用开关：agent.tools_enabled（默认开；上游不支持时自动降级为普通对话）
+    // v1.4.23：最大工具轮数由 agent.tool_rounds 配置（缺省 4）。
+    final maxToolRounds =
+        ((agent['tool_rounds'] ?? defaultToolRounds) as num).toInt().clamp(1, 20);
     final toolsEnabled =
-        (agent['tools_enabled'] ?? true) == true && round < _maxToolRounds;
+        (agent['tools_enabled'] ?? true) == true && round < maxToolRounds;
     // 组消息：system + 历史（按预算裁剪）+ 本条（含搜索结果）
     // v1.4.0：上下文预算每模型自配（models[].ctx，不给全局选项）；
     // 自动压缩阈值改百分比（auto_compress.threshold_pct，50-95）
@@ -832,21 +877,22 @@ class LlmService {
     final maxCtx = compress ? (modelCtx * pct).toInt() : 1 << 40;
     final imgTurns = ((agent['image_history_turns'] ?? 5) as num).toInt();
     final medTurns = ((agent['media_history_turns'] ?? 3) as num).toInt();
+    // v1.4.23：真 token 估算 + 摘要压缩（超长历史不再 break 丢弃更早历史）。
+    final estimator = estimatorFor((agent['ctx_estimator'] ?? 'auto').toString());
     final history = <Map<String, dynamic>>[];
     final conv = store.convById(convId);
     if ((conv?['messages'] as List?) != null) {
-      var budget = maxCtx; // 粗略估算：1 token ≈ 2 字符（中文为主）
-      final all = (conv!['messages'] as List)
+      final allChrono = (conv!['messages'] as List)
           .cast<Map<String, dynamic>>()
-          .toList()
-          .reversed;
-      // 轮数口径：从最新一条用户消息往前数，第 N 轮之后的图片/媒体附件不再重发
+          .toList();
+      final comp = compressHistoryMessages(allChrono,
+          maxTokens: maxCtx, estimate: estimator);
+      // 图片/媒体附件按轮数过滤（从最新往前数第 N 轮），仅作用于保留原文的消息。
+      final recentMsgs = <Map<String, dynamic>>[];
       var turn = 0;
-      for (final m in all) {
+      for (var i = comp.recent.length - 1; i >= 0; i--) {
+        final m = comp.recent[i];
         final c = (m['content'] ?? '') as String;
-        final cost = c.length ~/ 2 + 8;
-        if (budget - cost < 0) break;
-        budget -= cost;
         if (m['role'] == 'user') {
           turn++;
           final stored = ((m['attachments'] as List?) ?? const [])
@@ -854,21 +900,24 @@ class LlmService {
               .where((name) =>
                   File('$workspaceDir/uploads/$name').existsSync())
               .toList();
-          // 按轮数过滤：图片保留最近 imgTurns 轮，其余媒体保留最近 medTurns 轮
           final keep = stored.where((name) {
             final ext = name.split('.').last.toLowerCase();
             final isImg = ['png', 'jpg', 'jpeg', 'webp', 'gif'].contains(ext);
             return turn <= (isImg ? imgTurns : medTurns);
           }).toList();
-          history.insert(0, {
+          recentMsgs.insert(0, {
             'role': 'user',
             'content': c,
             if (keep.isNotEmpty) 'attachments': keep,
           });
         } else {
-          history.insert(0, {'role': m['role'], 'content': c});
+          recentMsgs.insert(0, {'role': m['role'], 'content': c});
         }
       }
+      history.addAll(<Map<String, dynamic>>[
+        if (comp.hasSummary) {'role': 'system', 'content': comp.summary},
+        ...recentMsgs,
+      ]);
     }
     final msgs = <Map<String, dynamic>>[
       if (buildSystem(persona: persona, userQuery: content, model: model).isNotEmpty)
@@ -1122,11 +1171,36 @@ class LlmService {
       );
     }
 
-    // —— 工具调用：执行并把结果回灌给上游，再取最终回答 ——
+    // —— 工具调用（v1.4.23：并行执行 + 结果按原顺序回填），再取最终回答 ——
     if (toolBuf.isNotEmpty && (isCancelled == null || !isCancelled())) {
       final calls = toolBuf.entries.toList()
         ..sort((a, b) => a.key.compareTo(b.key));
-      final executed = <Map<String, dynamic>>[];
+      // 先按原顺序组装调用元数据（at 沿用跨轮累计口径）。
+      final at = prevText.length + replyBuf.length;
+      final metas = <Map<String, dynamic>>[
+        for (final e in calls)
+          <String, dynamic>{
+            'id': e.value['id'],
+            'name': (e.value['name'] ?? '') as String,
+            'arguments': _parseArgs((e.value['arguments'] ?? '') as String),
+            'at': at,
+          },
+      ];
+      // 同一轮多个 tool_call 用 Future.wait 并行执行，结果按原顺序收集。
+      final results = await runToolsInOrder<Map<String, dynamic>,
+          Map<String, dynamic>>(
+        metas,
+        (m) => _runTool(m['name'] as String,
+            (m['arguments'] as Map).cast<String, dynamic>()),
+      );
+      // 纯函数编排：先依序 emit 全部 tool_call，再依序 emit 全部 tool_result，
+      // parts 有序块结构与 tool_call→tool_result 事件顺序保持不变。
+      final plan = planParallelToolRound(metas, results);
+      for (final ev in plan.events) {
+        onEvent(ev);
+      }
+      parts.addAll(plan.parts);
+      final executed = plan.executed;
       final followUp = <Map<String, dynamic>>[
         {
           'role': 'assistant',
@@ -1143,62 +1217,8 @@ class LlmService {
               }
           ],
         },
+        ...plan.followUp,
       ];
-      for (final e in calls) {
-        if (isCancelled != null && isCancelled()) break;
-        final name = (e.value['name'] ?? '') as String;
-        final args = _parseArgs((e.value['arguments'] ?? '') as String);
-        // v1.4.0：at = 工具调用发生时已生成的文本长度（前端把卡片插入到该位置）
-        // v1.4.12：跨轮累计——旧实现只算本轮 replyBuf，第二轮起的工具卡 at
-        // 从 0 重算，前端按全局位置插入导致文本"跑到上面去"（实测）
-        final at = prevText.length + replyBuf.length;
-        // v1.4.12：有序 parts 记录工具调用（与 thinking/text 同序列）
-        parts.add({
-          'kind': 'tool',
-          'call': {
-            'id': e.value['id'],
-            'name': name,
-            'arguments': args,
-            'at': at,
-          },
-        });
-        onEvent({
-          'type': 'tool_call',
-          'name': name,
-          'arguments': args,
-          'id': e.value['id'],
-          'at': at,
-        });
-        final res = await _runTool(name, args);
-        // v1.4.0：工具附带的额外事件（switch_persona / switch_conv）实时推给前端
-        if (res['_event'] is Map) {
-          onEvent({
-            ...(res['_event'] as Map).cast<String, dynamic>(),
-          });
-        }
-        parts.last['call']['output'] = res['output'];
-        parts.last['call']['success'] = res['success'] == true;
-        onEvent({
-          'type': 'tool_result',
-          'id': e.value['id'],
-          'name': name,
-          'success': res['success'] == true,
-          'output': res['output'],
-          'at': at,
-        });
-        executed.add({
-          'name': name,
-          'arguments': args,
-          'output': res['output'],
-          'success': res['success'] == true,
-          'at': at,
-        });
-        followUp.add({
-          'role': 'tool',
-          'tool_call_id': e.value['id'],
-          'content': res['output'],
-        });
-      }
       // 第二轮：带工具结果再问一次上游（流式）
       return _streamFromProvider(
         base: base,
@@ -1382,13 +1402,15 @@ class LlmService {
         s.contains('gateway time');
   }
 
-  /// 工具调用最多几轮（防止上游死循环）
-  static const _maxToolRounds = 4;
+  /// 工具调用默认轮数（防止上游死循环）；实际轮数由 agent.tool_rounds 配置。
+  static const int defaultToolRounds = 4;
   /// 网络类失败最多重试次数（红色提示 [i/5]）
   static const _maxNetRetry = 5;
 
   /// 工具声明（OpenAI function calling 协议）
   /// v1.4.0：默认工具全集（文件/终端/HTTP/计算/记忆/角色卡/会话/设备桥接）
+  // MCP_HOOK：动态工具注入点见文件顶部 mcpDynamicTools（顶层列表），
+  // 本方法返回末尾会把它拼接进来；签名仅依赖 List<Map<String,dynamic>>。
   List<Map<String, dynamic>> _toolSchemas() {
     Map<String, dynamic> fn(String name, String desc, Map<String, dynamic> props,
         {List<String>? req}) =>
@@ -1561,6 +1583,8 @@ class LlmService {
         'x1': {'type': 'integer'}, 'y1': {'type': 'integer'},
         'x2': {'type': 'integer'}, 'y2': {'type': 'integer'},
       }, req: ['x1', 'y1', 'x2', 'y2']),
+      // MCP_HOOK：主 agent 注入的动态工具（mcpDynamicTools）在此拼接。
+      ...mcpDynamicTools,
     ];
   }
 
@@ -2001,7 +2025,7 @@ class LlmService {
           final content = (args['content'] ?? '').toString();
           if (content.isEmpty) return {'success': false, 'output': '缺少 content'};
           final m = {
-            'id': 'mem-${DateTime.now().millisecondsSinceEpoch}',
+            'id': Ids.next('mem-'),
             'content': content,
             'title': (args['title'] ?? '').toString(),
             'time': _now(),
@@ -2108,6 +2132,9 @@ class LlmService {
           if (c == null) return {'success': false, 'output': '会话不存在'};
           return {'success': true, 'output': '已切换到「${c['title']}」', '_event': {'type': 'switch_conv', 'conversation_id': c['id']}};
         default:
+          // v1.4.23 MCP_HOOK：未知工具优先交给已注入的 MCP 调用回调。
+          final invoker = mcpToolInvoker;
+          if (invoker != null) return await invoker(name, args);
           return {'success': false, 'output': '未知工具: $name'};
       }
     } catch (e) {
@@ -2221,12 +2248,15 @@ class LlmService {
     return target;
   }
 
-  String _clip(String s) => s.length > 6000
-      ? '${s.substring(0, 6000)}\n'
-          '…（输出过长已截断：仅保留前 6000 字符。请改用更精确的过滤条件、'
-          '参数或路径缩小输出范围后重试；也可以分批查询。'
-          '不要基于截断内容猜测其余部分。）'
-      : s;
+  /// v1.4.23：工具输出分级（agent.tool_output_limit，默认 6000）——
+  /// 短结果原样、超长保留头尾 + 中间省略标记（含被截断字符数），不一刀切。
+  String _clip(String s) {
+    final limit = ((_cfgMap(store.config['agent'])['tool_output_limit'] ?? 6000)
+            as num)
+        .toInt()
+        .clamp(200, 1000000);
+    return gradeToolOutput(s, limit);
+  }
 
   /// v1.4.12：有序 parts 追加——同类连续块合并（思考流/正文流不断开），
   /// 不同类（思考→正文→工具→正文…）自然分块，保序渲染互不覆盖。
@@ -2343,7 +2373,7 @@ class LlmService {
       body = _extractPoints(msgs);
     }
     store.memories.add({
-      'id': 'sum-${DateTime.now().millisecondsSinceEpoch}',
+      'id': Ids.next('sum-'),
       'content': '[$title] 会话「${conv['title']}」（共 ${msgs.length} 条）：\n$body',
       'time': _now(),
       'source': '自动总结',

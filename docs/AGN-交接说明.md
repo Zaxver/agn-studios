@@ -1,6 +1,6 @@
 # AGN Studios — 项目交付包（Handoff）
 
-**版本：v1.4.22 ｜ 交接日期：2026-11-07 ｜ 平台：Android (arm64) + 服务端全平台**
+**版本：v1.4.23 ｜ 交接日期：2026-11-07 ｜ 平台：Android (arm64) + 服务端全平台**
 
 ---
 
@@ -26,6 +26,62 @@
 - v1.4.13~v1.4.20 共 8 个积压版本 tag + Release 全部创建（v1.4.14 遇一次 GitLab 500，脚本自动重试成功）；`publish 1.4.21` 完成闭环验证；**`publish 1.4.22` 再次验证自动推送**（sync 15 文件变更 → 上传 APK 75.9MB + 源码 zip → 建 tag/Release）。以后每版交付末尾固定执行，无需再提醒。
 - **GitLab 现有 21 个 tag、21 个 Release**（v1.1.0 … v1.4.22）；每个版本 Assets 同时附 APK 与源码 zip 的浏览器链接 + API 链接。清单见 `/workspace/AGN-Studios-GitLab-发布清单.md`。
 - **如实标注**：v1.4.13~v1.4.21 这 9 个 tag 均基于 main HEAD `fca9368`（v1.4.21 源码快照），因本地未留存中间源码提交，**其精确源码以对应 Release 的 `AGN-source-vX.Y.Z.zip` 为准**；v1.4.22 起 tag 基于真实源码提交 `6d86f8d`，与该版源码一致。
+
+---
+
+## 二四、v1.4.23 变更记录（二十二轮：第 2 期 P1 链路补强 + 第 3 期扩展能力，6 子 agent 并行）
+
+> 触发：用户「**继续直到完成所有（可留一小部分），可开子 agent 加速**」。按《AGN-下一步规划》把 **第 2 期 8 项 + 第 3 期 3 项**一次性施工，用「文件独占矩阵」拆给 6 个子 agent 并行，主 agent 统一接线 / 版本 / 文档 / 构建 / 推送。🔴 **Skill 市场 / 插件市场 / 任何在线市场商店继续永久排除**，本版未实现任何市场类功能；广播局域网 / 权限 / 签名按 v1.4.22 决策维持不变。
+
+### 第 2 期 · P1 链路补强（8 项，全部落地）
+
+| 项 | 实现 | 回归 |
+|---|---|---|
+| 工具并行 + 轮数可配 | 同一轮多个 `tool_call` 用 `Future.wait` 并行，结果按原顺序 emit（保持 `parts` 有序块）；轮数读 `agent.tool_rounds`（缺省 4） | `v1423_llm_chain_test.dart` |
+| 上下文真 token 估算 + 摘要压缩 | `token_estimator.dart` 中英文分别估（中文 ~1.5 字符/token、英文 ~4）；超预算不再 `break` 丢弃历史，改为保留最近 N 轮 + 更早轮次拼成明确标记的 system 摘要；`agent.ctx_estimator` | 同上 |
+| 搜索可配 + 失败可见 | `search_providers.dart`：ddg / bing / custom 三 provider + 自定义 endpoint；失败按 `search.fail_visible` 把原因作为可见 status 事件回传，绝不静默吞 | 同上 |
+| ID 改 UUID | 新增共享 `ids.dart`（`uuid` / `next` / `timeOrdered`），store/api/chat 等 12 处毫秒 ID 全替换，保留原前缀 | `v1423_ids_test.dart` |
+| usage 真实回填 | `gateway.dart` 三处写死 0 改 `normalizeUsage`：非流式读 prompt/completion_tokens，流式累计，缺值字符估算兜底并标 `estimated`；Anthropic `message_start`/`message_delta` 同源；embeddings 保持 501 且文案明确 | `v1423_gateway_usage_test.dart` |
+| 记忆检索改良 | `memory_rank.dart`：关键词加权 + 小同义词表 + 时间衰减，替换旧 `contains` top5，仍不引向量库 | `v1423_llm_chain_test.dart` |
+| 工具输出分级 | `_clip` 统一截 6000 → `agent.tool_output_limit`（缺省 6000）+ 超长保留头尾、中间省略并标注截断字符数 | 同上 |
+| rootfs / Termux 诚实标注 | `RootfsInstaller.capabilityNote` 明确「仅下载解压、不实现 proot、不提供终端」；Termux 入口 status + 日志标注「输出不回传 / 服务端不执行」；端点不报错 | `v1423_ids_test.dart` |
+
+### 第 3 期 · 扩展能力（3 项，全部落地）
+
+- **MCP 客户端（stdio / SSE）**：新增 `mcp_protocol.dart`（JSON-RPC 2.0 编解码 + `tools/list` → OpenAI schema）、`mcp_transport.dart`（stdio `Process.start` 行分隔 / SSE `HttpClient` event-stream + POST，超时与断线处理）、`mcp_client.dart`（`McpManager` 多 server 握手 / 聚合 / 按名路由 / dispose）。纯独立模块、零业务 import，17 条 e2e（本地假 server 真实报文）。
+- **角色卡 Tavern JSON / PNG**：新增 `tavern_card.dart`（V1/V2 `fromJson`/`toJson`；`fromPngBytes` 手写 PNG chunk 遍历解析 tEXt/iTXt `chara` → base64 → JSON；`toPersonaMap`/`fromPersonaMap` 借 `tavern_card` 快照 + `data.agn` 全字段互转）；`tools_screens.dart` 的 `PersonaManageScreen` 加导入 / 导出。复用现有 `/api/personas`，后端零改动。
+- **语言扩到 5 种**：`app_strings.dart` 的 `tr` 分支由 3 扩到 5（+ `ko` 한국어 / `zh_hant` 繁體中文，`Locale('zh','TW')`）；新增 `app_strings_extra.dart` 各 168 条真实核心词条，**诚实降级**：未覆盖条目按回退链 `ko→ja→en→zh`、`zh_hant→zh` 显示，绝不抛异常 / 空白；zh/en/ja 行为零改动，主题 / 字号 / 气泡存储值仍中文。
+
+### 主 agent 接线（并行收尾）
+
+- 新建 `mcp_api.dart` → `McpRegistry`：持有 `McpManager`，`init()` 从 `config['mcp']['servers']` 恢复已配置 server（单个失败只记 warn、不阻塞启动），`_inject()` 把 `toolSchemas()` 注入 `llm.mcpDynamicTools`、把 `callTool` 注入 `llm.mcpToolInvoker`；`dispose()` 关子进程并注销注入。
+- `llm.dart` 增加 `McpToolInvoker` typedef 与顶层 `mcpToolInvoker`，`_runTool` 的 default 分支优先交给注入回调（未配置 MCP 时维持「未知工具」）；**llm.dart 不 import mcp_client.dart**，保持解耦。
+- `bootstrap.dart` 挂 5 条 REST：`GET/POST /api/mcp/servers`、`DELETE /api/mcp/servers/<name>`、`GET /api/mcp/tools`、`POST /api/mcp/call`；注册在 `/api/` 通配 mount 之前确保精确匹配，自动受 v1.4.21 鉴权 + CORS 覆盖（回环豁免）；`stop()` 先 dispose MCP 再落盘。
+- 配置键遵循契约 §3：**`defaultConfig` 不预置**新键，由 llm 读配置时缺省兜底、`PATCH /api/config` 深合并落盘、MCP `_persist` 自兜底 —— 旧数据文件零迁移。
+- 字典补齐 E2 新增 7 条 UI 串的 en/ja/ko/zh_hant 四语言；Mock 工具版本串同步 1.4.23、自测仍 22/22。
+
+### 测试矩阵（全量）
+
+| 检查 | 结果 |
+|---|---|
+| 后端 `dart analyze` | **0 issue** |
+| 后端 `dart test` | **132/132**（子 agent 63 + 接线 8 + 历史 61） |
+| 前端 `flutter analyze` | 0 error / 0 warning（237 info，历史同口径） |
+| 前端 `flutter test` | **75/75**（E1 19 + E2 16 + 历史 40） |
+| Mock `--selftest` | **22/22** |
+| AOT / APK | health `1.4.23`、回环豁免 200、MCP 端点可达、APK `versionCode=31` |
+
+新增回归 106 条（A 25 / B 12 / C 9 / D 17 / E1 19 / E2 16 = 98，主 agent 接线 8）。
+
+### 如实标注的简化项（非遗漏，按「可留一小部分」取舍）
+
+- 工具并行事件改为「全部 `tool_call` → 依序 `tool_result`」，非严格逐个交织；取消检查下沉到轮首。
+- 上下文摘要为**规则压缩**（每条截 80 字 / 上限 100 条），非调用 LLM 生成摘要。
+- bing / custom 搜索为轻量解析；`search.fail_visible=false` 时不回显但仍记 warn 日志。
+- usage 估算兜底为 4 字符/token 粗估；流式累计取各 chunk 最大值（不兼容逐块增量求和）；`message_start` 的 input 为文本估算、真实值在 `message_delta` 回填。
+- MCP：SSE 为经典 2024-11-05（streamable-http 仅兼容 POST 直回）；无 resources / prompts、分页 cursor、自动重连；**server 配置经 REST 管理，App 内暂无 MCP 配置 UI**（可留的一小部分）。
+- 角色卡：**PNG 内嵌导出未做**（仅导出 .json），压缩 iTXt(zlib) 不支持、抛明确异常；导入已支持 tEXt / 未压缩 iTXt。
+- 多语言：ko / zh_hant 为渐进补全（各 168 条核心词条），其余沿回退链显示，未全量翻译 903 条。
 
 ---
 
@@ -794,9 +850,11 @@ AGN-Studios-Handoff/
 ├── AGN-Mock服务端-使用说明.md    ← 本地伪造服务端使用说明（v1.4.22 期新增）
 ├── tools/agn_gitlab_push.py     ← GitLab 自动推送脚本（v1.4.21 新增，每版交付自动执行）
 ├── tools/agn_mock_server.py     ← 本地 Mock 伪造服务端（v1.4.22 期新增，22 条自测全通过）
-├── agn-shell-v1.4.22.apk        ← 可直接安装的成品 APK（含内嵌后端）【当前版本】
-├── AGN-source-v1.4.22.zip       ← 前后端完整源码（Flutter App + Dart/shelf 后端）【当前版本】
-├── agn-server                   ← 服务端 AOT 二进制（linux-x64，免依赖运行，v1.4.22）
+├── agn-shell-v1.4.23.apk        ← 可直接安装的成品 APK（含内嵌后端）【当前版本】
+├── AGN-source-v1.4.23.zip       ← 前后端完整源码（Flutter App + Dart/shelf 后端）【当前版本】
+├── agn-shell-v1.4.22.apk … v1.1.0.apk  ← 历史版本 APK 存档
+├── AGN-source-v1.4.22.zip       ← 上一版完整源码存档
+├── agn-server                   ← 服务端 AOT 二进制（linux-x64，免依赖运行，v1.4.23）
 ├── agn-shell-v1.4.21.apk … agn-shell-v1.1.0.apk  ← 19 个历史版本 APK 存档
 ├── AGN-source-v1.4.21.zip       ← 上一版完整源码存档
 ├── agn-shell-source.zip         ← 早期 App 分包源码存档

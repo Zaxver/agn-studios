@@ -1,6 +1,9 @@
-/// v1.3.0：内置 Ubuntu 终端的 rootfs 安装器。
+/// v1.3.0：Ubuntu base rootfs 下载/解压器（注意：不是可运行的终端）。
 /// 下载（带进度）→ tar 解压到 workspace/rootfs/ubuntu → 状态查询。
 /// 纯 Dart，无第三方依赖。
+/// v1.4.23 能力边界：本安装器仅下载并解压 rootfs，**不实现 proot/chroot
+/// 执行**，也不提供可交互的 Ubuntu 终端；解压后的文件仅供参考，终端命令
+/// 仍由内置 shell / Termux 处理。能力说明见 [RootfsInstaller.capabilityNote]。
 /// v1.4.2：多镜像按序回退（官方 cdimage 国内直连极慢/常失败——验收实测），
 /// 默认候选 = 清华 TUNA → 中科大 → 阿里云 → 官方；错误保留完整 stderr。
 /// v1.4.7：解压改用纯 Dart 解压器（lib/extract_tar.dart）——验收实测
@@ -18,12 +21,20 @@ class RootfsInstaller {
   static String? error;
   static String? usingUrl; // 当前实际使用的镜像
 
+  /// v1.4.23：如实标注能力边界——只下载解压、不真正执行（无 proot/chroot），
+  /// 不提供可交互的 Ubuntu 终端。GET / POST 端点响应均带上，不假装实现执行。
+  static const String capabilityNote =
+      'v1.4.23 能力边界：本端点仅下载并解压 ubuntu-base rootfs 到工作区，'
+      '不实现 proot/chroot 执行，也不提供可交互的 Ubuntu 终端；'
+      '解压文件仅供参考，终端命令仍由内置 shell / Termux 处理。';
+
   /// 供 GET /api/tools/install-rootfs 返回
   static Map<String, dynamic> snapshot() => {
         'status': status,
         'progress': progress,
         if (error != null) 'error': error,
         if (usingUrl != null) 'url': usingUrl,
+        'capability': capabilityNote,
       };
 
   static void reset() {
@@ -81,7 +92,8 @@ class RootfsInstaller {
       await extractTarGz(archivePath, destDir, onProgress: (p) => progress = p);
       await File(archivePath).delete().catchError((_) => File(archivePath));
       // 执行位补齐：Dart 建的文件默认 644，rootfs 的 bin 需要可执行；
-      // 目录默认 755 无需处理。失败不阻塞（proot 运行时也可修复）。
+      // 目录默认 755 无需处理。失败不阻塞（本安装器无 proot 执行环节，
+      // 仅把文件权限补齐供参考，不代表能运行 Ubuntu 终端）。
       for (final d in const ['usr/bin', 'usr/sbin', 'bin', 'sbin']) {
         try {
           await Process.run('chmod', ['-R', '755', '$destDir/$d']);

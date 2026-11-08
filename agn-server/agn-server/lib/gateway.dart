@@ -38,7 +38,7 @@ class GatewayApi {
     r.post('/chat/completions', (req) => _handleChat(req, anthropic: false));
     r.post('/messages', (req) => _handleChat(req, anthropic: true));
     r.post('/embeddings', (req) async => _err(501, 'not_implemented',
-        'embeddings 未支持'));
+        embeddingsNotSupportedMessage));
     r.all('/<ignored|.*>',
         (req) => _err(404, 'not_found', 'unknown /v1 route'));
     return r;
@@ -99,6 +99,21 @@ class GatewayApi {
     final maxRetry = ((cfgMap(store.config['gateway'])['max_retry'] ?? 3) as num)
         .toInt()
         .clamp(1, 10);
+    // v1.4.23 P1-5：Anthropic 流式请求向上游索要真实 usage（末尾 chunk），
+    // 供 SSE 互译回填；上游不认该选项时由累计文本字符数估算兜底。
+    // 仅作用于需要互译的 anthropic 分支，不改变 OpenAI 客户端直连的透传协议。
+    final forwardBody = (wantStream && anthropic)
+        ? <String, dynamic>{
+            ...openaiBody,
+            'stream_options': <String, dynamic>{
+              ...(openaiBody['stream_options'] is Map
+                  ? Map<String, dynamic>.from(
+                      openaiBody['stream_options'] as Map)
+                  : const <String, dynamic>{}),
+              'include_usage': true,
+            },
+          }
+        : openaiBody;
 
     // —— 选 Key → 转发 → 失败换 Key 重试 ——
     Object? lastErrBody;
@@ -121,7 +136,7 @@ class GatewayApi {
             .timeout(const Duration(seconds: 15));
         rq.headers.set('content-type', 'application/json');
         rq.headers.set('authorization', 'Bearer ${key['realKey'] ?? ''}');
-        rq.write(jsonEncode(openaiBody));
+        rq.write(jsonEncode(forwardBody));
         final rs = await rq.close().timeout(const Duration(seconds: 120));
 
         // 上游报错 → 分类冷却 + 换 Key
@@ -164,7 +179,7 @@ class GatewayApi {
         // 流式：SSE 透传（Anthropic 请求则逐事件转换；转换器自己负责 close）
         if (anthropic) {
           final controller = StreamController<List<int>>();
-          _pumpAnthropicSse(rs, controller, model);
+          _pumpAnthropicSse(rs, controller, model, openaiBody);
           return shelf.Response(rs.statusCode,
               body: controller.stream,
               headers: {
@@ -386,14 +401,17 @@ class GatewayApi {
   Map<String, dynamic> openaiToAnthropic(
       dynamic o, String model, Map<String, dynamic> req) {
     if (o is! Map) {
+      final text = jsonEncode(o);
       return {
         'id': 'msg_err', 'type': 'message', 'role': 'assistant',
         'model': model,
         'content': [
-          {'type': 'text', 'text': jsonEncode(o)}
+          {'type': 'text', 'text': text}
         ],
         'stop_reason': 'end_turn', 'stop_sequence': null,
-        'usage': {'input_tokens': 0, 'output_tokens': 0},
+        // v1.4.23 P1-5：异常响应无真实 usage，按请求/响应文本估算兜底并标注
+        'usage': toAnthropicUsage(normalizeUsage(null,
+            promptText: requestPromptText(req), completionText: text)),
       };
     }
     final choice = (o['choices'] as List? ?? const []).firstOrNull;
@@ -421,7 +439,9 @@ class GatewayApi {
       });
     }
     final finish = (choice is Map ? choice['finish_reason'] : null) as String?;
-    final usage = o['usage'] is Map ? o['usage'] as Map : const {};
+    final rawUsage = o['usage'] is Map
+        ? Map<String, dynamic>.from(o['usage'] as Map)
+        : null;
     return {
       'id': (o['id'] ?? 'msg_${DateTime.now().millisecondsSinceEpoch}') as String,
       'type': 'message',
@@ -434,10 +454,10 @@ class GatewayApi {
         _ => 'end_turn',
       },
       'stop_sequence': null,
-      'usage': {
-        'input_tokens': ((usage['prompt_tokens'] ?? 0) as num?)?.toInt() ?? 0,
-        'output_tokens': ((usage['completion_tokens'] ?? 0) as num?)?.toInt() ?? 0,
-      },
+      // v1.4.23 P1-5：复用 normalizeUsage，兼容 OpenAI/Anthropic 两套字段名，
+      // 上游缺 usage 时按字符数估算兜底（estimated 标注），不再写死 0。
+      'usage': toAnthropicUsage(normalizeUsage(rawUsage,
+          promptText: requestPromptText(req), completionText: text)),
     };
   }
 
@@ -446,16 +466,26 @@ class GatewayApi {
   void _pumpAnthropicSse(
       HttpClientResponse upstream,
       StreamController<List<int>> out,
-      String model) {
+      String model,
+      Map<String, dynamic> req) {
     final buf = StringBuffer();
+    final completionBuf = StringBuffer(); // 累计输出文本（估算兜底用）
+    final chunkUsages = <Map<String, dynamic>?>[]; // 各 chunk 的 usage（include_usage）
+    final promptText = requestPromptText(req);
     var started = false;
     var textBlockOpen = false;
     var blockIdx = 0;
     // tool_use 块：openai index → anthropic block index
     final toolBlocks = <int, int>{};
     var stopReason = 'end_turn';
-    var inTokens = 0;
-    var outTokens = 0;
+
+    // v1.4.23 P1-5：message_start 早于上游 usage 到达，先按请求文本估算并
+    // 标注 estimated；流结束 message_delta 用累计真实值回填。两处字段结构
+    // 与 OpenAI 侧（prompt_tokens/completion_tokens）语义一致。
+    Map<String, dynamic> startUsage() => mergeStreamUsage(
+        const <Map<String, dynamic>?>[], promptText: promptText);
+    Map<String, dynamic> finalUsage() => mergeStreamUsage(chunkUsages,
+        promptText: promptText, completionText: completionBuf.toString());
 
     upstream
         .transform(utf8.decoder)
@@ -469,7 +499,7 @@ class GatewayApi {
         final payload = line.substring(5).trim();
         if (payload == '[DONE]') {
           _anthropicClose(out, blockIdx, textBlockOpen, stopReason,
-              inTokens, outTokens, model, started: started);
+              finalUsage(), model, started: started);
           return;
         }
         dynamic ev;
@@ -487,15 +517,14 @@ class GatewayApi {
                   'id': ev['id'] ?? 'msg_${DateTime.now().millisecondsSinceEpoch}',
                   'type': 'message', 'role': 'assistant', 'model': model,
                   'content': const [],
-                  'usage': {'input_tokens': 0, 'output_tokens': 0},
+                  'usage': toAnthropicUsage(startUsage()),
                 }
               })}\n\n'));
         }
+        // 收集每个 chunk 的 usage（include_usage 的末尾 chunk 也在此，
+        // 即使其 choices 为空）——统一交给 mergeStreamUsage 累计。
         final u = ev['usage'];
-        if (u is Map) {
-          inTokens = ((u['prompt_tokens'] ?? inTokens) as num?)?.toInt() ?? inTokens;
-          outTokens = ((u['completion_tokens'] ?? outTokens) as num?)?.toInt() ?? outTokens;
-        }
+        chunkUsages.add(u is Map ? Map<String, dynamic>.from(u) : null);
         final choice = (ev['choices'] as List? ?? const []).firstOrNull;
         if (choice is! Map) continue;
         final delta = choice['delta'] as Map? ?? {};
@@ -503,6 +532,7 @@ class GatewayApi {
         // 文本增量
         final piece = delta['content'];
         if (piece is String && piece.isNotEmpty) {
+          completionBuf.write(piece);
           if (!textBlockOpen) {
             textBlockOpen = true;
             out.add(utf8.encode(
@@ -522,6 +552,7 @@ class GatewayApi {
         // 推理内容（thinking 透传）
         final think = delta['reasoning_content'];
         if (think is String && think.isNotEmpty) {
+          completionBuf.write(think);
           out.add(utf8.encode(
               'event: content_block_delta\ndata: ${jsonEncode({
                 'type': 'content_block_delta',
@@ -551,6 +582,7 @@ class GatewayApi {
           }
           final args = (tc['function'] as Map? ?? {})['arguments'];
           if (args is String && args.isNotEmpty) {
+            completionBuf.write(args);
             out.add(utf8.encode(
                 'event: content_block_delta\ndata: ${jsonEncode({
                   'type': 'content_block_delta',
@@ -576,8 +608,8 @@ class GatewayApi {
         buf.write(s.substring(lastSep + 2));
       }
     }, onDone: () {
-      _anthropicClose(out, blockIdx, textBlockOpen, stopReason, inTokens,
-          outTokens, model,
+      _anthropicClose(out, blockIdx, textBlockOpen, stopReason,
+          finalUsage(), model,
           started: started);
     }, onError: (Object e) {
       if (!out.isClosed) out.addError(e);
@@ -586,18 +618,19 @@ class GatewayApi {
   }
 
   void _anthropicClose(StreamController<List<int>> out, int blockIdx,
-      bool textBlockOpen, String stopReason, int inTokens, int outTokens,
-      String model,
+      bool textBlockOpen, String stopReason,
+      Map<String, dynamic> normalized, String model,
       {required bool started}) {
     if (out.isClosed) return;
     if (!started) {
+      // v1.4.23 P1-5：空流兜底的 message_start 也用归一化 usage（估算/真实），不再写死 0
       out.add(utf8.encode('event: message_start\ndata: ${jsonEncode({
             'type': 'message_start',
             'message': {
               'id': 'msg_${DateTime.now().millisecondsSinceEpoch}',
               'type': 'message', 'role': 'assistant', 'model': model,
               'content': const [],
-              'usage': {'input_tokens': 0, 'output_tokens': 0},
+              'usage': toAnthropicUsage(normalized),
             }
           })}\n\n'));
     }
@@ -607,13 +640,123 @@ class GatewayApi {
             'type': 'content_block_stop', 'index': blockIdx
           })}\n\n'));
     }
+    // v1.4.23 P1-5：message_delta 与 message_start 同构同源，
+    // usage 字段与 OpenAI 侧（prompt_tokens/completion_tokens）一致。
     out.add(utf8.encode('event: message_delta\ndata: ${jsonEncode({
           'type': 'message_delta',
           'delta': {'stop_reason': stopReason, 'stop_sequence': null},
-          'usage': {'output_tokens': outTokens},
+          'usage': toAnthropicUsage(normalized),
         })}\n\n'));
     out.add(utf8.encode(
         'event: message_stop\ndata: {"type":"message_stop"}\n\n'));
     out.close();
   }
+}
+
+// ================= usage 归一化（顶层纯函数，便于单测 + 三处接线复用） =================
+
+/// embeddings 端点（保持 501，未实现）的明确文案：不假装实现，指引使用
+/// 兼容 OpenAI 的上游。router 与测试共用此常量。
+const String embeddingsNotSupportedMessage =
+    'embeddings 暂不支持，请使用兼容 OpenAI 的上游（本网关仅转发 chat/completions 与 messages）';
+
+/// 字符数估算 token 数兜底：约 4 字符 ≈ 1 token（保守上取整）。
+/// 空文本返回 0；是否为估算由 normalizeUsage 的 `estimated` 字段如实标注。
+int estimateTokens(String text) =>
+    text.isEmpty ? 0 : (text.length / 4).ceil();
+
+/// 从 OpenAI 请求体拼接用于估算的 prompt 文本（messages 的 content）。
+String requestPromptText(Map<String, dynamic> req) {
+  final buf = StringBuffer();
+  for (final m in (req['messages'] as List? ?? const [])) {
+    if (m is! Map) continue;
+    final c = m['content'];
+    if (c is String) {
+      buf.write(c);
+    } else if (c is List) {
+      for (final b in c) {
+        if (b is Map && b['text'] is String) buf.write(b['text'] as String);
+      }
+    }
+  }
+  return buf.toString();
+}
+
+/// 归一化上游 usage：兼容 OpenAI（prompt_tokens/completion_tokens）与
+/// Anthropic（input_tokens/output_tokens）两套字段名；任一字段缺失时用
+/// 字符数估算兜底，并以 `estimated=true` + `estimate_note` 如实标注，
+/// 绝不写死 0 冒充真实值。返回值同时含两套字段且数值一致，保证互译到
+/// Anthropic / OpenAI 任一侧对齐。
+Map<String, dynamic> normalizeUsage(
+  Map<String, dynamic>? raw, {
+  String? promptText,
+  String? completionText,
+}) {
+  int? pick(Map<String, dynamic> m, List<String> keys) {
+    for (final k in keys) {
+      final v = m[k];
+      if (v is num) return v.toInt();
+    }
+    return null;
+  }
+
+  final m = raw ?? const <String, dynamic>{};
+  final pi = pick(m, const ['prompt_tokens', 'input_tokens']);
+  final po = pick(m, const ['completion_tokens', 'output_tokens']);
+  final estimated = pi == null || po == null;
+  final input = pi ?? estimateTokens(promptText ?? '');
+  final output = po ?? estimateTokens(completionText ?? '');
+  return <String, dynamic>{
+    'input_tokens': input,
+    'output_tokens': output,
+    'prompt_tokens': input,
+    'completion_tokens': output,
+    'total_tokens': input + output,
+    'estimated': estimated,
+    if (estimated)
+      'estimate_note': '上游未提供 usage，按字符数估算（约 4 字符/token）',
+  };
+}
+
+/// 投影为 Anthropic `usage` 形状（input_tokens/output_tokens），并透出
+/// `estimated` 标注。额外字段不影响既有协议（客户端忽略未知字段）。
+Map<String, dynamic> toAnthropicUsage(Map<String, dynamic> normalized) =>
+    <String, dynamic>{
+      'input_tokens': normalized['input_tokens'],
+      'output_tokens': normalized['output_tokens'],
+      if (normalized['estimated'] == true) 'estimated': true,
+    };
+
+/// 汇总流式各 SSE chunk 的 usage，兼容两类上游：
+/// - `stream_options.include_usage`：末尾单块给完整累计值；
+/// - 逐块带累计值：prompt/completion 取所有已见 chunk 的最大值。
+/// 再统一交给 normalizeUsage（缺失字段用文本估算兜底）。
+Map<String, dynamic> mergeStreamUsage(
+  Iterable<Map<String, dynamic>?> chunkUsages, {
+  String? promptText,
+  String? completionText,
+}) {
+  int? pick(Map<String, dynamic> m, List<String> keys) {
+    for (final k in keys) {
+      final v = m[k];
+      if (v is num) return v.toInt();
+    }
+    return null;
+  }
+  void maxInto(Map<String, dynamic> acc, String key, int? v) {
+    if (v == null) return;
+    final cur = acc[key] is num ? (acc[key] as num).toInt() : null;
+    if (cur == null || v > cur) acc[key] = v;
+  }
+
+  final acc = <String, dynamic>{};
+  for (final u in chunkUsages) {
+    if (u == null) continue;
+    maxInto(acc, 'prompt_tokens',
+        pick(u, const ['prompt_tokens', 'input_tokens']));
+    maxInto(acc, 'completion_tokens',
+        pick(u, const ['completion_tokens', 'output_tokens']));
+  }
+  return normalizeUsage(acc.isEmpty ? null : acc,
+      promptText: promptText, completionText: completionText);
 }

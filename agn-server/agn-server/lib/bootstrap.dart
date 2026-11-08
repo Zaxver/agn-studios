@@ -17,6 +17,7 @@ import 'package:agn_server/api.dart';
 import 'package:agn_server/chat.dart';
 import 'package:agn_server/gateway.dart';
 import 'package:agn_server/exec.dart';
+import 'package:agn_server/mcp_api.dart';
 import 'package:agn_server/store.dart';
 
 class AgnServer {
@@ -24,6 +25,8 @@ class AgnServer {
   // v1.4.6：持有 store 引用——stop() 时强制落盘。内嵌模式（App isolate）
   // 停止即销毁 isolate，Store 的 800ms 防抖 Timer 随之死亡，未落盘数据会丢。
   static Store? _store;
+  // v1.4.23：MCP 注册表引用（stop() 时 dispose 关子进程）
+  static McpRegistry? _lastMcp;
 
   static bool get running => _instance != null;
   static int get port => _instance?.port ?? 0;
@@ -50,7 +53,19 @@ class AgnServer {
           '# AGN Workspace\n\nAGN Studios 工作区（由 AGN Server 管理）。\n');
     }
 
+    // v1.4.23 第 3 期：MCP 客户端注册表（stdio / SSE）。init() 从 config
+    // 恢复已配置 server 并把工具 schema / 调用回调注入 llm 的工具循环。
+    final mcp = McpRegistry(store);
+    _lastMcp = mcp;
+    await mcp.init();
+
     final root = Router();
+    // MCP 管理端点注册在 /api/ 通配 mount 之前，确保精确匹配（受鉴权/CORS 统一覆盖）
+    root.get('/api/mcp/servers', mcp.listServers);
+    root.post('/api/mcp/servers', mcp.addServer);
+    root.delete('/api/mcp/servers/<name>', mcp.removeServer);
+    root.get('/api/mcp/tools', mcp.listTools);
+    root.post('/api/mcp/call', mcp.callTool);
     root.mount('/api/', api.router.call);
     root.mount('/api/', ExecService(store, workspaceDir).router.call);
     root.mount('/ws', chat.handler.call);
@@ -108,7 +123,7 @@ class AgnServer {
         );
         final actual = _instance!.port; // port=0（测试）时返回真实分配端口
         store.log('info', 'boot',
-            'AGN Server v1.4.22 已启动: port=$actual loopback=$loopbackOnly');
+            'AGN Server v1.4.23 已启动: port=$actual loopback=$loopbackOnly');
         // v1.4.21 P0：对外监听但没开鉴权 → 明确告警（不改变行为，避免
         // 破坏 v1.4.4 验收过的「OOBE 完成即可局域网访问」体验）。
         if (!loopbackOnly && store.gatewayConfig['auth_enabled'] != true) {
@@ -143,6 +158,10 @@ class AgnServer {
   }
 
   static Future<void> stop() async {
+    // v1.4.23：先关闭 MCP 子进程/连接，避免服务停了进程还在
+    try {
+      await _lastMcp?.dispose();
+    } catch (_) {}
     // v1.4.6：先落盘再关服务（isolate 停止后防抖 Timer 不会再跑）
     try {
       _store?.flush();

@@ -1,10 +1,14 @@
-/// v1.4.16 轻量本地化层（zh / en / ja 三语，切换语言真实生效）。
+/// 轻量本地化层（v1.4.16 建 zh / en / ja，v1.4.23 扩到 5 语：+ ko / zh_hant）。
 ///
-/// - tr(zh)：查当前语言字典；ja 缺失时回退 en，en 缺失时回退中文原文。
+/// - tr(zh)：查当前语言字典，按回退链兜底；任何未翻译 key 都不抛异常、不空白。
 /// - trParams(tpl, params)：带 {pN} 占位模板翻译（数字/名称等运行时参数），
 ///   模板 key 为中文原文 + {pN} 占位，params 按调用处表达式求值后替换。
-/// - 字典覆盖全部 UI 文案（plain + 模板共 894 条 × 2 语言）。
+/// - zh/en/ja 字典全量（各约 903 条）；ko/zh_hant 为「渐进补全」的高频核心
+///   词条，见 app_strings_extra.dart，未覆盖条目按回退链显示英文/日文/中文原文。
+/// - 回退链：ja → en → zh；ko → ja → en → zh；zh_hant → zh（简体中文原文）。
 library;
+
+import 'app_strings_extra.dart';
 
 class AgnStrings {
   static String locale = 'zh';
@@ -16,6 +20,12 @@ String tr(String zh) {
       return _en[zh] ?? zh;
     case 'ja':
       return _ja[zh] ?? _en[zh] ?? zh;
+    case 'ko':
+      // 新语言渐进补全：核心词条命中韩语，其余沿 ja → en → zh 兜底。
+      return koStrings[zh] ?? _ja[zh] ?? _en[zh] ?? zh;
+    case 'zh_hant':
+      // 繁体中文：核心词条命中繁中，其余显示简体中文原文（zh）。
+      return zhHantStrings[zh] ?? zh;
     default:
       return zh;
   }
@@ -934,6 +944,13 @@ const Map<String, String> _en = {
   '圆角': 'Rounded',
   '直角': 'Square',
   '气泡尾巴': 'Bubble tail',
+  '导入角色卡': 'Import Tavern Card',
+  '导出 Tavern 角色卡': 'Export Tavern Card',
+  '已导入角色卡：{p0}': 'Imported: {p0}',
+  '导入失败（后端未连接）': 'Import failed (backend offline)',
+  '导入失败：{p0}': 'Import failed: {p0}',
+  '暂无角色卡可导出': 'No card to export',
+  '导出为 JSON（PNG 内嵌导出暂不支持）': 'Export as JSON (PNG embed not yet supported)',
 };
 
 const Map<String, String> _ja = {
@@ -1840,4 +1857,11 @@ const Map<String, String> _ja = {
   '圆角': '角丸',
   '直角': '四角',
   '气泡尾巴': 'しっぽ付き',
+  '导入角色卡': 'Tavern カードをインポート',
+  '导出 Tavern 角色卡': 'Tavern カードをエクスポート',
+  '已导入角色卡：{p0}': 'インポート済み：{p0}',
+  '导入失败（后端未连接）': 'インポート失敗（バックエンド未接続）',
+  '导入失败：{p0}': 'インポート失敗：{p0}',
+  '暂无角色卡可导出': 'エクスポートできるカードがありません',
+  '导出为 JSON（PNG 内嵌导出暂不支持）': 'JSON でエクスポート（PNG 埋め込みは未対応）',
 };

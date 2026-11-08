@@ -85,6 +85,8 @@ class _SettingsScreenState extends State<SettingsScreen>
         (api.configSnapshot['server'] ?? const {}) as Map);
     final lang = switch (general['language_code'] as String? ?? 'zh') {
       'en' => 'English',
+      'ko' => '한국어',
+      'zh_hant' => '繁體中文',
       _ => tr('中文（简体）'),
     };
     final themeDesc = [
@@ -648,7 +650,13 @@ class _LanguagePageState extends State<_LanguagePage> with _Cfg {
 
   /// v1.4.0：语言可点——English 切换 MaterialApp locale（系统组件文案
   /// 立即英文化）；自定义业务文案暂随中文，逐步补充。
-  static final _langs = [('zh', tr('中文（简体）')), ('en', 'English'), ('ja', '日本語')];
+  static final _langs = [
+    ('zh', tr('中文（简体）')),
+    ('en', 'English'),
+    ('ja', '日本語'),
+    ('ko', '한국어'),
+    ('zh_hant', '繁體中文'),
+  ];
 
   @override
   Widget build(BuildContext context) {

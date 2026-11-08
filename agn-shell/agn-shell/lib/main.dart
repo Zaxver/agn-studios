@@ -127,22 +127,35 @@ class _AgnAppState extends State<AgnApp> {
             // 挂载聊天页必然先显示"重连中"）。boot 完成即 ready（无论成败，
             // 失败时由横幅显示原因）；30 秒兜底强制进入，绝不永久卡启动页。
             final showSplash = _checkingOobe || (!_oobeCompleted ? false : !ready);
-            // v1.4.0：语言设置可点——English 切换 MaterialApp locale
+            // v1.4.23：语言设置可点——5 语切换 MaterialApp locale 与 tr() 字典
             final langCode = (general['language_code'] ?? 'zh') as String;
-            // v1.4.13：业务文案本地化开关——configRevision 变更会重建
-            // MaterialApp 及其子树，tr() 随即按新 locale 返回英文。
-            AgnStrings.locale =
-                (langCode == 'en' || langCode == 'ja') ? langCode : 'zh';
+            // configRevision 变更会重建 MaterialApp 及其子树，tr() 随即按
+            // 新 locale 返回对应语言（zh/en/ja/ko/zh_hant）。
+            AgnStrings.locale = switch (langCode) {
+              'en' => 'en',
+              'ja' => 'ja',
+              'ko' => 'ko',
+              'zh_hant' => 'zh_hant',
+              _ => 'zh',
+            };
             final locale = switch (langCode) {
               'en' => const Locale('en'),
               'ja' => const Locale('ja'),
+              'ko' => const Locale('ko'),
+              'zh_hant' => const Locale('zh', 'TW'),
               _ => const Locale('zh'),
             };
             return MaterialApp(
               title: 'AGN Studios',
               debugShowCheckedModeBanner: false,
               locale: locale,
-              supportedLocales: const [Locale('zh'), Locale('en'), Locale('ja')],
+              supportedLocales: const [
+                Locale('zh'),
+                Locale('en'),
+                Locale('ja'),
+                Locale('ko'),
+                Locale('zh', 'TW'),
+              ],
               localizationsDelegates: const [
                 GlobalMaterialLocalizations.delegate,
                 GlobalWidgetsLocalizations.delegate,

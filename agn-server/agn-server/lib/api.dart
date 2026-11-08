@@ -10,6 +10,7 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
 import 'balance.dart';
+import 'ids.dart';
 import 'installer.dart';
 import 'skill_repo.dart';
 import 'store.dart';
@@ -25,7 +26,7 @@ class Api {
     final r = Router();
 
     // ---- 健康（AgnApi.ping）----
-    r.get('/health', (_) => _json({'ok': true, 'service': 'agn-server', 'version': '1.4.22'}));
+    r.get('/health', (_) => _json({'ok': true, 'service': 'agn-server', 'version': '1.4.23'}));
 
     // ---- 会话（getConversations/createConversation/...）----
     r.get('/conversations', (_) => _json({
@@ -71,7 +72,7 @@ class Api {
       if (conv == null) return _json({'error': 'not found'}, 404);
       final now = _now();
       final msg = {
-        'id': 'm${DateTime.now().millisecondsSinceEpoch}',
+        'id': Ids.timeOrdered('m'),
         'role': (body['role'] ?? 'user') as String,
         'content': body['content'] ?? '',
         'timestamp': now,
@@ -158,7 +159,7 @@ class Api {
           key = t.substring(sp + 1).trim();
         }
         store.keys.add(<String, dynamic>{
-          'kid': 'k${DateTime.now().millisecondsSinceEpoch}-$n',
+          'kid': Ids.next('k'),
           'prov': prov,
           'dname': dname,
           'realKey': key,
@@ -294,7 +295,7 @@ class Api {
     r.post('/providers', (req) async {
       final body = await _body(req);
       final p = {
-        'id': 'prov-${DateTime.now().millisecondsSinceEpoch}',
+        'id': Ids.next('prov-'),
         'name': body['name'] ?? '未命名',
         'dot': store.providers.length % 4,
         'base': body['base'] ?? '',
@@ -331,7 +332,10 @@ class Api {
     // ---- 模型（getModels）----
     r.get('/models', (_) => _json({'models': store.models}));
 
-    // ---- 内置 Ubuntu 终端 rootfs 安装（调试器页·终端 tab，v1.3.0）----
+    // ---- Ubuntu base rootfs 下载/解压（调试器页·终端 tab，v1.3.0）----
+    // v1.4.23 能力边界：本端点仅下载并解压 ubuntu-base 到工作区，不实现
+    // proot/chroot 执行，也不提供可交互的 Ubuntu 终端；解压文件仅供参考，
+    // 终端命令仍由内置 shell / Termux 处理（GET/POST 均返回 capability 说明）。
     // v1.4.0：换用 rikkahub 同款 ubuntu-base 24.04.3 链接（24.04.2 已被官方
     // 下架 404），并带多候选回退（安装器按序重试）
     r.get('/tools/install-rootfs', (_) => _json(RootfsInstaller.snapshot()));
@@ -353,7 +357,13 @@ class Api {
       final dest = '${store.dataDir}/workspace/rootfs/ubuntu';
       RootfsInstaller.reset();
       unawaited(RootfsInstaller.install(urls: urls, destDir: dest));
-      return _json({'ok': true, 'started': true, 'mirrors': urls.length});
+      // v1.4.23：如实标注能力边界——只下载解压、不真正执行（无 proot）。
+      return _json({
+        'ok': true,
+        'started': true,
+        'mirrors': urls.length,
+        'capability': RootfsInstaller.capabilityNote,
+      });
     });
     // ---- 模型自动获取（OOBE/网关：带 apikey 去上游拉 /models 列表）----
     r.post('/models/fetch', (req) async {
@@ -448,7 +458,7 @@ class Api {
     r.post('/personas', (req) async {
       final body = await _body(req);
       final p = {
-        'id': 'p${DateTime.now().millisecondsSinceEpoch}',
+        'id': Ids.next('p'),
         'name': body['name'] ?? '新角色',
         'emoji': body['emoji'] ?? '',
         // v1.4.12：头像支持相册图片（存 avatars/ 下文件名，空 = 用 emoji）
@@ -489,7 +499,7 @@ class Api {
     r.post('/memories', (req) async {
       final body = await _body(req);
       final m = {
-        'id': 'm${DateTime.now().millisecondsSinceEpoch}',
+        'id': Ids.next('m'),
         'content': body['content'] ?? '',
         'title': body['title'] ?? '',
         'time': _now(),
@@ -512,7 +522,7 @@ class Api {
     r.post('/injects', (req) async {
       final body = await _body(req);
       final inj = <String, dynamic>{
-        'id': 'inj${DateTime.now().millisecondsSinceEpoch}',
+        'id': Ids.next('inj'),
         'name': (body['name'] ?? '新分类') as String,
         'content': (body['content'] ?? '') as String,
         'enabled': body['enabled'] != false,
@@ -708,6 +718,9 @@ class Api {
   /// 副本后丢弃，原 map 纹丝不动。设置页 patch 全是两层结构
   /// {'section': {key: value}}，深合并结果全部丢失 → "设置不保存也不应用"。
   /// 现在原地递归，或副本合并后回写，保证 base 被真实修改。
+  /// v1.4.23 §3：store.config 新增的 `search` / `agent` 子键（Agent A 会用到）
+  /// 也走此通用深合并——PATCH 只覆盖同名字段、保留未提及的已有键/子键，
+  /// 不会整段替换导致已有配置丢失；新段（base 无该键）则整体写入。
   void _mergeInto(Map<String, dynamic> base, Map<String, dynamic> patch) {
     patch.forEach((k, v) {
       if (v is Map && base[k] is Map) {

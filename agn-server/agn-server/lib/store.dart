@@ -7,7 +7,16 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'ids.dart';
 import 'key_cipher.dart';
+
+/// v1.4.23 能力边界：Termux 终端模式的如实说明（chat.dart 日志/状态事件引用）。
+/// Termux 模式下 AI 命令仅经前端 RUN_COMMAND 转发到 Termux 执行，服务端不执行
+/// 该命令，且协议不回传终端输出，结果请在 Termux 会话窗口查看——不假装「服务端
+/// 真正跑命令并能拿到输出」。集中为常量便于端点/日志/测试统一引用。
+const String kTermuxCapabilityNote =
+    'Termux 模式：命令仅经前端 RUN_COMMAND 转发到 Termux 执行；'
+    '服务端不执行该命令，且协议不回传终端输出，请在 Termux 会话窗口查看结果。';
 
 class Store {
   Store(this.dataDir) : _vault = KeyCipher.fresh();
@@ -103,6 +112,9 @@ class Store {
           'auto_memory': true,
         },
         // v1.4.0：提示词注入链开关（组装顺序 = UA → 工具 → 系统 → 角色卡 → 人设 → 手动注入）
+        // 注：v1.4.23 的 agent.tool_rounds / search.* / mcp.* 等新键**不预置**，
+        // 由 llm.dart 读配置时缺省兜底、PATCH /api/config 深合并落盘，
+        // 保证旧数据文件零迁移、且语义与契约 §3 一致。
         'prompts': <String, dynamic>{
           'ua_enabled': true,
           'ua_text': 'AGN2.0/mobile',
@@ -357,7 +369,7 @@ class Store {
   Map<String, dynamic> createConversation(String title) {
     final now = _now();
     final conv = {
-      'id': 'conv-${DateTime.now().millisecondsSinceEpoch}',
+      'id': Ids.timeOrdered('conv-'),
       'title': title.isEmpty ? '新会话 ${conversations.length + 1}' : title,
       'createdAt': now,
       'updatedAt': now,
@@ -388,7 +400,7 @@ class Store {
       }
     }
     msgs.add({
-      'id': 'm${DateTime.now().millisecondsSinceEpoch}',
+      'id': Ids.timeOrdered('m'),
       'role': 'user',
       'content': userText,
       'timestamp': _now(),
@@ -415,7 +427,7 @@ class Store {
       List<Map<String, dynamic>>? parts}) {
     final c = convById(convId);
     if (c == null) return null;
-    final msgId = 'm${DateTime.now().millisecondsSinceEpoch + 1}';
+    final msgId = Ids.timeOrdered('m');
     (c['messages'] as List).add({
       'id': msgId,
       'role': 'assistant',
@@ -449,14 +461,14 @@ class Store {
     }
     final now = _now();
     (c['messages'] as List).add({
-      'id': 'm${DateTime.now().millisecondsSinceEpoch}',
+      'id': Ids.timeOrdered('m'),
       'role': 'user',
       'content': userText,
       'timestamp': now,
       if (attachments.isNotEmpty) 'attachments': attachments,
     });
     (c['messages'] as List).add({
-      'id': 'm${DateTime.now().millisecondsSinceEpoch + 1}',
+      'id': Ids.timeOrdered('m'),
       'role': 'assistant',
       'content': assistantText,
       if (thinking != null) 'thinking': thinking,

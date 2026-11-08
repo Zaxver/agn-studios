@@ -14,6 +14,7 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_web_socket/shelf_web_socket.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'ids.dart';
 import 'llm.dart';
 import 'store.dart';
 
@@ -117,7 +118,9 @@ class ChatService {
     // v1.4.0：工作区/终端可用性（未配置时 AI 不可调用对应工具）
     _llm.workspaceBound = (req['workspace_bound'] ?? false) == true;
     _llm.terminalReady = (req['terminal_ready'] ?? false) == true;
-    // v1.4.8：终端模式（termux = AI 命令转发 Termux 执行）+ 终端回显
+    // v1.4.8 / v1.4.23：终端模式（termux = AI 命令仅转发前端 Termux 执行，
+    // 服务端不执行、且 RUN_COMMAND 协议不回传终端输出）+ 终端回显。
+    // 能力边界见 kTermuxCapabilityNote，下面在进入 termux 模式时如实标注。
     final termCfg = (req['terminal'] is Map)
         ? Map<String, dynamic>.from(req['terminal'] as Map)
         : <String, dynamic>{};
@@ -136,13 +139,19 @@ class ChatService {
     _llm.terminalLogger = (cmd, output) =>
         emit({'type': 'terminal_log', 'cmd': cmd, 'output': output});
 
+    // v1.4.23：Termux 入口如实标注能力边界（不假装服务端真正执行命令/回传输出）。
+    // 用 status 事件告知前端 + 落调试日志，二者均为既有协议/日志通道，不新增端点。
+    if (_llm.terminalMode == 'termux') {
+      emit({'type': 'status', 'state': 'info', 'message': kTermuxCapabilityNote});
+      store.log('info', 'chat', kTermuxCapabilityNote);
+    }
+
     // 原生桥接：后端工具请求 → 下发给前端 → 等待 bridge_result。
     // v1.4.2：tool_confirm（工具执行确认弹窗）等用户操作，70s 超时；
     // 其余桥接维持 12s。
     Future<Map<String, dynamic>> bridge(
         String tool, Map<String, dynamic> args) async {
-      final callId = 'br${DateTime.now().millisecondsSinceEpoch}'
-          '${_bridgeWaiters.length}';
+      final callId = Ids.next('br');
       final c = Completer<Map<String, dynamic>>();
       _bridgeWaiters[callId] = c;
       emit({'type': 'bridge', 'call_id': callId, 'tool': tool, 'args': args});

@@ -2,15 +2,19 @@
 /// 所有增删改真实走 AgnApi（远程落库服务端 / 本地内存）。
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import '../services/agn_api.dart';
 import '../services/brand.dart';
 import '../services/agn_theme.dart';
 import '../widgets/top_toast.dart';
 import '../l10n/app_strings.dart';
+import '../tavern_card.dart';
 
 // ================================================================
 // 记忆库（经典记忆库风格）
@@ -431,6 +435,117 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
     }
   }
 
+  // ===== v1.4.23：Tavern 角色卡导入 / 导出（复用 /api/personas，不改后端）=====
+
+  Future<void> _importTavernCard() async {
+    try {
+      final files = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['json', 'png'],
+      );
+      if (files.isEmpty) return;
+      final f = files.first;
+      final bytes = await f.readAsBytes();
+      final TavernCard card;
+      if (f.name.toLowerCase().endsWith('.png')) {
+        card = TavernCard.fromPngBytes(bytes);
+      } else {
+        final decoded = jsonDecode(utf8.decode(bytes));
+        card =
+            TavernCard.fromJson(Map<String, dynamic>.from(decoded as Map));
+      }
+      final pm = card.toPersonaMap();
+      final created = await widget.api.addPersona(
+        name: (pm['name'] ?? '').toString(),
+        emoji: (pm['emoji'] ?? '').toString(),
+        desc: (pm['desc'] ?? '').toString(),
+        prompt: (pm['prompt'] ?? '').toString(),
+        color: pm['color'] is int ? pm['color'] as int : 0xFFA5B4FC,
+        characterSetting: (pm['character_setting'] ?? '').toString(),
+        openingStatement: (pm['opening_statement'] ?? '').toString(),
+        otherContentChat: (pm['other_content_chat'] ?? '').toString(),
+        advancedCustomPrompt:
+            (pm['advanced_custom_prompt'] ?? '').toString(),
+        marks: (pm['marks'] ?? '').toString(),
+        tags: (pm['tags'] is List)
+            ? (pm['tags'] as List).map((e) => e.toString()).toList()
+            : <String>[],
+      );
+      if (created != null) {
+        // addPersona 无 avatar / tavern_card 参数；用 updatePersona 补写
+        // （后端 PATCH 的 _mergeInto 会保留任意字段）。
+        await widget.api.updatePersona(created['id'] as String, {
+          kTavernCardKey: card.toJson(),
+          if ((pm['avatar'] ?? '').toString().isNotEmpty)
+            'avatar': pm['avatar'],
+        });
+      }
+      if (!mounted) return;
+      setState(() {});
+      TopToast.show(
+        context,
+        created != null
+            ? trParams('已导入角色卡：{p0}', {'p0': card.name})
+            : tr('导入失败（后端未连接）'),
+        error: created == null,
+      );
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, trParams('导入失败：{p0}', {'p0': e}),
+            error: true);
+      }
+    }
+  }
+
+  Future<void> _exportTavernCard() async {
+    if (_personas.isEmpty) {
+      TopToast.show(context, tr('暂无角色卡可导出'), error: true);
+      return;
+    }
+    final picked = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        backgroundColor: AppC.card,
+        title: Text(tr('导出 Tavern 角色卡'),
+            style: const TextStyle(fontSize: 15)),
+        children: [
+          Padding(
+            padding:
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: Text(tr('导出为 JSON（PNG 内嵌导出暂不支持）'),
+                style: TextStyle(fontSize: 11, color: Colors.grey[600])),
+          ),
+          for (final p in _personas)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, p),
+              child: Text((p['name'] ?? '').toString(),
+                  style: const TextStyle(fontSize: 13)),
+            ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(tr('取消'), style: const TextStyle(fontSize: 13)),
+          ),
+        ],
+      ),
+    );
+    if (picked == null) return;
+    try {
+      final card = TavernCard.fromPersonaMap(picked);
+      final dir = await getApplicationDocumentsDirectory();
+      final safe = card.name.replaceAll(RegExp(r'[\\/:*?"<>|\s]+'), '_');
+      final f = File('${dir.path}/tavern-$safe.json');
+      await f.writeAsString(card.toJsonString());
+      if (!mounted) return;
+      TopToast.show(
+          context, trParams('已导出到：{p0}', {'p0': f.path}));
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, trParams('导出失败: {p0}', {'p0': e}),
+            error: true);
+      }
+    }
+  }
+
   Widget _dlgField(String label, TextEditingController ctrl,
       {int maxLines = 1}) {
     return Padding(
@@ -461,6 +576,18 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
       appBar: AppBar(
         elevation: 0,
         title: Text(tr('角色卡管理'), style: TextStyle(fontSize: 16)),
+        actions: [
+          IconButton(
+            tooltip: tr('导入角色卡'),
+            icon: const Icon(Icons.file_download_outlined, size: 20),
+            onPressed: () => _importTavernCard(),
+          ),
+          IconButton(
+            tooltip: tr('导出 Tavern 角色卡'),
+            icon: const Icon(Icons.file_upload_outlined, size: 20),
+            onPressed: () => _exportTavernCard(),
+          ),
+        ],
       ),
       floatingActionButton: FloatingActionButton(
         backgroundColor: Brand.primary,
