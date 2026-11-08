@@ -29,6 +29,53 @@
 
 ---
 
+## 二三、本地 Mock 服务端（伪造服务端 · 客户端全链路测试工具，v1.4.22 期新增）
+
+**背景**：用户要求「弄一个本地 mock app，伪造服务端，我填写地址后可用预设输出，
+并能完整测试客户端内容（如卡住、快速输出、模拟调用工具）」。
+
+**交付物**：
+- `tools/agn_mock_server.py` —— 单文件 Python，**仅标准库**（手写 RFC6455
+  WebSocket），Windows / macOS / Linux 通用，无鉴权（自用）；
+- `AGN-Mock服务端-使用说明.md` —— 快速开始 / 场景对照 / 自定义脚本格式。
+
+**协议对齐**（与 agn-server v1.4.22 源码逐字段核对，非凭感觉仿写）：
+- REST：`/api/health`（带 `"mock": true` 标记防混淆）、`/api/config`
+  （**强制 `server.start_local=false`**——否则客户端 getConfig 后会覆盖远程模式
+  起内嵌后端，这是与真实服务端的必要差异）、`conversations`、`keys`（2 个演示
+  available Key）、`providers`、`models`（`mock-chat`）、`gateway`、`key-status`、
+  `personas/memories/injects/skills/skill-repo/plugins/logs/stats`；
+  未知 `/api/*` 一律 200 空 JSON 兜底；PATCH/POST/DELETE 全部接受；
+- 附件：`POST /api/files/upload?name=` 原始字节存内存 +
+  `GET /api/files/raw?path=uploads/` 回读（越界 403）——可测 v1.4.22 的
+  「附件显示在用户消息下方 + 图片预览」；
+- `/ws`：`hello` 下发；收 `chat/cancel/ping/bridge_result`；事件
+  `status/reasoning/text_chunk/tool_call/tool_result/bridge/terminal_log/
+  file_write/memory_changed/done/error` 全部带 `conversation_id`；
+- 关键行为对齐：`done{content,message_id,thinking,usage,tool_calls,parts}`、
+  `parts` 有序块与工具块 `call.{id,name,arguments,at,output,success}`、
+  **cancel → 已发内容收尾 `done{cancelled:true}`**、
+  **error 前落库 partial（对齐 persistFailure——前端 error 后会 `_selectConv`
+  重取，Mock 不落库就会复现"吞消息"）**、usage 计数与真实后端同式
+  （prompt=len+18）。
+
+**12 个预设场景**（浏览器控制台一键切换 + 参数可调：chunk、间隔 ms、卡住秒数、
+正文/思考文本、工具名/参数/结果、重试次数、段落数、错误文案）：
+正常回复 ｜ 思考→正文 ｜ 思考+工具穿插 ｜ 开始前卡住 ｜ 中途卡住 ｜ 快速输出 ｜
+部分输出后失败 ｜ 直接报错 ｜ 重试风暴（黄色重试条带「已重试 x 次」）｜ 长输出 ｜
+原生桥接（等前端 bridge_result，12s 超时）｜ 自定义脚本（10 种事件步骤自由编排）。
+
+**自测**：`python3 tools/agn_mock_server.py --selftest` 内嵌 WS 客户端跑 22 条
+协议断言（事件顺序、parts 结构、cancel、partial 落库、附件回读、403 越界、
+burst、retry 条文案），**当前 22/22 通过**；另做真实运行冒烟（控制台页、
+health、外部网卡可达模拟手机连接）。
+
+**用法**：电脑 `python3 tools/agn_mock_server.py`（默认 11828，启动即打印手机
+可填的局域网 IP）→ App「设置 → 后端 → 连接外部设备」填 IP+端口 → 浏览器开
+`http://<IP>:11828/` 切场景发消息。
+
+---
+
 ## 二二、v1.4.22 变更记录（二十一轮：P0 收尾 + 附件随消息显示）
 
 > 用户指令原话：「**广播局域网不动。key加密随便弄一下就行。瘦身什么的也随便。你权限随便申请，反正没后门代码，自用而已。**」
@@ -744,7 +791,9 @@ AGN-Studios-Handoff/
 ├── AGN-交接说明.md              ← 本文件（先读这个）
 ├── AGN-下一步规划-深度思考与Todolist.md ← 差距报告深度评估 + 分期路线（v1.4.20 新增）
 ├── AGN-AI自动测试提示词.md       ← 交给 AI 即可自动跑分层测试（v1.4.16 新增）
+├── AGN-Mock服务端-使用说明.md    ← 本地伪造服务端使用说明（v1.4.22 期新增）
 ├── tools/agn_gitlab_push.py     ← GitLab 自动推送脚本（v1.4.21 新增，每版交付自动执行）
+├── tools/agn_mock_server.py     ← 本地 Mock 伪造服务端（v1.4.22 期新增，22 条自测全通过）
 ├── agn-shell-v1.4.22.apk        ← 可直接安装的成品 APK（含内嵌后端）【当前版本】
 ├── AGN-source-v1.4.22.zip       ← 前后端完整源码（Flutter App + Dart/shelf 后端）【当前版本】
 ├── agn-server                   ← 服务端 AOT 二进制（linux-x64，免依赖运行，v1.4.22）
