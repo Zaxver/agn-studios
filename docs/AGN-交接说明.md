@@ -21,10 +21,10 @@
 
 **资产约定**：`AGN-source-vX.Y.Z.zip` 沿用 v1.4.12 起的历史结构，**只含 `agn-shell/` 与 `agn-server/` 两个可构建源码根目录**（内含各自的 `tools/` 子目录，如服务端 `fake_provider.dart`）；推送脚本、交接文档、规划文件属于交付工具链，放在 Handoff 根目录 `tools/` 与 `src/` 旁，并随 `sync` 进入 git 仓库的 `tools/` / `docs/`，**不塞进源码 zip**，以保持与历史 19 个源码包结构一致。
 
-**推送结果（2026-11-07 22:42 已核验）**：
-- `sync` 成功：main 从 `ba0f15d`（v1.4.12）连续同步到 v1.4.22 源码，`docs/` 全部文档与 `tools/agn_gitlab_push.py` 一并入库；v1.4.22 的 tag 基于源码提交 `6d86f8d`。
+**推送结果（2026-11-08 23:57 已核验，v1.4.23）**：
+- `sync` 成功：main 从 `ba0f15d`（v1.4.12）连续同步到 v1.4.23 源码（本版 32 文件变更），`docs/` 全部文档与 `tools/` 脚本一并入库；v1.4.23 的 tag 基于源码提交 `ef067c1`。
 - v1.4.13~v1.4.20 共 8 个积压版本 tag + Release 全部创建（v1.4.14 遇一次 GitLab 500，脚本自动重试成功）；`publish 1.4.21` 完成闭环验证；**`publish 1.4.22` 再次验证自动推送**（sync 15 文件变更 → 上传 APK 75.9MB + 源码 zip → 建 tag/Release）。以后每版交付末尾固定执行，无需再提醒。
-- **GitLab 现有 21 个 tag、21 个 Release**（v1.1.0 … v1.4.22）；每个版本 Assets 同时附 APK 与源码 zip 的浏览器链接 + API 链接。清单见 `/workspace/AGN-Studios-GitLab-发布清单.md`。
+- **GitLab 现有 22 个 tag、22 个 Release**（v1.1.0 … v1.4.23）；每个版本 Assets 同时附 APK 与源码 zip 的浏览器链接 + API 链接。清单见 `/workspace/AGN-Studios-GitLab-发布清单.md`。
 - **如实标注**：v1.4.13~v1.4.21 这 9 个 tag 均基于 main HEAD `fca9368`（v1.4.21 源码快照），因本地未留存中间源码提交，**其精确源码以对应 Release 的 `AGN-source-vX.Y.Z.zip` 为准**；v1.4.22 起 tag 基于真实源码提交 `6d86f8d`，与该版源码一致。
 
 ---
