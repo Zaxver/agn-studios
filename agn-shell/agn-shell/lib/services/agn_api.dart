@@ -1959,6 +1959,137 @@ class AgnApi {
     _mergeInto(_config, {'gateway': patch});
     unawaited(_persistConfig());
   }
+
+  // ===================== v1.4.25 扩展功能 REST 增量 =====================
+  // 以下端点由主 agent 在 agn-server 侧实现；全部走 _ensure() + _http()，
+  // 风格与 v1.4.24 的 MCP 方法一致。统一解包规则：后端返回 {xxx:[...]} 时
+  // 取对应 List、返回 {text:String} 时取字符串、其余返回整张 Map；失败一律
+  // 让异常冒泡，由 ExtrasScreen 负责渲染错误，不在此吞掉。
+
+  /// GET /api/tool-permissions —— 工具权限策略配置。
+  Future<Map<String, dynamic>> getToolPermissions() async {
+    _ensure();
+    final d = await _http('GET', '/api/tool-permissions')
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// POST /api/tool-permissions —— 保存工具权限策略。
+  Future<Map<String, dynamic>> setToolPermissions(
+      Map<String, dynamic> body) async {
+    _ensure();
+    final d = await _http('POST', '/api/tool-permissions', body)
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// GET /api/messages/search?q=<>&conv=<> —— 消息全文搜索，
+  /// 后端返回 {hits:[...]}，此处解包出 List。
+  Future<List<dynamic>> searchMessages(String query, {String? convId}) async {
+    _ensure();
+    final q = Uri.encodeComponent(query);
+    var conv = '';
+    if (convId != null) {
+      conv = '&conv=${Uri.encodeComponent(convId)}';
+    }
+    final d = await _http('GET', '/api/messages/search?q=$q$conv')
+        as Map<String, dynamic>;
+    return (d['hits'] as List?) ?? <dynamic>[];
+  }
+
+  /// PATCH /api/conversations/<id>/meta —— 更新会话收藏/锁定/文件夹等元数据。
+  Future<Map<String, dynamic>> updateConversationMeta(
+      String id, Map<String, dynamic> patch) async {
+    _ensure();
+    final d = await _http(
+            'PATCH', '/api/conversations/${Uri.encodeComponent(id)}/meta', patch)
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// POST /api/conversations/bulk —— 批量操作
+  /// {ids:[], action:'move'|'favorite'|'lock'|'archive', folder, value}。
+  Future<Map<String, dynamic>> bulkConversations(
+      Map<String, dynamic> body) async {
+    _ensure();
+    final d = await _http('POST', '/api/conversations/bulk', body)
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// POST /api/translate —— {text, target, source}，返回 {text:...} 的字符串。
+  Future<String> translateText(String text, String targetLang,
+      {String? sourceLang}) async {
+    _ensure();
+    final d = await _http('POST', '/api/translate', {
+      'text': text,
+      'target': targetLang,
+      'source': sourceLang,
+    }) as Map<String, dynamic>;
+    return (d['text'] ?? '').toString();
+  }
+
+  /// GET /api/sync/config —— 云同步配置。
+  Future<Map<String, dynamic>> getSyncConfig() async {
+    _ensure();
+    final d = await _http('GET', '/api/sync/config') as Map<String, dynamic>;
+    return d;
+  }
+
+  /// POST /api/sync/config —— 保存云同步配置。
+  Future<Map<String, dynamic>> setSyncConfig(
+      Map<String, dynamic> body) async {
+    _ensure();
+    final d = await _http('POST', '/api/sync/config', body)
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// POST /api/sync/run —— 立即执行一次备份/同步。
+  Future<Map<String, dynamic>> triggerSyncNow() async {
+    _ensure();
+    final d = await _http('POST', '/api/sync/run') as Map<String, dynamic>;
+    return d;
+  }
+
+  /// GET /api/triggers —— 后端返回 {triggers:[...]}，此处解包出 List。
+  Future<List<dynamic>> getTriggers() async {
+    _ensure();
+    final d = await _http('GET', '/api/triggers') as Map<String, dynamic>;
+    return (d['triggers'] as List?) ?? <dynamic>[];
+  }
+
+  /// POST /api/triggers —— 新增定时触发。
+  Future<Map<String, dynamic>> saveTrigger(Map<String, dynamic> body) async {
+    _ensure();
+    final d = await _http('POST', '/api/triggers', body)
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// DELETE /api/triggers/<id> —— 删除定时触发，id 走 Uri.encodeComponent。
+  Future<Map<String, dynamic>> deleteTrigger(String id) async {
+    _ensure();
+    final d = await _http('DELETE', '/api/triggers/${Uri.encodeComponent(id)}')
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// GET /api/quick-phrases —— 常用语配置，返回整张 Map（含 items）。
+  Future<Map<String, dynamic>> getQuickPhrases() async {
+    _ensure();
+    final d = await _http('GET', '/api/quick-phrases') as Map<String, dynamic>;
+    return d;
+  }
+
+  /// POST /api/quick-phrases —— 保存常用语配置。
+  Future<Map<String, dynamic>> setQuickPhrases(
+      Map<String, dynamic> body) async {
+    _ensure();
+    final d = await _http('POST', '/api/quick-phrases', body)
+        as Map<String, dynamic>;
+    return d;
+  }
 }
 
 // ================= v1.4.6：内嵌后端 isolate 入口 =================

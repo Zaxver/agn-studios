@@ -239,6 +239,26 @@ _tick = Timer.periodic(const Duration(seconds: 1), (_) async {
 
 ---
 
+## 五·补、v1.4.25 施工收口（按《复比-剩余差距》§6 P1 第二批 + P2）
+
+| 报告项 | 状态 |
+|---|---|
+| P1 ⑧ 逐工具三档权限持久化 + 工具编排 | ✅ `tool_permissions.dart` + `/api/tool-permissions` + `llm._needsConfirm/_isToolDenied` |
+| P1 ⑨ 消息 FTS / 收藏 / 文件夹 | ✅ `message_index.dart` + `conversation_meta.dart` + 4 条 REST + `message_search` 工具 |
+| P1 ⑩ 附件缓存 + 多模态输入 + PDF 解析 | ✅ `document_parser.dart` / `attachment_cache.dart` + `parse_document` / `ocr_image` 工具 |
+| P2 ⑪ 迷你 WebUI 复用会话 + Markdown | ✅ 会话列表/历史切换 + Markdown 基础渲染 |
+| P2 ⑫ WebDAV / S3 + 自动备份 | ✅ `cloud_sync.dart` + `/api/sync/*` |
+| P2 ⑬ 语言全量 8 语 | ✅ `extrasStrings` 61 键 × 8 语 + 全局 tr 增 fr/de/es |
+| P2 ⑭ 角色级绑定 / Lorebook / Tavern PNG | ✅ `tavern_card.dart` / `lorebook.dart` + 后端注入与输出过滤 |
+| P2 ⑮ 翻译页 / 快捷消息 / AskUser / 定时触发 | ✅ `ExtrasScreen` 六 Tab + 后端 Timer + 收件箱 |
+| §3 A1 Provider 抽象层 / 原生上游 / 注册表 / 预设 | ✅ `provider_spec.dart` / `model_registry.dart` / `upstream_adapter.dart` |
+| §3 A1#11 `/v1/embeddings` | ✅ 条件转发（未配置仍 501 明确文案） |
+| §3 A4#37 MCP resources / prompts / 分页 / 重连 | ✅ `mcp_extensions.dart` + `McpManager.callRaw` + 4 条 REST |
+
+🔴 **Skill 市场 / 插件市场 / 在线商店分发永久排除**，本版所有能力均为本地协议与 REST，无任何在线安装 / 浏览 / 分发。广播局域网、权限、Key 混淆、签名维持 v1.4.22 决策。
+
+---
+
 ## 六、每期统一验收口径
 
 沿用既有交付闭环，任何一期完成都必须满足：

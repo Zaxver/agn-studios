@@ -5,6 +5,7 @@
 ///   - App 内嵌：AgnApi 自举（仅 127.0.0.1 回环，数据在 App 文档目录）
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -14,6 +15,8 @@ import 'package:shelf/shelf.dart' show Request;
 import 'package:shelf_router/shelf_router.dart';
 
 import 'package:agn_server/api.dart';
+import 'package:agn_server/api_extras.dart';
+import 'package:agn_server/cloud_sync.dart';
 import 'package:agn_server/chat.dart';
 import 'package:agn_server/gateway.dart';
 import 'package:agn_server/exec.dart';
@@ -27,6 +30,8 @@ class AgnServer {
   static Store? _store;
   // v1.4.23：MCP 注册表引用（stop() 时 dispose 关子进程）
   static McpRegistry? _lastMcp;
+  // v1.4.25：定时触发检查（每分钟扫描 config.extras.triggers，命中写收件箱）
+  static Timer? _triggerTimer;
 
   static bool get running => _instance != null;
   static int get port => _instance?.port ?? 0;
@@ -60,6 +65,13 @@ class AgnServer {
     await mcp.init();
 
     final root = Router();
+    // v1.4.25：扩展 REST（权限 / FTS / 翻译 / 同步 / 定时 / 预设 / 文档解析），
+    // 精确路由注册在 /api/ 通配 mount 之前，避免被吞掉。
+    ApiExtras(store, workspaceDir: workspaceDir).register(root);
+    // v1.4.25 §3-A9#72：定时触发（纯 Dart Timer + 收件箱落库）
+    _triggerTimer?.cancel();
+    _triggerTimer = Timer.periodic(
+        const Duration(minutes: 1), (_) => _runTriggers(store));
     // MCP 管理端点注册在 /api/ 通配 mount 之前，确保精确匹配（受鉴权/CORS 统一覆盖）
     root.get('/api/mcp/servers', mcp.listServers);
     root.post('/api/mcp/servers', mcp.addServer);
@@ -69,6 +81,11 @@ class AgnServer {
     // v1.4.24：工具级启用配置（按 server / 按工具启用，App MCP 配置页消费）
     root.get('/api/mcp/config', mcp.getConfig);
     root.post('/api/mcp/config', mcp.setConfig);
+    // v1.4.25：MCP resources / prompts（分页 cursor + 自动重连）
+    root.get('/api/mcp/resources', mcp.listResources);
+    root.post('/api/mcp/resources/read', mcp.readResource);
+    root.get('/api/mcp/prompts', mcp.listPrompts);
+    root.post('/api/mcp/prompts/get', mcp.getPrompt);
     root.mount('/api/', api.router.call);
     root.mount('/api/', ExecService(store, workspaceDir).router.call);
     root.mount('/ws', chat.handler.call);
@@ -160,8 +177,58 @@ class AgnServer {
     throw StateError('无法绑定端口（$port 起 20 个端口均被占用）');
   }
 
+  /// 每分钟检查一次定时触发；命中后写 `config.extras.inbox`（最多 100 条）
+  /// 并重算下次触发时刻。once 型触发后自动置 enabled=false。
+  /// 如实标注：通知落在后端收件箱，App 顶部通知入口可读取，不依赖前台服务。
+  static void _runTriggers(Store store) {
+    try {
+      final e = store.config['extras'];
+      if (e is! Map) return;
+      final list = e['triggers'];
+      if (list is! List) return;
+      final now = DateTime.now().toUtc();
+      var changed = false;
+      for (final item in list) {
+        if (item is! Map || item['enabled'] == false) continue;
+        final raw = item['next_run'];
+        DateTime? next;
+        if (raw is String) next = DateTime.tryParse(raw);
+        if (next == null || next.isAfter(now)) continue;
+        final inbox = List<dynamic>.from((e['inbox'] as List?) ?? const []);
+        inbox.insert(0, <String, dynamic>{
+          'id': 'ntf-${DateTime.now().millisecondsSinceEpoch}',
+          'at': now.toIso8601String(),
+          'title': (item['title'] ?? item['name'] ?? '定时触发').toString(),
+          'body': (item['body'] ?? item['message'] ?? '定时任务已触发').toString(),
+          'trigger_id': (item['id'] ?? '').toString(),
+          'read': false,
+        });
+        while (inbox.length > 100) {
+          inbox.removeLast();
+        }
+        e['inbox'] = inbox;
+        try {
+          final upcoming = nextTriggers(
+              Map<String, dynamic>.from(item), now, count: 1);
+          item['next_run'] =
+              upcoming.isEmpty ? null : upcoming.first.toIso8601String();
+          if (upcoming.isEmpty) item['enabled'] = false;
+        } catch (_) {
+          item['enabled'] = false;
+        }
+        item['last_run'] = now.toIso8601String();
+        changed = true;
+      }
+      if (changed) store.markDirty();
+    } catch (err) {
+      store.log('warn', 'extras', '定时触发检查失败: $err');
+    }
+  }
+
   static Future<void> stop() async {
     // v1.4.23：先关闭 MCP 子进程/连接，避免服务停了进程还在
+    _triggerTimer?.cancel();
+    _triggerTimer = null;
     try {
       await _lastMcp?.dispose();
     } catch (_) {}
@@ -265,34 +332,73 @@ const String _miniWebUi = '''<!DOCTYPE html>
 <title>AGN WebUI</title>
 <style>
 body{background:#0b0b0d;color:#e0e0e0;font-family:system-ui;max-width:760px;margin:0 auto;padding:16px}
-h1{font-size:18px;color:#a5b4fc} .msg{padding:10px;border-radius:12px;margin:8px 0;max-width:85%;white-space:pre-wrap}
+h1{font-size:18px;color:#a5b4fc}
+.bar{display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap}
+select,input,button{font:inherit;border-radius:10px;border:1px solid #333;background:#151517;color:#fff;padding:8px}
+select{flex:1;min-width:180px}
+.msg{padding:10px;border-radius:12px;margin:8px 0;max-width:85%;line-height:1.55;overflow-wrap:anywhere}
 .user{background:#a5b4fc22;margin-left:auto}.ai{background:#1e1e22}
+.msg code{background:#2a2a30;padding:1px 5px;border-radius:4px;font-size:.9em}
+.msg pre{background:#111114;padding:10px;border-radius:8px;overflow-x:auto}
+.msg pre code{background:none;padding:0}
+.msg a{color:#a5b4fc}
+.msg h1,.msg h2,.msg h3{font-size:1.05em;margin:6px 0}
+.msg blockquote{border-left:3px solid #555;padding-left:10px;color:#aaa;margin:6px 0}
 #in{width:100%;padding:10px;border-radius:10px;border:1px solid #333;background:#151517;color:#fff;box-sizing:border-box}
-button{padding:10px 18px;border-radius:10px;border:0;background:#a5b4fc;color:#111;font-weight:700;margin-top:8px}
+button{padding:10px 18px;border-radius:10px;border:0;background:#a5b4fc;color:#111;font-weight:700;cursor:pointer}
+button.ghost{background:#333;color:#ccc}
 #st{font-size:12px;color:#888;margin:6px 0}
+.note{font-size:11px;color:#666;margin-top:10px}
 </style></head><body>
-<h1>⚡ AGN WebUI</h1><div id="st">连接中…</div><div id="log"></div>
+<h1>AGN WebUI</h1><div id="st">连接中…</div>
+<div class="bar"><select id="convs"><option value="">（新会话）</option></select>
+<button class="ghost" onclick="loadConvs()">刷新会话</button>
+<button class="ghost" onclick="newConv()">新会话</button></div>
+<div id="log"></div>
 <input id="in" placeholder="输入消息…" onkeydown="if(event.key==='Enter')send()">
-<button onclick="send()">发送</button><button onclick="newConv()" style="background:#333;color:#ccc;margin-left:8px">新会话</button>
+<button onclick="send()">发送</button>
+<div class="note">迷你 WebUI：Markdown 基础渲染 · 附件 / 图片 / 思考过程请在 App 内查看 · 会话由后端持久化</div>
 <script>
-const log=document.getElementById('log'),st=document.getElementById('st');
-function add(t,c){const d=document.createElement('div');d.className='msg '+c;d.textContent=t;log.appendChild(d);window.scrollTo(0,9e9)}
-fetch('/api/health').then(r=>r.json()).then(()=>st.textContent='已连接 '+location.host).catch(()=>st.textContent='后端离线');
+const log=document.getElementById('log'),st=document.getElementById('st'),sel=document.getElementById('convs');
 let ws,convId=null,buf='';
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
+function inline(s){return s
+ .replace(/`([^`]+)`/g,function(m,p1){return '<code>'+p1+'</code>'})
+ .replace(/\\*\\*([^*]+)\\*\\*/g,function(m,p1){return '<strong>'+p1+'</strong>'})
+ .replace(/\\[([^\\]]+)\\]\\((https?:[^)\\s]+)\\)/g,function(m,p1,p2){return '<a href="'+p2+'" target="_blank" rel="noopener">'+p1+'</a>'})
+ .replace(/^### (.+)\$/gm,function(m,p1){return '<h3>'+p1+'</h3>'})
+ .replace(/^## (.+)\$/gm,function(m,p1){return '<h2>'+p1+'</h2>'})
+ .replace(/^# (.+)\$/gm,function(m,p1){return '<h1>'+p1+'</h1>'})
+ .replace(/^&gt; (.+)\$/gm,function(m,p1){return '<blockquote>'+p1+'</blockquote>'})
+ .replace(/\\n/g,'<br>');}
+function md(src){const parts=esc(src).split(/```/);let out='';
+ for(let i=0;i<parts.length;i++){if(i%2){out+='<pre><code>'+parts[i].replace(/^\\n/,'')+'</code></pre>';}else{out+=inline(parts[i]);}}
+ return out;}
+function add(t,c){const d=document.createElement('div');d.className='msg '+c;d.innerHTML=md(t);log.appendChild(d);window.scrollTo(0,9e9)}
+fetch('/api/health').then(r=>r.json()).then(function(d){st.textContent='已连接 '+location.host+' · 后端 '+d.version}).catch(function(){st.textContent='后端离线'});
+function loadConvs(){fetch('/api/conversations').then(r=>r.json()).then(function(d){
+  const list=d.conversations||[];sel.innerHTML='<option value="">（新会话）</option>';
+  list.forEach(function(c){const o=document.createElement('option');o.value=c.id;o.textContent=(c.title||'未命名')+' · '+String(c.id).slice(0,8);sel.appendChild(o)});
+  sel.value=convId||'';st.textContent='共 '+list.length+' 个会话';
+ }).catch(function(){st.textContent='会话列表读取失败（若开启鉴权请带 ?token= 访问）'})}
+function loadMessages(id){fetch('/api/conversations/'+encodeURIComponent(id)).then(r=>r.json()).then(function(c){
+  log.innerHTML='';(c.messages||[]).forEach(function(m){add(m.content||'',m.role==='user'?'user':'ai')});
+ }).catch(function(){st.textContent='消息读取失败'})}
+sel.onchange=function(){convId=sel.value||null;log.innerHTML='';if(convId)loadMessages(convId)};
 function conn(){ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');
-ws.onmessage=e=>{const v=JSON.parse(e.data);
-if(v.type==='text_chunk')buf+=v.content;
-if(v.type==='done'){add(buf||v.content,'ai');buf=''}};
-ws.onopen=()=>st.textContent=convId?('WS 已连接 · 会话 '+convId.slice(0,8)):'WS 已连接';
-ws.onclose=()=>setTimeout(conn,2000)}
-conn();
-// v1.4.24 §4-4：复用同一会话，不再每次 send 都 POST /api/conversations 新建会话。
+ws.onmessage=function(e){const v=JSON.parse(e.data);
+ if(v.type==='text_chunk')buf+=v.content;
+ if(v.type==='done'){add(buf||v.content||'(空回复)','ai');buf='';}
+ if(v.type==='error')add('错误：'+(v.content||v.message||'未知'),'ai');};
+ws.onopen=function(){st.textContent=convId?('WS 已连接 · 会话 '+convId.slice(0,8)):'WS 已连接'};
+ws.onclose=function(){setTimeout(conn,2000)}}
+conn();loadConvs();
 function send(){const i=document.getElementById('in');const t=i.value.trim();if(!t)return;
-add(t,'user');i.value='';buf='';
-const go=id=>ws.send(JSON.stringify({type:'chat',conversation_id:id,content:t}));
-if(convId){go(convId);return;}
-fetch('/api/conversations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:''})})
-.then(r=>r.json()).then(c=>{convId=c.id;st.textContent='WS 已连接 · 会话 '+convId.slice(0,8);go(convId)})
-.catch(()=>{st.textContent='创建会话失败（若开启了鉴权，请带 ?token= 访问）'})}
-function newConv(){convId=null;buf='';log.innerHTML='';st.textContent='WS 已连接 · 新会话'}
+ add(t,'user');i.value='';buf='';
+ const go=function(id){ws.send(JSON.stringify({type:'chat',conversation_id:id,content:t}))};
+ if(convId){go(convId);return;}
+ fetch('/api/conversations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:''})})
+ .then(r=>r.json()).then(function(c){convId=c.id;st.textContent='WS 已连接 · 会话 '+convId.slice(0,8);go(convId);loadConvs()})
+ .catch(function(){st.textContent='创建会话失败（若开启了鉴权，请带 ?token= 访问）'})}
+function newConv(){convId=null;buf='';log.innerHTML='';sel.value='';st.textContent='WS 已连接 · 新会话'}
 </script></body></html>''';

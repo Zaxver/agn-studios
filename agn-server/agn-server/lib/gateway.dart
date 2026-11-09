@@ -37,8 +37,9 @@ class GatewayApi {
     r.get('/models', (req) => _handleModels());
     r.post('/chat/completions', (req) => _handleChat(req, anthropic: false));
     r.post('/messages', (req) => _handleChat(req, anthropic: true));
-    r.post('/embeddings', (req) async => _err(501, 'not_implemented',
-        embeddingsNotSupportedMessage));
+    // v1.4.25 §3-A1#11：配置 gateway.embeddings_provider 后真实转发到上游
+    // /embeddings；未配置时保持 501 明确文案（v1.4.23 契约零回归）。
+    r.post('/embeddings', (req) => _handleEmbeddings(req));
     r.all('/<ignored|.*>',
         (req) => _err(404, 'not_found', 'unknown /v1 route'));
     return r;
@@ -62,6 +63,89 @@ class GatewayApi {
           {'id': name, 'object': 'model', 'owned_by': 'agn-group'},
       ],
     });
+  }
+
+  // ================= POST /v1/embeddings（v1.4.25） =================
+  /// 默认（未配置 `gateway.embeddings_provider`）保持 501 明确文案，避免假装实现；
+  /// 配置后按该 provider 的 base + Key 池真实转发请求体，并把上游响应原样回传。
+  /// 仅支持 OpenAI 兼容的 /embeddings，不做协议互译（如实标注）。
+  Future<shelf.Response> _handleEmbeddings(shelf.Request req) async {
+    final g = cfgMap(store.config['gateway']);
+    final providerName = (g['embeddings_provider'] ?? '').toString();
+    if (providerName.isEmpty) {
+      return _err(501, 'not_implemented', embeddingsNotSupportedMessage);
+    }
+    Map<String, dynamic> body;
+    try {
+      body = jsonDecode(await req.readAsString()) as Map<String, dynamic>;
+    } catch (_) {
+      return _err(400, 'invalid_request', 'request body is not valid JSON');
+    }
+    if ((body['model'] ?? '').toString().isEmpty) {
+      return _err(400, 'invalid_request', 'model is required');
+    }
+    Map<String, dynamic>? prov;
+    for (final p in store.providers) {
+      if ((p['name'] ?? '').toString() == providerName) {
+        prov = Map<String, dynamic>.from(p);
+        break;
+      }
+    }
+    if (prov == null) {
+      return _err(404, 'provider_not_found',
+          'embeddings_provider "$providerName" 未在提供商列表中配置');
+    }
+    final base = (prov['base'] ?? '').toString();
+    if (base.isEmpty) {
+      return _err(503, 'no_base', '提供商 "$providerName" 未配置 base URL');
+    }
+    Map<String, dynamic>? key;
+    for (final k in store.keys) {
+      final st = (k['status'] ?? 'available').toString();
+      if ((k['prov'] ?? '').toString() == providerName &&
+          st != 'cooling' &&
+          st != 'disabled' &&
+          st != 'invalid') {
+        key = k;
+        break;
+      }
+    }
+    if (key == null) {
+      return _err(503, 'no_key',
+          '提供商 "$providerName" 无可用 Key（全部冷却/禁用/未配置）');
+    }
+    final uri = Uri.parse(
+        '${base.replaceAll(RegExp(r'/$'), '')}/embeddings');
+    final client = HttpClient();
+    try {
+      final rq = await client.postUrl(uri).timeout(const Duration(seconds: 15));
+      rq.headers.set('content-type', 'application/json');
+      rq.headers.set('authorization', 'Bearer ${key['realKey'] ?? ''}');
+      rq.write(jsonEncode(body));
+      final rs = await rq.close().timeout(const Duration(seconds: 60));
+      final raw = await utf8.decoder.bind(rs).join();
+      if (rs.statusCode >= 400) {
+        coolKey(key, coolSecondsFor(rs.statusCode, {}, raw),
+            'embeddings HTTP ${rs.statusCode}', invalid: false);
+        store.markDirty();
+        return _err(rs.statusCode, 'upstream_error',
+            raw.length > 600 ? '${raw.substring(0, 600)}…' : raw);
+      }
+      scoreKey(key, tfttMs: 0);
+      store.markDirty();
+      dynamic data;
+      try {
+        data = jsonDecode(raw);
+      } catch (_) {
+        data = raw;
+      }
+      // 上游返回非 JSON 时包一层，保证客户端拿到合法 JSON
+      return _json(data is Map ? data : {'data': data}, rs.statusCode);
+    } catch (e) {
+      return _err(502, 'upstream_error', 'embeddings 转发失败: $e');
+    } finally {
+      client.close();
+    }
   }
 
   // ================= 主流程 =================

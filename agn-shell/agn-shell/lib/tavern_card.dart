@@ -1,14 +1,18 @@
 /// v1.4.23 角色卡 Tavern JSON / PNG 导入导出 —— 纯 Dart 实现。
 ///
-/// 只依赖 `dart:convert`，不引入第三方包，可在无 widget / 无 Flutter binding
-/// 的环境下单独测试。支持 TavernAI / SillyTavern `character_v2`（V2，
-/// `{spec, spec_version, data:{...}}`）与旧的 V1 扁平卡。
+/// 只依赖 Dart SDK（`dart:convert` / `dart:io` / `dart:typed_data`），不引入
+/// 第三方包，可在无 widget / 无 Flutter binding 的环境下单独测试。支持
+/// TavernAI / SillyTavern `character_v2`（V2，`{spec, spec_version, data:{...}}`）
+/// 与旧的 V1 扁平卡。
 ///
 /// PNG 导入：手写 chunk 遍历，读取关键字 `chara` 的 `tEXt` / `iTXt` 文本块
-/// （base64 编码的卡片 JSON）。PNG 内嵌导出较复杂，本版只做 `.json` 导出。
+/// （base64 编码的卡片 JSON），含压缩 iTXt（zlib）解压。
+/// PNG 内嵌导出：v1.4.25 起支持 [exportTavernPng]（IEND 前插入 tEXt）。
 library;
 
 import 'dart:convert';
+import 'dart:io' show ZLibCodec;
+import 'dart:typed_data' show Uint8List;
 
 /// 角色卡解析 / 导入异常（非法 PNG、缺 chara、base64 / JSON 错误等）。
 class TavernCardException implements Exception {
@@ -303,12 +307,20 @@ class TavernCard {
       } else if (type == 'iTXt') {
         final kv = _parseITxt(chunk);
         if (kv.$1 == 'chara') {
-          // 压缩 iTXt（zlib）纯 Dart 无法无依赖解压，给出明确异常
           if (kv.$2) {
-            throw TavernCardException(
-                'PNG 的 chara 位于压缩 iTXt 块，纯 Dart 实现不支持 zlib 解压');
+            // 压缩 iTXt：text 段是 zlib 压缩后的 base64 文本。取原始字节解压后
+            // 交给后续 base64 / JSON 解析；数据并非合法 zlib 流时（解压失败）
+            // 仍抛 TavernCardException，未压缩路径与 JSON 路径行为不变。
+            try {
+              final raw = _iTxtTextBytes(chunk);
+              final plain = ZLibCodec().decode(raw);
+              chara = utf8.decode(plain);
+            } catch (e) {
+              throw TavernCardException('压缩 iTXt 的 chara 解压失败：$e');
+            }
+          } else {
+            chara = kv.$3;
           }
-          chara = kv.$3;
         }
       } else if (type == 'IEND') {
         break;
@@ -368,4 +380,348 @@ class TavernCard {
     final text = utf8.decode(data.sublist(p), allowMalformed: true);
     return (keyword, compressed, text);
   }
+
+  /// iTXt 压缩分支专用：返回 text 段的**原始字节**（不做 UTF-8 解码，以免
+  /// 二进制 zlib 流被替换字符破坏）。字段布局与 [_parseITxt] 一致。
+  static List<int> _iTxtTextBytes(List<int> data) {
+    final n1 = data.indexOf(0);
+    if (n1 < 0) return <int>[];
+    var p = n1 + 1;
+    if (p + 2 > data.length) return <int>[];
+    p += 2; // compression flag + method
+    final n2 = data.indexOf(0, p);
+    if (n2 < 0) return <int>[];
+    p = n2 + 1; // 跳过 languageTag
+    final n3 = data.indexOf(0, p);
+    if (n3 < 0) return <int>[];
+    p = n3 + 1; // 跳过 translatedKeyword
+    return data.sublist(p);
+  }
+}
+
+// ---------------- v1.4.25 角色卡能力扩展 ----------------
+
+/// 卡内保存 AGN 角色绑定的命名空间键（位于 `data.extensions` 下）。
+const String _kBindingsKey = 'agn_bindings';
+
+/// 标准 CRC-32（IEEE 802.3 / 多项式 0xEDB88320），返回 32 位无符号整数。
+/// 查表在首次使用时惰性生成。
+final List<int> _crc32Table = _buildCrc32Table();
+
+List<int> _buildCrc32Table() {
+  final table = List<int>.filled(256, 0);
+  for (var n = 0; n < 256; n++) {
+    var c = n;
+    for (var k = 0; k < 8; k++) {
+      c = (c & 1) == 1 ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    table[n] = c & 0xFFFFFFFF;
+  }
+  return table;
+}
+
+int _crc32(List<int> bytes) {
+  var crc = 0xFFFFFFFF;
+  for (final b in bytes) {
+    crc = (crc >>> 8) ^ _crc32Table[(crc ^ b) & 0xFF];
+  }
+  return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF;
+}
+
+/// 构造一个完整 PNG chunk：4 字节长度(大端) + 4 字节类型 + data +
+/// 4 字节 CRC32（CRC 对 type + data 计算）。
+List<int> _pngChunk(String type, List<int> data) {
+  final typeBytes = utf8.encode(type);
+  final len = data.length;
+  final crc = _crc32(<int>[...typeBytes, ...data]);
+  return <int>[
+    (len >>> 24) & 0xFF,
+    (len >>> 16) & 0xFF,
+    (len >>> 8) & 0xFF,
+    len & 0xFF,
+    ...typeBytes,
+    ...data,
+    (crc >>> 24) & 0xFF,
+    (crc >>> 16) & 0xFF,
+    (crc >>> 8) & 0xFF,
+    crc & 0xFF,
+  ];
+}
+
+/// 最小合法 1x1 全透明 RGBA PNG：签名 + IHDR + IDAT + IEND，各 chunk CRC 正确。
+/// 用作 `exportTavernPng` 的默认底图与异常兜底。
+List<int> _minimalPng() {
+  final ihdr = <int>[
+    0, 0, 0, 1, // width = 1
+    0, 0, 0, 1, // height = 1
+    8, // bit depth
+    6, // color type = RGBA
+    0, // compression
+    0, // filter
+    0, // interlace
+  ];
+  // 单行像素：filter byte(0) + RGBA(0,0,0,0)，zlib 压缩后作为 IDAT 数据。
+  final idatData = ZLibCodec().encode(<int>[0, 0, 0, 0, 0]);
+  return <int>[
+    ...TavernCard._pngSig,
+    ..._pngChunk('IHDR', ihdr),
+    ..._pngChunk('IDAT', idatData),
+    ..._pngChunk('IEND', <int>[]),
+  ];
+}
+
+/// 返回 IEND chunk 的起始偏移（用于在其之前插入 tEXt）；签名不匹配、
+/// chunk 越界或找不到 IEND 时返回 -1。
+int _iendOffset(List<int> bytes) {
+  if (bytes.length < 8) return -1;
+  for (var i = 0; i < 8; i++) {
+    if (bytes[i] != TavernCard._pngSig[i]) return -1;
+  }
+  var offset = 8;
+  while (offset + 8 <= bytes.length) {
+    final len = TavernCard._u32(bytes, offset);
+    final type = TavernCard._type4(bytes, offset + 4);
+    if (type == 'IEND') return offset;
+    final next = offset + 8 + len + 4;
+    if (next > bytes.length) return -1;
+    offset = next;
+  }
+  return -1;
+}
+
+/// 把角色卡内嵌进 PNG：在 IEND 之前插入一个 `tEXt` chunk，keyword = 'chara'，
+/// text = base64(utf8(json(card)))。这里用 `TavernCard.toJson()` 输出 V2 结构，
+/// 即等价于 `toTavernV2Map()`（本类未定义该方法）。
+///
+/// [basePng] 为 null 时生成最小合法 1x1 透明 PNG；非 null 时保留原图全部
+/// chunk 顺序，仅在 IEND 前插入 tEXt。任何异常 / 无合法 IEND 都兜底返回
+/// 最小 1x1 PNG，绝不抛。
+Uint8List exportTavernPng(TavernCard card, {List<int>? basePng}) {
+  try {
+    final jsonText = jsonEncode(card.toJson());
+    final b64 = base64Encode(utf8.encode(jsonText));
+    final textData = <int>[
+      ...utf8.encode('chara'),
+      0,
+      ...utf8.encode(b64),
+    ];
+    final charaChunk = _pngChunk('tEXt', textData);
+
+    final base = basePng == null ? _minimalPng() : List<int>.from(basePng);
+    final insertAt = _iendOffset(base);
+    if (insertAt < 0) {
+      return Uint8List.fromList(_minimalPng());
+    }
+    return Uint8List.fromList(<int>[
+      ...base.sublist(0, insertAt),
+      ...charaChunk,
+      ...base.sublist(insertAt),
+    ]);
+  } catch (_) {
+    return Uint8List.fromList(_minimalPng());
+  }
+}
+
+/// 读取卡片里的世界书，统一成 `{'entries': [...]}`。
+/// 支持 Tavern 的 `character_book` 与自定义 `lorebook`（data 或根层、直接
+/// 字段或 entries 列表），每个 entry 规范为含 keys(List) / content / order /
+/// enabled 的 Map 并保留其余字段。字段缺失或类型异常返回 `{'entries': []}`，绝不抛。
+Map<String, dynamic> parseLorebookFromCard(TavernCard card) {
+  try {
+    final json = card.toJson();
+    final data = json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : <String, dynamic>{};
+
+    dynamic raw;
+    for (final candidate in <dynamic>[
+      data['character_book'],
+      data['lorebook'],
+      json['character_book'],
+      json['lorebook'],
+      card.dataExtras['character_book'],
+      card.dataExtras['lorebook'],
+      card.rootExtras['character_book'],
+      card.rootExtras['lorebook'],
+    ]) {
+      if (candidate != null) {
+        raw = candidate;
+        break;
+      }
+    }
+
+    final List<dynamic> source;
+    if (raw is Map) {
+      source = raw['entries'] is List
+          ? List<dynamic>.from(raw['entries'] as List)
+          : <dynamic>[];
+    } else if (raw is List) {
+      source = List<dynamic>.from(raw);
+    } else {
+      return <String, dynamic>{'entries': <Map<String, dynamic>>[]};
+    }
+
+    return <String, dynamic>{
+      'entries': source.map(_normalizeLoreEntry).toList(),
+    };
+  } catch (_) {
+    return <String, dynamic>{'entries': <Map<String, dynamic>>[]};
+  }
+}
+
+Map<String, dynamic> _normalizeLoreEntry(dynamic e) {
+  final m = e is Map
+      ? Map<String, dynamic>.from(e)
+      : <String, dynamic>{};
+  final keyRaw = m['keys'];
+  final List<String> keys;
+  if (keyRaw is List) {
+    keys = keyRaw.map((k) => k.toString()).toList();
+  } else if (keyRaw is String) {
+    keys = keyRaw
+        .split(',')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+  } else {
+    keys = <String>[];
+  }
+  return <String, dynamic>{
+    ...m,
+    'keys': keys,
+    'content': (m['content'] ?? '').toString(),
+    'order': _asInt(m['order']),
+    'enabled': _asBool(m['enabled'], fallback: true),
+    'constant': _asBool(m['constant'], fallback: false),
+  };
+}
+
+int _asInt(dynamic v) {
+  if (v is int) return v;
+  if (v is num) return v.toInt();
+  if (v is String) return int.tryParse(v) ?? 0;
+  return 0;
+}
+
+bool _asBool(dynamic v, {required bool fallback}) {
+  if (v == null) return fallback;
+  if (v is bool) return v;
+  if (v is num) return v != 0;
+  if (v is String) {
+    final s = v.toLowerCase().trim();
+    if (s == 'true' || s == '1' || s == 'yes') return true;
+    if (s == 'false' || s == '0' || s == 'no' || s.isEmpty) return false;
+  }
+  return fallback;
+}
+
+/// 返回卡片绑定的模型 / 记忆空间 / 工具包 / Skills / MCP / temperature。
+/// 依次从 `extensions.agn_bindings`、`bindings`、`character_bindings`、
+/// `extensions` 及 data / root 自定义字段读取；缺项给空值（字符串 ''、列表
+/// []、temperature null）。绝不抛。
+Map<String, dynamic> characterBindingsOf(TavernCard card) {
+  try {
+    final dataExtras = card.dataExtras;
+    final rootExtras = card.rootExtras;
+    final ext = dataExtras['extensions'];
+    final rext = rootExtras['extensions'];
+
+    final sources = <Map<String, dynamic>>[];
+    if (ext is Map) sources.add(Map<String, dynamic>.from(ext));
+    if (rext is Map) sources.add(Map<String, dynamic>.from(rext));
+    sources.add(Map<String, dynamic>.from(dataExtras));
+    sources.add(Map<String, dynamic>.from(rootExtras));
+
+    // 嵌套绑定容器优先级最高。
+    final ordered = <Map<String, dynamic>>[];
+    for (final s in sources) {
+      for (final k in <String>[
+        'agn_bindings',
+        'bindings',
+        'character_bindings',
+      ]) {
+        final v = s[k];
+        if (v is Map) ordered.add(Map<String, dynamic>.from(v));
+      }
+    }
+    ordered.addAll(sources);
+
+    String pickString(String key) {
+      for (final s in ordered) {
+        final v = s[key];
+        if (v != null) return v.toString();
+      }
+      return '';
+    }
+
+    List<String> pickList(String key) {
+      for (final s in ordered) {
+        final v = s[key];
+        if (v is List) return v.map((e) => e.toString()).toList();
+        if (v is String && v.trim().isNotEmpty) {
+          return v
+              .split(',')
+              .map((e) => e.trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
+        }
+      }
+      return <String>[];
+    }
+
+    double? pickNum(String key) {
+      for (final s in ordered) {
+        final v = s[key];
+        if (v is num) return v.toDouble();
+        if (v is String) {
+          final d = double.tryParse(v.trim());
+          if (d != null) return d;
+        }
+      }
+      return null;
+    }
+
+    return <String, dynamic>{
+      'model': pickString('model'),
+      'memory_space': pickString('memory_space'),
+      'tool_pack': pickString('tool_pack'),
+      'skills': pickList('skills'),
+      'mcp_servers': pickList('mcp_servers'),
+      'temperature': pickNum('temperature'),
+    };
+  } catch (_) {
+    return <String, dynamic>{
+      'model': '',
+      'memory_space': '',
+      'tool_pack': '',
+      'skills': <String>[],
+      'mcp_servers': <String>[],
+      'temperature': null,
+    };
+  }
+}
+
+/// 返回带绑定字段的新卡（不改原卡）。通过 `fromJson(toJson())` 克隆，
+/// 再在新的 `extensions.agn_bindings` 命名空间写入绑定，避免触碰原卡对象。
+TavernCard withBindings(TavernCard card, Map<String, dynamic> bindings) {
+  final clone = TavernCard.fromJson(card.toJson());
+  final b = <String, dynamic>{
+    'model': (bindings['model'] ?? '').toString(),
+    'memory_space': (bindings['memory_space'] ?? '').toString(),
+    'tool_pack': (bindings['tool_pack'] ?? '').toString(),
+    'skills': bindings['skills'] is List
+        ? (bindings['skills'] as List).map((e) => e.toString()).toList()
+        : <String>[],
+    'mcp_servers': bindings['mcp_servers'] is List
+        ? (bindings['mcp_servers'] as List).map((e) => e.toString()).toList()
+        : <String>[],
+    'temperature': bindings['temperature'],
+  };
+  final existing = clone.dataExtras['extensions'];
+  final next = existing is Map
+      ? Map<String, dynamic>.from(existing)
+      : <String, dynamic>{};
+  next[_kBindingsKey] = b;
+  clone.dataExtras['extensions'] = next;
+  return clone;
 }

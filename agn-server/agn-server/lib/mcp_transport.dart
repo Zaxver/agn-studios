@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'mcp_extensions.dart';
 import 'mcp_protocol.dart';
 
 /// MCP server 连接配置（契约 §3 签名）。
@@ -330,11 +331,21 @@ class SseMcpTransport extends McpTransport {
     post.write(McpProtocol.encode(message));
     final resp = await post.close();
     final body = await resp.transform(utf8.decoder).join();
-    // streamable-http 变体：POST 直接回 JSON-RPC 响应（经典 SSE 由 SSE 流回）。
+    // v1.4.25：streamable-http 变体——POST 直接回 JSON-RPC 响应或 SSE 事件流
+    // （经典 2024-11-05 由长连接 SSE 流回）。两种形态统一由
+    // parseStreamableHttpResponse 解析，逐条投递给在途请求。
     if (message['id'] != null && body.trim().isNotEmpty) {
-      final direct = McpProtocol.tryDecode(body.trim());
-      if (direct != null && McpProtocol.isResponse(direct)) {
-        handleMessage(direct);
+      final parsed = parseStreamableHttpResponse(
+          body, contentType: resp.headers.contentType?.mimeType ?? '');
+      final events = (parsed['events'] as List?) ?? const <dynamic>[];
+      final jsonrpc = parsed['jsonrpc'];
+      final candidates = <Map<String, dynamic>>[
+        for (final e in events)
+          if (e is Map) Map<String, dynamic>.from(e),
+        if (jsonrpc is Map) Map<String, dynamic>.from(jsonrpc),
+      ];
+      for (final m in candidates) {
+        if (McpProtocol.isResponse(m)) handleMessage(m);
       }
     }
     if (resp.statusCode >= 400) {

@@ -1,0 +1,610 @@
+/// AGN Server —— v1.4.25 扩展 REST 聚合层
+///
+/// 覆盖《复比-剩余差距》P1 第二批 / P2 的后端端点：
+///  - 逐工具三档权限、消息全文搜索、会话收藏 / 文件夹 / 锁定 / 批量迁移
+///  - AI 翻译、内置供应商预设、模型能力注册表、provider 连接测试
+///  - 文档解析、WebDAV / S3 云同步与自动备份、定时触发、快捷消息
+///
+/// 所有端点通过 [register] 以**精确路由**挂在 `/api/` 通配 mount 之前
+/// （与 v1.4.23 的 MCP 端点同策略），避免被 mount 吞掉。
+/// 配置统一持久化在 `store.config['extras']`（PATCH /api/config 深合并兼容）。
+/// 鉴权 / CORS 由 bootstrap 中间件统一覆盖，真实 `data/` 只在运行时由 Store 管理。
+library;
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:shelf/shelf.dart';
+import 'package:shelf_router/shelf_router.dart';
+
+import 'cloud_sync.dart';
+import 'conversation_meta.dart';
+import 'document_parser.dart';
+import 'message_index.dart';
+import 'model_registry.dart';
+import 'provider_spec.dart';
+import 'store.dart';
+import 'tool_permissions.dart';
+
+class ApiExtras {
+  ApiExtras(this.store, {this.workspaceDir = ''});
+
+  final Store store;
+  final String workspaceDir;
+
+  // ---------------- 注册 ----------------
+
+  void register(Router root) {
+    root.get('/api/tool-permissions', _getToolPermissions);
+    root.post('/api/tool-permissions', _setToolPermissions);
+    root.get('/api/messages/search', _searchMessages);
+    root.patch('/api/conversations/<id>/meta', _patchConvMeta);
+    root.post('/api/conversations/bulk', _bulkConversations);
+    root.get('/api/folders', _getFolders);
+    root.post('/api/translate', _translate);
+    root.get('/api/sync/config', _getSyncConfig);
+    root.post('/api/sync/config', _setSyncConfig);
+    root.post('/api/sync/run', _syncRun);
+    root.get('/api/triggers', _getTriggers);
+    root.post('/api/triggers', _saveTrigger);
+    root.delete('/api/triggers/<id>', _deleteTrigger);
+    root.get('/api/quick-phrases', _getQuickPhrases);
+    root.post('/api/quick-phrases', _setQuickPhrases);
+    root.get('/api/providers/presets', _getPresets);
+    root.get('/api/models/capabilities', _getCapabilities);
+    root.post('/api/models/capabilities', _setCapabilities);
+    root.post('/api/providers/test', _testProvider);
+    root.post('/api/documents/parse', _parseDocument);
+    root.get('/api/inbox', _getInbox);
+    root.post('/api/inbox/read', _markInboxRead);
+  }
+
+  // ---------------- 通用辅助 ----------------
+
+  Map<String, dynamic> _map(dynamic v) => v is Map<String, dynamic>
+      ? v
+      : (v is Map ? Map<String, dynamic>.from(v) : <String, dynamic>{});
+
+  Map<String, dynamic> _extras() {
+    final cur = store.config['extras'];
+    if (cur is Map) return Map<String, dynamic>.from(cur);
+    final fresh = <String, dynamic>{};
+    store.config['extras'] = fresh;
+    return fresh;
+  }
+
+  void _writeExtras(Map<String, dynamic> e) {
+    store.config['extras'] = e;
+    store.markDirty();
+  }
+
+  Response _json(Object? obj, [int status = 200]) => Response(status,
+      body: jsonEncode(obj),
+      headers: {'content-type': 'application/json; charset=utf-8'});
+
+  Future<Map<String, dynamic>> _body(Request req) async {
+    try {
+      final txt = await req.readAsString();
+      if (txt.isEmpty) return {};
+      final j = jsonDecode(txt);
+      return j is Map ? Map<String, dynamic>.from(j) : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  String _baseName(String name) => name.split('/').last.split('\\').last;
+
+  // ---------------- 逐工具三档权限 ----------------
+
+  Response _getToolPermissions(Request req) {
+    final agent = _map(store.config['agent']);
+    final perms = ToolPermissionSet.fromConfig(agent['tool_permissions']);
+    return _json({
+      'default': toolPolicyName(perms.defaultPolicy),
+      'per_tool': perms.perTool
+          .map((k, v) => MapEntry(k, toolPolicyName(v))),
+      'confirm_tools': perms.confirmTools.toList(),
+      'config': perms.toConfig(),
+    });
+  }
+
+  Future<Response> _setToolPermissions(Request req) async {
+    final body = await _body(req);
+    final perms = ToolPermissionSet.fromConfig(body);
+    final agent = _map(store.config['agent']);
+    agent['tool_permissions'] = perms.toConfig();
+    store.config['agent'] = agent;
+    store.markDirty();
+    return _json({'ok': true, 'config': perms.toConfig()});
+  }
+
+  // ---------------- 消息全文搜索 / 会话元数据 ----------------
+
+  Response _searchMessages(Request req) {
+    final q = req.url.queryParameters['q'] ?? '';
+    final conv = req.url.queryParameters['conv'];
+    final idx = MessageIndex();
+    for (final c in store.conversations) {
+      idx.indexConversation((c['id'] ?? '').toString(),
+          (c['messages'] as List?) ?? const []);
+    }
+    final limit = int.tryParse(req.url.queryParameters['limit'] ?? '') ?? 50;
+    final hits = idx.search(q,
+        limit: limit.clamp(1, 200),
+        convId: (conv == null || conv.isEmpty) ? null : conv);
+    return _json({
+      'query': q,
+      'total': hits.length,
+      'hits': hits.map((h) => h.toJson()).toList(),
+    });
+  }
+
+  Future<Response> _patchConvMeta(Request req, String id) async {
+    final body = await _body(req);
+    for (var i = 0; i < store.conversations.length; i++) {
+      final c = store.conversations[i];
+      if ((c['id'] ?? '').toString() == id) {
+        store.conversations[i] = applyConversationMeta(c, body);
+        store.markDirty();
+        return _json(store.conversations[i]);
+      }
+    }
+    return _json({'error': 'not found'}, 404);
+  }
+
+  Future<Response> _bulkConversations(Request req) async {
+    final body = await _body(req);
+    final ids = ((body['ids'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .toList();
+    final action = (body['action'] ?? '').toString();
+    final value = body['value'] == true || body['value'] == 1;
+    List<String> changed;
+    switch (action) {
+      case 'move':
+        changed = bulkMoveToFolder(
+            store.conversations, ids, (body['folder'] ?? '').toString());
+        break;
+      case 'favorite':
+      case 'lock':
+      case 'archive':
+        changed = bulkSetFlag(
+            store.conversations, ids, action == 'lock' ? 'locked' : action, value);
+        break;
+      default:
+        return _json({'error': 'unknown action: $action'}, 400);
+    }
+    store.markDirty();
+    return _json({'ok': true, 'action': action, 'changed': changed});
+  }
+
+  Response _getFolders(Request req) =>
+      _json({'folders': folderSummary(store.conversations)});
+
+  // ---------------- AI 翻译（走真实上游） ----------------
+
+  Future<Response> _translate(Request req) async {
+    final body = await _body(req);
+    final text = (body['text'] ?? '').toString();
+    final target = (body['target'] ?? 'zh').toString();
+    final source = (body['source'] ?? 'auto').toString();
+    if (text.trim().isEmpty) {
+      return _json({'error': 'text is required'}, 400);
+    }
+    final prompt = '把下面的内容翻译成$target（源语言：$source）。'
+        '只输出译文本身，不要解释、不要加引号、不要附加语种说明。\n\n$text';
+    final out = await _callLlmText(prompt, 4096);
+    if (out == null || out.trim().isEmpty) {
+      return _json({
+        'ok': false,
+        'text': '',
+        'error': '未配置可用模型 / Key，或上游调用失败（翻译不伪造结果）',
+      }, 503);
+    }
+    return _json({
+      'ok': true,
+      'text': out.trim(),
+      'target': target,
+      'source': source,
+    });
+  }
+
+  /// 复用 provider_spec 的协议适配，向默认模型发一次非流式补全。
+  /// 找不到模型 / 提供商 / Key 或上游失败时返回 null（绝不伪造）。
+  Future<String?> _callLlmText(String prompt, int maxTokens) async {
+    final general = _map(store.config['general']);
+    final agent = _map(store.config['agent']);
+    var model = (general['selected_model'] ?? agent['selected_model'] ?? '')
+        .toString();
+    if (model.isEmpty) {
+      for (final m in store.models) {
+        if (m['on'] != false) {
+          model = (m['id'] ?? '').toString();
+          break;
+        }
+      }
+    }
+    if (model.isEmpty) return null;
+    String provName = '';
+    for (final m in store.models) {
+      if ((m['id'] ?? '').toString() == model) {
+        provName = (m['prov'] ?? '').toString();
+        break;
+      }
+    }
+    if (provName.isEmpty && store.providers.isNotEmpty) {
+      provName = (store.providers.first['name'] ?? '').toString();
+    }
+    if (provName.isEmpty) return null;
+    Map<String, dynamic>? prov;
+    for (final p in store.providers) {
+      if ((p['name'] ?? '').toString() == provName) {
+        prov = _map(p);
+        break;
+      }
+    }
+    final base = (prov?['base'] ?? '').toString();
+    if (base.isEmpty) return null;
+    Map<String, dynamic>? key;
+    for (final k in store.keys) {
+      final st = (k['status'] ?? 'available').toString();
+      if ((k['prov'] ?? '').toString() == provName &&
+          st != 'cooling' &&
+          st != 'disabled' &&
+          st != 'invalid') {
+        key = _map(k);
+        break;
+      }
+    }
+    if (key == null) return null;
+    final protocol = resolveProtocol(prov?['protocol']);
+    final spec = buildUpstreamRequest(
+      protocol: protocol,
+      base: base,
+      apiKey: (key['realKey'] ?? '').toString(),
+      model: model,
+      messages: [
+        {'role': 'user', 'content': prompt}
+      ],
+      stream: false,
+      maxTokens: maxTokens,
+      temperature: 0.2,
+      customHeaders: prov?['headers'] is Map
+          ? (prov!['headers'] as Map)
+              .map((k, v) => MapEntry(k.toString(), v.toString()))
+          : null,
+    );
+    final client = HttpClient();
+    try {
+      final rq = await client
+          .openUrl(spec.method, spec.uri)
+          .timeout(const Duration(seconds: 15));
+      spec.headers.forEach((k, v) => rq.headers.set(k, v));
+      rq.write(spec.body);
+      final rs = await rq.close().timeout(const Duration(seconds: 40));
+      final raw = await rs.transform(utf8.decoder).join();
+      if (rs.statusCode != 200) {
+        store.log('warn', 'extras',
+            '翻译上游 HTTP ${rs.statusCode}: ${raw.substring(0, raw.length > 200 ? 200 : raw.length)}');
+        return null;
+      }
+      final j = jsonDecode(raw);
+      if (j is! Map) return null;
+      final decoded =
+          decodeNonStreamResponse(protocol, Map<String, dynamic>.from(j));
+      final c = decoded['content'];
+      return c is String && c.trim().isNotEmpty ? c : null;
+    } catch (e) {
+      store.log('warn', 'extras', '翻译上游调用失败: $e');
+      return null;
+    } finally {
+      client.close();
+    }
+  }
+
+  // ---------------- 云同步 / 自动备份 ----------------
+
+  Response _getSyncConfig(Request req) {
+    final e = _extras();
+    final target = SyncTarget.fromMap(_map(e['sync']));
+    final plan = BackupPlan.fromMap(_map(e['backup']));
+    final secret = target.toSecretMap();
+    return _json({
+      'target': target.toMap(),
+      'credentials_set':
+          (secret['password'] ?? '').toString().isNotEmpty ||
+              (secret['secretKey'] ?? '').toString().isNotEmpty,
+      'backup': plan.toMap(),
+    });
+  }
+
+  Future<Response> _setSyncConfig(Request req) async {
+    final body = await _body(req);
+    final e = _extras();
+    if (body['target'] is Map) {
+      e['sync'] = Map<String, dynamic>.from(body['target'] as Map);
+    } else {
+      e['sync'] = body;
+    }
+    if (body['backup'] is Map) {
+      e['backup'] = Map<String, dynamic>.from(body['backup'] as Map);
+    }
+    _writeExtras(e);
+    return _json({'ok': true, 'target': SyncTarget.fromMap(_map(e['sync'])).toMap()});
+  }
+
+  Future<Response> _syncRun(Request req) async {
+    final e = _extras();
+    final target = SyncTarget.fromMap(_map(e['sync']));
+    final plan = BackupPlan.fromMap(_map(e['backup']));
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final name = plan.backupName(nowMs);
+    // 备份内容如实注明：不含 API Key 明文（Key 由 KeyCipher 单独混淆落盘）。
+    final payload = jsonEncode({
+      'format': 'agn-backup',
+      'version': '1.4.25',
+      'exported_at': DateTime.now().toIso8601String(),
+      'config': store.config,
+      'conversations': store.conversations,
+      'memories': store.memories,
+      'personas': store.personas,
+      'skills': store.skills,
+      'injects': store.injects,
+      'note': '不含 API Key 明文；恢复请在 App 内用「导出 / 恢复」操作',
+    });
+    final bytes = utf8.encode(payload);
+    bool ok = false;
+    String detail = '';
+    int status = 0;
+    if (target.kind == 'local' || target.kind.isEmpty) {
+      final dir = Directory(
+          '${workspaceDir.isEmpty ? '.' : workspaceDir}/backups');
+      try {
+        dir.createSync(recursive: true);
+        final f = File('${dir.path}/$name');
+        f.writeAsBytesSync(bytes);
+        ok = true;
+        status = 200;
+        detail = f.path;
+      } catch (err) {
+        detail = '本地备份写入失败: $err';
+      }
+    } else {
+      final SyncRequest spec;
+      try {
+        spec = target.kind == 'webdav'
+            ? buildWebDavPut(target, name, bytes)
+            : buildS3Put(target, name, bytes);
+      } catch (err) {
+        return _json({'ok': false, 'error': '构造同步请求失败: $err'}, 400);
+      }
+      final client = HttpClient();
+      try {
+        final rq = await client
+            .openUrl(spec.method, spec.uri)
+            .timeout(const Duration(seconds: 15));
+        spec.headers.forEach((k, v) => rq.headers.set(k, v));
+        if (spec.body != null) rq.add(spec.body!);
+        final rs = await rq.close().timeout(const Duration(seconds: 30));
+        final resp = await rs.transform(utf8.decoder).join();
+        status = rs.statusCode;
+        ok = status >= 200 && status < 300;
+        detail = resp.length > 300 ? resp.substring(0, 300) : resp;
+      } catch (err) {
+        detail = '同步请求失败: $err';
+      } finally {
+        client.close();
+      }
+    }
+    // 成功后记录上次备份时间（BackupPlan 为不可变对象 → 由 fromMap 重建）
+    if (ok) {
+      final updated = <String, dynamic>{
+        ...plan.toMap(),
+        'last_backup_ms': nowMs,
+        'lastBackupMs': nowMs,
+      };
+      e['backup'] = BackupPlan.fromMap(updated).toMap();
+      _writeExtras(e);
+    }
+    return _json({
+      'ok': ok,
+      'kind': target.kind,
+      'remote': name,
+      'bytes': bytes.length,
+      'status': status,
+      'detail': detail,
+    }, ok ? 200 : 502);
+  }
+
+  // ---------------- 定时触发 ----------------
+
+  Response _getTriggers(Request req) => _json({
+        'triggers': (_extras()['triggers'] as List?) ?? const [],
+        'server_time': DateTime.now().toUtc().toIso8601String(),
+      });
+
+  Future<Response> _saveTrigger(Request req) async {
+    final body = await _body(req);
+    final e = _extras();
+    final list = List<dynamic>.from((e['triggers'] as List?) ?? const []);
+    final id = (body['id'] ?? '').toString();
+    if (id.isNotEmpty) {
+      list.removeWhere(
+          (x) => x is Map && (x['id'] ?? '').toString() == id);
+    }
+    final item = Map<String, dynamic>.from(body);
+    if ((item['id'] ?? '').toString().isEmpty) {
+      item['id'] = 'trig-${DateTime.now().millisecondsSinceEpoch}';
+    }
+    try {
+      final next = nextTriggers(item, DateTime.now().toUtc(), count: 1);
+      item['next_run'] = next.isEmpty ? null : next.first.toIso8601String();
+    } catch (_) {
+      item['next_run'] = null;
+    }
+    item['enabled'] = item['enabled'] != false;
+    list.add(item);
+    e['triggers'] = list;
+    _writeExtras(e);
+    return _json({'ok': true, 'trigger': item});
+  }
+
+  Response _deleteTrigger(Request req, String id) {
+    final e = _extras();
+    final list = List<dynamic>.from((e['triggers'] as List?) ?? const []);
+    final before = list.length;
+    list.removeWhere((x) => x is Map && (x['id'] ?? '').toString() == id);
+    e['triggers'] = list;
+    _writeExtras(e);
+    return _json({'ok': true, 'removed': before - list.length});
+  }
+
+  // ---------------- 快捷消息 ----------------
+
+  Response _getQuickPhrases(Request req) => _json({
+        'items': (_extras()['quick_phrases'] as List?) ?? const [],
+      });
+
+  Future<Response> _setQuickPhrases(Request req) async {
+    final body = await _body(req);
+    final e = _extras();
+    final items = body['items'] is List
+        ? List<dynamic>.from(body['items'] as List)
+        : <dynamic>[];
+    e['quick_phrases'] = items;
+    if (body['mode_injections'] is List) {
+      e['mode_injections'] = List<dynamic>.from(body['mode_injections'] as List);
+    }
+    _writeExtras(e);
+    return _json({'ok': true, 'items': items});
+  }
+
+  // ---------------- Provider 预设 / 能力注册表 / 连接测试 ----------------
+
+  Response _getPresets(Request req) => _json({
+        'presets': builtinProviderPresets.map((p) => p.toJson()).toList(),
+      });
+
+  Response _getCapabilities(Request req) {
+    final e = _extras();
+    final raw = e['model_registry'];
+    final reg = raw is String
+        ? ModelRegistry.fromJson(raw)
+        : ModelRegistry.fromJson(jsonEncode(raw ?? <String, dynamic>{}));
+    return _json({
+      'size': reg.size,
+      'registry': jsonDecode(reg.toJson()),
+    });
+  }
+
+  Future<Response> _setCapabilities(Request req) async {
+    final body = await _body(req);
+    final e = _extras();
+    ModelRegistry reg;
+    if (body['models_dev'] is String) {
+      reg = ModelRegistry.fromModelsDev(body['models_dev'] as String);
+    } else if (body['capabilities'] is List) {
+      reg = ModelRegistry((body['capabilities'] as List)
+          .whereType<Map>()
+          .map((m) => ModelCapability.fromJson(Map<String, dynamic>.from(m))));
+    } else {
+      return _json({'error': '需要 capabilities[] 或 models_dev 字符串'}, 400);
+    }
+    e['model_registry'] = jsonDecode(reg.toJson());
+    _writeExtras(e);
+    return _json({'ok': true, 'size': reg.size});
+  }
+
+  Future<Response> _testProvider(Request req) async {
+    final body = await _body(req);
+    final base = (body['base'] ?? '').toString();
+    final apiKey = (body['api_key'] ?? '').toString();
+    if (base.isEmpty) return _json({'ok': false, 'error': 'base is required'}, 400);
+    final protocol = resolveProtocol(body['protocol']);
+    final spec = buildConnectionTestSpec(base, apiKey, protocol);
+    final client = HttpClient();
+    try {
+      final uri = Uri.parse(spec['uri'].toString());
+      final rq = await client
+          .openUrl(spec['method'].toString(), uri)
+          .timeout(const Duration(seconds: 10));
+      final headers = spec['headers'];
+      if (headers is Map) {
+        headers.forEach((k, v) => rq.headers.set(k.toString(), v.toString()));
+      }
+      final b = spec['body'];
+      if (b != null && b.toString().isNotEmpty) rq.write(b.toString());
+      final rs = await rq.close().timeout(const Duration(seconds: 12));
+      final raw = await rs.transform(utf8.decoder).join();
+      return _json({
+        'ok': rs.statusCode < 400,
+        'status': rs.statusCode,
+        'protocol': protocolName(protocol),
+        'body': raw.length > 500 ? raw.substring(0, 500) : raw,
+      });
+    } catch (e) {
+      return _json({'ok': false, 'error': '连接测试失败: $e'}, 502);
+    } finally {
+      client.close();
+    }
+  }
+
+  // ---------------- 定时触发收件箱 ----------------
+
+  Response _getInbox(Request req) {
+    final e = _extras();
+    final items = (e['inbox'] as List?) ?? const [];
+    final unread = items
+        .where((x) => x is Map && x['read'] != true)
+        .length;
+    return _json({'items': items, 'unread': unread, 'total': items.length});
+  }
+
+  Future<Response> _markInboxRead(Request req) async {
+    final body = await _body(req);
+    final e = _extras();
+    final items = List<dynamic>.from((e['inbox'] as List?) ?? const []);
+    final all = body['all'] == true;
+    final ids = ((body['ids'] as List?) ?? const [])
+        .map((x) => x.toString())
+        .toSet();
+    var changed = 0;
+    for (var i = 0; i < items.length; i++) {
+      final it = items[i];
+      if (it is! Map || it['read'] == true) continue;
+      final id = (it['id'] ?? '').toString();
+      if (all || ids.contains(id)) {
+        items[i] = <String, dynamic>{...Map<String, dynamic>.from(it), 'read': true};
+        changed++;
+      }
+    }
+    e['inbox'] = items;
+    _writeExtras(e);
+    return _json({'ok': true, 'changed': changed});
+  }
+
+  // ---------------- 文档解析 ----------------
+
+  Future<Response> _parseDocument(Request req) async {
+    final body = await _body(req);
+    final name = _baseName((body['name'] ?? '').toString());
+    if (name.isEmpty) return _json({'error': 'name is required'}, 400);
+    final f = File(
+        '${workspaceDir.isEmpty ? '.' : workspaceDir}/uploads/$name');
+    if (!f.existsSync()) {
+      return _json({'error': 'file not found: $name'}, 404);
+    }
+    final maxChars =
+        int.tryParse((body['max_chars'] ?? '20000').toString()) ?? 20000;
+    final doc = parseDocument(name, f.readAsBytesSync(), maxChars: maxChars);
+    return _json({
+      'ok': doc.ok,
+      'name': doc.name,
+      'format': doc.format,
+      'text': doc.text,
+      'error': doc.error,
+      'visible': doc.toVisibleText(),
+    });
+  }
+}

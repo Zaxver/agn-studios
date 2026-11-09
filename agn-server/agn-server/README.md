@@ -1,6 +1,6 @@
 # AGN Server
 
-AGN Studios 后端服务（**v1.4.24**，Dart / shelf，无 Rust / Cargo 依赖）。
+AGN Studios 后端服务（**v1.4.25**，Dart / shelf，无 Rust / Cargo 依赖）。
 
 **两种运行方式：**
 1. **App 内嵌（自给自足）**：Flutter 端 `AgnApi.embeddedEnabled = true`（main.dart 默认开启），
@@ -74,6 +74,17 @@ lib/web_scraper.dart     网页正文抓取
 lib/skill_md.dart        本地 SKILL.md frontmatter 解析
 lib/mcp_*.dart           MCP 协议 / 传输 / 客户端 / REST 管理
 ```
+
+## v1.4.25 新增
+
+- Provider 抽象层：OpenAI Chat / OpenAI Responses / Anthropic Messages / Google Gemini 四种原生上游，内置供应商预设、模型能力注册表、分任务模型、自定义 HTTP 头与请求体覆盖。
+- `/v1/embeddings`：配置 `gateway.embeddings_provider` 后真实转发；未配置仍返回 501 明确文案（不假装实现）。
+- 逐工具三档权限（allow / ask / deny）持久化 + 角色级绑定 + 单工具超时/重试编排。
+- 消息全文搜索（倒排索引）、会话收藏 / 文件夹 / 锁定 / 归档 / 批量迁移。
+- 文档解析：PDF / DOCX / PPTX / EPUB / ODT / 文本类附件抽取正文；附件本地缓存与文件魔数判 MIME；OCR 提示词工具。
+- WebDAV / S3 云同步、自动备份计划、定时触发序列；MCP resources / prompts / 分页 cursor / 自动重连 / streamable-http 解析。
+- 迷你 WebUI：Markdown 基础渲染 + 会话列表与历史切换；角色卡 Tavern PNG 内嵌导出、压缩 iTXt 导入、Lorebook / 世界书 / 正则输出过滤。
+- App 扩展功能页（工具权限 / 消息搜索 / 会话管理 / 翻译 / 快捷与辅助 / 同步与定时），词条扩至 8 语。
 
 ## v1.4.24 新增
 

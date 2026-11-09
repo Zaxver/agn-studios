@@ -11,12 +11,19 @@ import 'dart:math' as math;
 
 import 'package:archive/archive_io.dart';
 
+import 'attachment_cache.dart';
+import 'document_parser.dart';
 import 'ids.dart';
 import 'memory_rank.dart';
+import 'message_index.dart';
+import 'model_registry.dart';
+import 'provider_spec.dart';
 import 'search_service.dart';
 import 'skill_repo.dart';
 import 'store.dart';
 import 'token_estimator.dart';
+import 'tool_permissions.dart';
+import 'upstream_adapter.dart';
 import 'web_scraper.dart';
 
 /// v1.4.1：安全取 config 嵌套 map——defaultConfig 的嵌套字面量推断为
@@ -300,6 +307,12 @@ class LlmService {
       if (adv.isNotEmpty) pb.write('【附加引导】${resolveVars(adv, model: model)}');
       if (pb.isNotEmpty) parts.add('【角色卡：${persona['name']}】\n${pb.toString().trim()}');
     }
+    // v1.4.25 §3-A8#60：Lorebook / 世界书——只把命中当前输入的条目注入，
+    // 支持 Tavern V2 character_book 与前端保存的 tavern_card 快照。
+    if (persona != null) {
+      final lb = _lorebookFor(persona, userQuery ?? '');
+      if (lb.isNotEmpty) parts.add(lb);
+    }
     // 5. 用户人设提示词
     if (on('user_profile_enabled') &&
         (pr['user_profile_text'] ?? '').toString().isNotEmpty) {
@@ -383,6 +396,9 @@ class LlmService {
     caps.add('- 会话：list_chats / get_chat_messages / create_new_chat / update_chat_title');
     caps.add('- 设备（经 App 桥接）：device_info / battery_status / clipboard_read / '
         'clipboard_write / show_toast / notify / press_key / open_app / list_installed_apps');
+    caps.add('- 文档与检索：parse_document（解析 PDF/DOCX/PPTX/EPUB 附件）/ '
+        'ocr_image（视觉模型转录图片文字）/ message_search（会话全文搜索）/ '
+        'translate_text（翻译文本）。');
     caps.add('- 动作结束或用户要求停止时，不要滥用工具。');
     return '【工具调用】你可以调用以下工具完成任务：\n${caps.join('\n')}';
   }
@@ -939,27 +955,50 @@ class LlmService {
     // 流式开关：general.stream（设置页「流式输出」）真实控制请求模式
     final g = _cfgMap(store.config['general']);
     final streamEnabled = g['stream'] != false;
-    final body = jsonEncode({
-      'model': model,
-      'messages': msgs,
-      'stream': streamEnabled,
-      'temperature': agent['temperature'] ?? 0.7,
-      'top_p': agent['top_p'] ?? 0.9,
-      'max_tokens': agent['max_tokens'] ?? 8192,
-      if (effort != null && effort != 'off') 'reasoning_effort': effort,
-      if (streamEnabled) 'stream_options': {'include_usage': true},
-      // v1.2.0：工具调用（OpenAI function calling 协议）
-      if (toolsEnabled) ...{
-        'tools': _toolSchemas(),
-        'tool_choice': 'auto',
+    // v1.4.25 §6 P1④：Provider 抽象层——按 provider 配置选择原生上游协议
+    // （OpenAI Chat / Responses / Anthropic Messages / Google Gemini），
+    // 自定义 HTTP 头与请求体覆盖一并透传。OpenAI 特有参数只在该协议下注入。
+    final provName = (modelInfo?['prov'] ??
+            (store.providers.isNotEmpty
+                ? store.providers.first['name']
+                : ''))
+        .toString();
+    final prov = _providerOf(provName);
+    final protocol = resolveProtocol(prov?['protocol']);
+    final Map<String, String>? customHeaders = prov?['headers'] is Map
+        ? (prov!['headers'] as Map)
+            .map((k, v) => MapEntry(k.toString(), v.toString()))
+        : null;
+    final Map<String, dynamic>? userOverrides = prov?['body_overrides'] is Map
+        ? Map<String, dynamic>.from(prov!['body_overrides'] as Map)
+        : null;
+    final builtinOverrides = <String, dynamic>{
+      if (protocol == UpstreamProtocol.openaiChat) ...{
+        'top_p': agent['top_p'] ?? 0.9,
+        if (effort != null && effort != 'off') 'reasoning_effort': effort,
+        if (streamEnabled)
+          'stream_options': <String, dynamic>{'include_usage': true},
       },
-    });
-
-    final uri = Uri.parse('${base.replaceAll(RegExp(r'/$'), '')}/chat/completions');
-    final req = await _http.postUrl(uri);
-    req.headers.set('content-type', 'application/json');
-    req.headers.set('authorization', 'Bearer $apiKey');
-    req.add(utf8.encode(body));
+    };
+    final spec = buildUpstreamRequest(
+      protocol: protocol,
+      base: base,
+      apiKey: apiKey,
+      model: model,
+      messages: msgs,
+      stream: streamEnabled,
+      temperature: ((agent['temperature'] ?? 0.7) as num).toDouble(),
+      maxTokens: ((agent['max_tokens'] ?? 8192) as num).toInt(),
+      tools: toolsEnabled ? _toolSchemas() : null,
+      customHeaders: customHeaders,
+      bodyOverrides: <String, dynamic>{
+        ...builtinOverrides,
+        ...?userOverrides,
+      },
+    );
+    final req = await _http.openUrl(spec.method, spec.uri);
+    spec.headers.forEach((k, v) => req.headers.set(k, v));
+    req.add(utf8.encode(spec.body));
     final res = await req.close().timeout(const Duration(seconds: 20));
     if (res.statusCode != 200) {
       final err = await res.transform(utf8.decoder).join();
@@ -977,17 +1016,14 @@ class LlmService {
         throw const _Cancelled();
       }
       final j = jsonDecode(raw) as Map<String, dynamic>;
-      final choices = (j['choices'] as List?) ?? const [];
-      if (choices.isEmpty) {
-        throw _UpstreamError('上游返回空内容', partial: prevText, parts: parts);
-      }
-      final msg = _cfgMap(choices.first['message']);
-      final rc = msg['reasoning_content'];
-      if (rc is String && rc.isNotEmpty) {
+      // v1.4.25：四种上游协议统一解码（content / reasoning / usage）
+      final decoded = decodeNonStreamResponse(protocol, j);
+      final rc = (decoded['reasoning'] ?? '') as String;
+      if (rc.isNotEmpty) {
         ttftMs ??= DateTime.now().difference(t0).inMilliseconds;
         onEvent({'type': 'reasoning', 'content': rc});
       }
-      final c = (msg['content'] ?? '') as String;
+      final c = (decoded['content'] ?? '') as String;
       if (c.isNotEmpty) {
         ttftMs ??= DateTime.now().difference(t0).inMilliseconds;
         onEvent({'type': 'text_chunk', 'content': c});
@@ -995,8 +1031,9 @@ class LlmService {
       if (c.isEmpty) {
         throw _UpstreamError('上游返回空内容', partial: prevText, parts: parts);
       }
-      final u = j['usage'] != null
-          ? Map<String, dynamic>.from(j['usage'] as Map)
+      final rawUsage = decoded['usage'];
+      final u = rawUsage is Map
+          ? Map<String, dynamic>.from(rawUsage)
           : {
               'prompt_tokens': content.length + 18,
               'completion_tokens': c.length,
@@ -1013,7 +1050,7 @@ class LlmService {
         u['tokens_per_second'] =
             (compTokens * 1000 / durMs * 10).roundToDouble() / 10;
       }
-      await _finish(convId, content, c, rc is String && rc.isNotEmpty ? rc : null, u,
+      await _finish(convId, content, c, rc.isNotEmpty ? rc : null, u,
           onEvent,
           attachments: attachments, thinkingMs: ttftMs,
           // v1.4.12：非流式无时序细节，正文单块
@@ -1074,9 +1111,9 @@ class LlmService {
       // （EOF 但没有 [DONE]），旧实现把半截内容当正常完成落库（表现为
       // 回复静默截断）。现在补上"上游连接提前结束"的标注。
       var sawDone = false;
-      await for (final line in res
-          .transform(utf8.decoder)
-          .transform(const LineSplitter())) {
+      await for (final line in adaptSseLines(
+          res.transform(utf8.decoder).transform(const LineSplitter()),
+          protocol)) {
         if (isCancelled != null && isCancelled()) break;
       if (!line.startsWith('data:')) continue;
       final data = line.substring(5).trim();
@@ -1357,9 +1394,14 @@ class LlmService {
       if (!f.existsSync()) continue;
       if (_imageMime(f) != null) {
         images.add(f);
+      } else if (isDocumentFile(a)) {
+        // v1.4.25 §3-A2#16：PDF/DOCX/PPTX/EPUB 等走真实正文抽取，
+        // 不再把二进制当字符串塞进上下文（解析失败也不假装成功）。
+        final doc = parseDocument(a, f.readAsBytesSync(), maxChars: 20000);
+        texts.add(doc.toVisibleText());
       } else {
         final c = f.readAsStringSync();
-        texts.add('【附件：$a】\n${c.length > 8000 ? c.substring(0, 8000) : c}');
+        texts.add(summarizeAttachment(a, c));
       }
     }
     for (final t in texts) {
@@ -1400,31 +1442,112 @@ class LlmService {
     final base = (_providerOf(provName)?['base'] ?? '') as String;
     if (base.isEmpty) return null;
     try {
-      final body = jsonEncode({
-        'model': model,
-        'messages': [
+      // v1.4.25：后台文本任务也走同一 Provider 抽象层（总结/标题不硬编码端点）
+      final protocol = resolveProtocol(_providerOf(provName)?['protocol']);
+      final spec = buildUpstreamRequest(
+        protocol: protocol,
+        base: base,
+        apiKey: (key['realKey'] ?? '').toString(),
+        model: model,
+        messages: [
           {'role': 'user', 'content': prompt}
         ],
-        'stream': false,
-        'temperature': 0.3,
-        'max_tokens': 256,
-      });
-      final uri = Uri.parse('${base.replaceAll(RegExp(r'/$'), '')}/chat/completions');
-      final req = await _http.postUrl(uri);
-      req.headers.set('content-type', 'application/json');
-      req.headers.set('authorization', 'Bearer ${key['realKey']}');
-      req.add(utf8.encode(body));
+        stream: false,
+        temperature: 0.3,
+        maxTokens: 256,
+      );
+      final req = await _http.openUrl(spec.method, spec.uri);
+      spec.headers.forEach((k, v) => req.headers.set(k, v));
+      req.add(utf8.encode(spec.body));
       final res = await req.close().timeout(const Duration(seconds: 20));
       if (res.statusCode != 200) return null;
-      final j =
-          jsonDecode(await res.transform(utf8.decoder).join()) as Map<String, dynamic>;
-      final choices = (j['choices'] as List?) ?? const [];
-      if (choices.isEmpty) return null;
-      final c = _cfgMap(choices.first['message'])['content'];
+      final j = jsonDecode(await res.transform(utf8.decoder).join());
+      if (j is! Map) return null;
+      final c = decodeNonStreamResponse(
+          protocol, Map<String, dynamic>.from(j))['content'];
       return c is String && c.trim().isNotEmpty ? c.trim() : null;
     } catch (e) {
       store.log('warn', 'llm', '功能模型任务失败（$model）: $e');
       return null;
+    }
+  }
+
+  /// v1.4.25：模型能力注册表（从 config.extras.model_registry 恢复）。
+  ModelRegistry _modelRegistry() {
+    final e = store.config['extras'];
+    if (e is Map && e['model_registry'] != null) {
+      try {
+        return ModelRegistry.fromJson(jsonEncode(e['model_registry']));
+      } catch (_) {}
+    }
+    return ModelRegistry();
+  }
+
+  /// v1.4.25：一次性非流式上游调用（OCR / 翻译等后台任务共用）。
+  /// [preferVision] = true 时只挑注册表判定为支持视觉的模型；
+  /// 找不到模型 / 提供商 / Key 或上游失败一律返回 null（绝不伪造结果）。
+  Future<String?> _callUpstreamOnce(List<Map<String, dynamic>> messages,
+      int maxTokens,
+      {double temperature = 0.2, bool preferVision = false}) async {
+    String model = '';
+    Map<String, dynamic>? chosen;
+    final reg = _modelRegistry();
+    for (final m in store.models) {
+      if (m['on'] == false) continue;
+      final id = (m['id'] ?? '').toString();
+      if (id.isEmpty) continue;
+      if (preferVision && !reg.supportsVision(id)) continue;
+      model = id;
+      chosen = _cfgMap(m);
+      break;
+    }
+    if (model.isEmpty) return null;
+    final provName = (chosen?['prov'] ??
+            (store.providers.isNotEmpty
+                ? store.providers.first['name']
+                : ''))
+        .toString();
+    if (provName.isEmpty) return null;
+    final prov = _providerOf(provName);
+    final base = (prov?['base'] ?? '').toString();
+    if (base.isEmpty) return null;
+    final key = _pickKey(provName);
+    if (key == null) return null;
+    final protocol = resolveProtocol(prov?['protocol']);
+    final spec = buildUpstreamRequest(
+      protocol: protocol,
+      base: base,
+      apiKey: (key['realKey'] ?? '').toString(),
+      model: model,
+      messages: messages,
+      stream: false,
+      temperature: temperature,
+      maxTokens: maxTokens,
+    );
+    final client = HttpClient();
+    try {
+      final rq = await client
+          .openUrl(spec.method, spec.uri)
+          .timeout(const Duration(seconds: 15));
+      spec.headers.forEach((k, v) => rq.headers.set(k, v));
+      rq.write(spec.body);
+      final rs = await rq.close().timeout(const Duration(seconds: 60));
+      final raw = await rs.transform(utf8.decoder).join();
+      if (rs.statusCode != 200) {
+        store.log('warn', 'llm',
+            '后台上游任务 HTTP ${rs.statusCode}: ${raw.length > 160 ? raw.substring(0, 160) : raw}');
+        return null;
+      }
+      final j = jsonDecode(raw);
+      if (j is! Map) return null;
+      final c = decodeNonStreamResponse(
+          protocol, Map<String, dynamic>.from(j))['content'];
+      return c is String && c.trim().isNotEmpty ? c.trim() : null;
+    } catch (e) {
+      store.log('warn', 'llm', '后台上游任务失败: $e');
+      return null;
+    } finally {
+      client.close();
     }
   }
 
@@ -1639,6 +1762,25 @@ class LlmService {
         'url': {'type': 'string', 'description': 'http/https 网页地址'},
         'max_chars': {'type': 'integer', 'description': '最多返回字符数，默认 12000'},
       }, req: ['url']),
+      // —— v1.4.25：文档 / 视觉 / 检索 / 翻译 ——
+      fn('parse_document', '解析工作区里的文档附件（PDF/DOCX/PPTX/EPUB/ODT/文本），'
+          '返回抽取后的正文；扫描件 PDF 会明确提示无法抽取。', {
+        'name': {'type': 'string', 'description': 'uploads 目录下的附件文件名'},
+        'max_chars': {'type': 'integer', 'description': '最多返回字符数，默认 20000'},
+      }, req: ['name']),
+      fn('ocr_image', '用视觉模型转录图片中的文字（表格转 Markdown、保留排版）。'
+          '需要已启用且支持视觉的模型与可用 Key。', {
+        'name': {'type': 'string', 'description': 'uploads 目录下的图片文件名'},
+        'instruction': {'type': 'string', 'description': '额外的转录要求，可留空'},
+      }, req: ['name']),
+      fn('message_search', '在所有会话历史里做全文搜索，返回命中的消息片段与所在会话', {
+        'query': {'type': 'string', 'description': '搜索关键词'},
+        'limit': {'type': 'integer', 'description': '最多返回条数，默认 10'},
+      }, req: ['query']),
+      fn('translate_text', '把给定文本翻译成目标语言（调用真实上游模型）', {
+        'text': {'type': 'string'},
+        'target': {'type': 'string', 'description': '目标语言，如 zh / en / ja'},
+      }, req: ['text', 'target']),
       // MCP_HOOK：主 agent 注入的动态工具（mcpDynamicTools）在此拼接。
       ...mcpDynamicTools,
     ];
@@ -1726,10 +1868,24 @@ class LlmService {
   };
 
   bool _needsConfirm(String tool) {
-    if (!_confirmTools.contains(tool)) return false;
-    // 设置门控：config.agent.tool_confirm（默认 true = 写操作需确认）
     final agent = _cfgMap(store.config['agent']);
-    return (agent['tool_confirm'] ?? true) == true;
+    final cfg = agent['tool_permissions'];
+    if (cfg == null) {
+      // 未配置新策略 → 沿用 v1.4.24 旧行为（写操作集合 + 一次性弹窗）
+      if (!_confirmTools.contains(tool)) return false;
+      return (agent['tool_confirm'] ?? true) == true;
+    }
+    return ToolPermissionSet.fromConfig(cfg)
+        .needsConfirm(tool, isWrite: isWriteTool(tool));
+  }
+
+  /// v1.4.25：deny 策略直接拒绝，不弹窗、不执行（回灌说明给模型）。
+  bool _isToolDenied(String tool) {
+    final agent = _cfgMap(store.config['agent']);
+    final cfg = agent['tool_permissions'];
+    if (cfg == null) return false;
+    return ToolPermissionSet.fromConfig(cfg)
+        .isDenied(tool, isWrite: isWriteTool(tool));
   }
 
   /// 本会话内用户已选「总是允许」的工具
@@ -1739,6 +1895,15 @@ class LlmService {
   Future<Map<String, dynamic>> _runTool(
       String name, Map<String, dynamic> args) async {
     try {
+      // ============ v1.4.25：逐工具三档权限（deny 直接拒绝，不弹窗）============
+      if (_isToolDenied(name)) {
+        return {
+          'success': false,
+          'output': '工具「$name」已被权限策略禁止'
+              '（设置 → 扩展功能 → 工具权限 中可改为允许 / 每次询问）。'
+              '请勿重复尝试该工具。',
+        };
+      }
       // ============ v1.4.11：内置扩展插件门控（Skills 页 → 插件 tab）============
       // 插件关闭时对应工具不执行（回灌说明给模型，不静默失败）。
       final pid = SkillRepo.pluginOfTool(name);
@@ -2253,6 +2418,115 @@ class LlmService {
             'success': scraped.ok,
             'output': scraped.toVisibleText(),
           };
+        // ============ v1.4.25：文档 / 视觉 / 检索 / 翻译 ============
+        case 'parse_document': {
+          final raw = (args['name'] ?? '').toString();
+          final name = raw.split('/').last;
+          if (name.isEmpty) {
+            return {'success': false, 'output': '缺少 name（附件文件名）'};
+          }
+          final f = File('$workspaceDir/uploads/$name');
+          if (!f.existsSync()) {
+            return {'success': false, 'output': '附件不存在: $name'};
+          }
+          final bytes = f.readAsBytesSync();
+          final maxChars = ((args['max_chars'] ?? 20000) as num)
+              .toInt()
+              .clamp(500, 100000);
+          final doc = parseDocument(name, bytes, maxChars: maxChars);
+          // §3-A2#22：解析结果落本地缓存，避免同一附件每轮重读重解析。
+          if (doc.ok) {
+            try {
+              AttachmentCache('$workspaceDir/cache')
+                  .put('$name.txt', utf8.encode(doc.text));
+            } catch (_) {}
+          }
+          final mime = guessMimeByMagic(bytes.take(12).toList());
+          return {
+            'success': doc.ok,
+            'output': '${doc.toVisibleText()}\n（文件类型：$mime）',
+          };
+        }
+        case 'ocr_image': {
+          final raw = (args['name'] ?? '').toString();
+          final name = raw.split('/').last;
+          if (name.isEmpty) {
+            return {'success': false, 'output': '缺少 name（图片文件名）'};
+          }
+          final f = File('$workspaceDir/uploads/$name');
+          if (!f.existsSync()) {
+            return {'success': false, 'output': '图片不存在: $name'};
+          }
+          final mime = _imageMime(f) ?? 'image/png';
+          final instruction =
+              (args['instruction'] ?? '逐字转录图中全部文字').toString();
+          final out = await _callUpstreamOnce([
+            {
+              'role': 'user',
+              'content': [
+                {'type': 'text', 'text': ocrImagePrompt(instruction)},
+                {
+                  'type': 'image_url',
+                  'image_url': {
+                    'url': 'data:$mime;base64,${_cachedB64(f)}',
+                  },
+                },
+              ],
+            }
+          ], 4096, preferVision: true);
+          if (out == null) {
+            return {
+              'success': false,
+              'output': 'OCR 失败：未找到启用且支持视觉的模型 / 可用 Key，'
+                  '或上游调用失败。请在模型设置中启用视觉模型后重试。',
+            };
+          }
+          return {'success': true, 'output': '【OCR 转录结果】\n$out'};
+        }
+        case 'message_search': {
+          final q = (args['query'] ?? '').toString();
+          if (q.trim().isEmpty) {
+            return {'success': false, 'output': '缺少 query'};
+          }
+          final idx = MessageIndex();
+          for (final c in store.conversations) {
+            idx.indexConversation((c['id'] ?? '').toString(),
+                (c['messages'] as List?) ?? const []);
+          }
+          final limit =
+              ((args['limit'] ?? 10) as num).toInt().clamp(1, 50);
+          final hits = idx.search(q, limit: limit);
+          if (hits.isEmpty) {
+            return {'success': true, 'output': '未找到匹配消息。'};
+          }
+          return {
+            'success': true,
+            'output': hits
+                .map((h) =>
+                    '[会话 ${h.conversationId} / 消息 ${h.messageId}] ${h.snippet}')
+                .join('\n'),
+          };
+        }
+        case 'translate_text': {
+          final text = (args['text'] ?? '').toString();
+          final target = (args['target'] ?? 'zh').toString();
+          if (text.trim().isEmpty) {
+            return {'success': false, 'output': '缺少 text'};
+          }
+          final out = await _callUpstreamOnce([
+            {
+              'role': 'user',
+              'content': '把下面的内容翻译成$target。只输出译文，不要解释：\n\n$text',
+            }
+          ], 4096);
+          if (out == null) {
+            return {
+              'success': false,
+              'output': '翻译失败：无可用模型 / Key 或上游调用失败。',
+            };
+          }
+          return {'success': true, 'output': out};
+        }
         default:
           // v1.4.23 MCP_HOOK：未知工具优先交给已注入的 MCP 调用回调。
           final invoker = mcpToolInvoker;
@@ -2406,14 +2680,27 @@ class LlmService {
       // v1.4.12：有序内容块（thinking/text/tool 按时间序）
       List<Map<String, dynamic>>? parts,
       bool cancelled = false}) async {
+    // v1.4.25 §3-A8#60：正则输出过滤（config.extras.regex_rules）。
+    // 规则为空时是严格 no-op，历史行为零回归；正文与 done.parts 同步过滤，
+    // 保证前端以 parts 重建消息时不会跳回未过滤版本。
+    final rules = _outputRegexRules();
+    final outReply = _applyOutputFilters(reply, rules);
+    final outParts = parts
+        ?.map((p) => p['kind'] == 'text' && p['text'] is String
+            ? <String, dynamic>{
+                ...p,
+                'text': _applyOutputFilters(p['text'] as String, rules),
+              }
+            : p)
+        .toList();
     // v1.4.2：只落库助手消息——用户消息已在 streamChat 开始时落库
     // （appendUserTurn）。旧 appendExchange 会重复添加用户消息。
-    final msgId = store.appendAssistantTurn(convId, reply,
+    final msgId = store.appendAssistantTurn(convId, outReply,
         thinking: thinking,
         usage: usage,
         thinkingMs: thinkingMs,
         toolCalls: toolCalls,
-        parts: parts);
+        parts: outParts);
     store.addUsage(usage['prompt_tokens'] as int,
         usage['completion_tokens'] as int);
     // v1.4.13：AI 通过 save_memory 工具写入记忆后，前端本地缓存需要刷新，
@@ -2421,13 +2708,13 @@ class LlmService {
     onEvent({'type': 'memory_changed'});
     onEvent({
       'type': 'done',
-      'content': reply,
+      'content': outReply,
       'message_id': msgId,
       'thinking': thinking,
       'usage': usage,
       'tool_calls': toolCalls ?? const [],
       // v1.4.12：done 带有序内容块，前端以此为准重建消息（与落库一致）
-      if (parts != null && parts.isNotEmpty) 'parts': parts,
+      if (outParts != null && outParts.isNotEmpty) 'parts': outParts,
       'conversation_id': convId,
       // v1.4.2：取消路径的 done 带 cancelled（单一 done，前端只提示一次）
       if (cancelled) 'cancelled': true,
@@ -2436,12 +2723,105 @@ class LlmService {
     await _maybeAutoSummary(convId);
   }
 
+  /// v1.4.25：从角色卡解析 Lorebook 命中条目（关键词 / constant），
+  /// 只注入与当前用户输入相关的设定，最多 8 条 / 4000 字。
+  String _lorebookFor(Map<String, dynamic> persona, String userQuery) {
+    dynamic raw = persona['character_book'] ?? persona['lorebook'];
+    final tc = persona['tavern_card'];
+    if (raw == null && tc is Map) {
+      final data = tc['data'];
+      raw = (data is Map ? data['character_book'] : null) ??
+          tc['character_book'];
+    }
+    List<dynamic> entries;
+    if (raw is Map && raw['entries'] is List) {
+      entries = raw['entries'] as List;
+    } else if (raw is List) {
+      entries = raw;
+    } else {
+      return '';
+    }
+    final q = userQuery.toLowerCase();
+    final hits = <String>[];
+    var chars = 0;
+    for (final e in entries) {
+      if (e is! Map || e['enabled'] == false) continue;
+      final keys = e['keys'];
+      final keyList = keys is List
+          ? keys.map((k) => k.toString().toLowerCase()).toList()
+          : keys
+              .toString()
+              .split(',')
+              .map((s) => s.trim().toLowerCase())
+              .toList();
+      final constant = e['constant'] == true;
+      if (!constant && !keyList.any((k) => k.isNotEmpty && q.contains(k))) {
+        continue;
+      }
+      final content = (e['content'] ?? '').toString();
+      if (content.isEmpty) continue;
+      if (chars + content.length > 4000) break;
+      hits.add(content);
+      chars += content.length;
+      if (hits.length >= 8) break;
+    }
+    if (hits.isEmpty) return '';
+    return '【世界书 / Lorebook】以下是与当前输入相关的设定，请自然遵循：\n'
+        '${hits.join('\n')}';
+  }
+
+  List<Map<String, dynamic>> _outputRegexRules() {
+    final e = store.config['extras'];
+    if (e is! Map || e['regex_rules'] is! List) {
+      return const <Map<String, dynamic>>[];
+    }
+    return (e['regex_rules'] as List)
+        .whereType<Map>()
+        .map((m) => Map<String, dynamic>.from(m))
+        .toList();
+  }
+
+  /// 顺序应用正则替换规则；非法正则跳过并记 warn，不抛。
+  /// 支持 replacement 里的 $1..$9 反向引用。
+  String _applyOutputFilters(
+      String text, List<Map<String, dynamic>> rules) {
+    if (rules.isEmpty) return text;
+    var out = text;
+    for (final r in rules) {
+      if (r['enabled'] == false) continue;
+      final pattern = (r['pattern'] ?? '').toString();
+      if (pattern.isEmpty) continue;
+      try {
+        final flags = (r['flags'] ?? '').toString();
+        final re = RegExp(pattern,
+            caseSensitive: !flags.contains('i'),
+            multiLine: flags.contains('m'));
+        final repl = (r['replacement'] ?? '').toString();
+        final dollar = String.fromCharCode(36);
+        out = out.replaceAllMapped(re, (m) {
+          var s = repl;
+          for (var i = 1; i <= 9 && i <= m.groupCount; i++) {
+            s = s.replaceAll('$dollar$i', m.group(i) ?? '');
+          }
+          return s;
+        });
+      } catch (_) {
+        store.log('warn', 'llm', '跳过非法正则输出过滤规则: $pattern');
+      }
+    }
+    return out;
+  }
+
   /// 首条消息自动生成标题（设置真实生效）：
   /// agent.title_model = 'auto' 时用首条消息截断（本地启发式）；
   /// 指定模型时真实调用该模型生成 ≤12 字标题，失败回退截断。
   Future<void> _autoTitle(String convId, String userText) async {
     final agent = _cfgMap(store.config['agent']);
-    final titleModel = (agent['title_model'] ?? 'auto') as String;
+    // v1.4.25 §3-A1#7：分任务模型注册表（agent.task_models.title 优先）
+    final taskModels = resolveTaskModels(
+        _cfgMap(agent['task_models']),
+        (agent['title_model'] ?? 'auto').toString());
+    final titleModel = (taskModels['title'] ?? 'auto').toString();
     final conv = store.convById(convId);
     if (conv == null) return;
     final cur = (conv['title'] ?? '') as String;

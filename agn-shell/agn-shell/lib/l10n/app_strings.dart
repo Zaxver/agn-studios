@@ -26,6 +26,12 @@ String tr(String zh) {
     case 'zh_hant':
       // 繁体中文：核心词条命中繁中，其余显示简体中文原文（zh）。
       return zhHantStrings[zh] ?? zh;
+    case 'fr':
+    case 'de':
+    case 'es':
+      // v1.4.25：新增 3 语的全局词条渐进补全（扩展页用独立 8 语查表）；
+      // 未翻译条目按回退链显示英文，绝不空白。
+      return _en[zh] ?? zh;
     default:
       return zh;
   }
@@ -41,6 +47,12 @@ String trParams(String template, Map<String, Object?> params) {
 }
 
 const Map<String, String> _en = {
+  '支持 JSON（V2）与 PNG（tEXt 内嵌，可被其他前端导入）': 'JSON (V2) and PNG (chara embedded in tEXt, importable by other clients)',
+  'JSON 导出': 'Export as JSON',
+  'PNG 内嵌导出': 'Export as PNG',
+  '世界书 / Lorebook': 'Lorebook',
+  '暂无世界书条目（可通过 Tavern V2 JSON 导入）': 'No lorebook entries (import a Tavern V2 JSON card to add them)',
+  '扩展功能': 'More Tools',
   'MCP 配置': 'MCP Settings',
   ' · 输入 ¥{p0} · {p1}': ' · in ¥{p0} · {p1}',
   '+ 新建': '+ New',
@@ -955,6 +967,12 @@ const Map<String, String> _en = {
 };
 
 const Map<String, String> _ja = {
+  '支持 JSON（V2）与 PNG（tEXt 内嵌，可被其他前端导入）': 'JSON (V2) と PNG（tEXt に chara を埋め込み、他クライアントで読込可）',
+  'JSON 导出': 'JSON で書き出し',
+  'PNG 内嵌导出': 'PNG で書き出し',
+  '世界书 / Lorebook': '世界書 / Lorebook',
+  '暂无世界书条目（可通过 Tavern V2 JSON 导入）': '世界書の項目なし（Tavern V2 JSON を読み込むと追加できます）',
+  '扩展功能': '拡張機能',
   'MCP 配置': 'MCP 設定',
   ' · 输入 ¥{p0} · {p1}': ' · 入力 ¥{p0} · {p1}',
   '+ 新建': '+ 新規作成',

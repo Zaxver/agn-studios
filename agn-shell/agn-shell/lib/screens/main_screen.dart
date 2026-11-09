@@ -25,6 +25,7 @@ import 'gateway_screen.dart';
 import 'workspace_screen.dart';
 import 'terminal_screen.dart';
 import 'mcp_screen.dart';
+import 'extras_screen.dart';
 import 'debug_screen.dart';
 import 'tools_screens.dart';
 import 'fullscreen_input.dart';
@@ -1528,6 +1529,14 @@ class _MainScreenState extends State<MainScreen> {
             onPressed: () => Navigator.push(context,
               MaterialPageRoute(builder: (_) => const McpScreen())),
             tooltip: tr('MCP 配置'),
+          ),
+          // v1.4.25：扩展功能页（工具权限 / 消息搜索 / 翻译 / 同步 / 定时）
+          IconButton(
+            icon: const Icon(Icons.extension_outlined, size: 20),
+            visualDensity: VisualDensity.compact,
+            onPressed: () => Navigator.push(context,
+              MaterialPageRoute(builder: (_) => const ExtrasScreen())),
+            tooltip: tr('扩展功能'),
           ),
           IconButton(
             icon: const Icon(Icons.settings_outlined, size: 20),

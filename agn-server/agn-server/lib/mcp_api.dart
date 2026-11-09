@@ -19,6 +19,7 @@ import 'package:shelf/shelf.dart';
 
 import 'llm.dart' as llm;
 import 'mcp_client.dart';
+import 'mcp_extensions.dart';
 import 'store.dart';
 
 class McpRegistry {
@@ -176,6 +177,102 @@ class McpRegistry {
       'ok': true,
       'disabled_tools': _disabledTools.toList()..sort(),
     });
+  }
+
+  // ---------------- v1.4.25：resources / prompts ----------------
+
+  /// 按 nextCursor 分页拉取，最多 10 页，避免恶意 server 无限翻页。
+  Future<List<Map<String, dynamic>>> _paged(
+      String server,
+      String method,
+      List<Map<String, dynamic>> Function(Map<String, dynamic>) parse) async {
+    final out = <Map<String, dynamic>>[];
+    String? cursor;
+    for (var page = 0; page < 10; page++) {
+      final params = <String, dynamic>{};
+      if (cursor != null && cursor.isNotEmpty) params['cursor'] = cursor;
+      final resp = await _manager.callRaw(server, method, params);
+      if (resp['error'] != null) break;
+      for (final item in parse(resp)) {
+        out.add(<String, dynamic>{...item, 'server': server});
+      }
+      cursor = nextCursor(resp);
+      if (cursor == null || cursor.isEmpty) break;
+    }
+    return out;
+  }
+
+  Future<List<Map<String, dynamic>>> _fromServers(
+      String? server,
+      String method,
+      List<Map<String, dynamic>> Function(Map<String, dynamic>) parse) async {
+    final names = server == null || server.isEmpty
+        ? _manager.serverNames
+        : <String>[server];
+    final out = <Map<String, dynamic>>[];
+    for (final s in names) {
+      out.addAll(await _paged(s, method, parse));
+    }
+    return out;
+  }
+
+  /// GET /api/mcp/resources?server=<name>（省略则聚合全部 server）
+  Future<Response> listResources(Request req) async {
+    final server = req.url.queryParameters['server'];
+    final list = await _fromServers(
+        server, 'resources/list', parseResourcesList);
+    return _json({'resources': list, 'count': list.length});
+  }
+
+  /// POST /api/mcp/resources/read  body: {server, uri}
+  Future<Response> readResource(Request req) async {
+    final body = _safeBody(await req.readAsString());
+    final server = (body['server'] ?? '').toString();
+    final uri = (body['uri'] ?? '').toString();
+    if (server.isEmpty || uri.isEmpty) {
+      return _json({'error': 'server 与 uri 必填'}, 400);
+    }
+    final resp = await _manager.callRaw(server, 'resources/read',
+        <String, dynamic>{'uri': uri});
+    if (resp['error'] != null) {
+      return _json({'ok': false, 'error': resp['error'].toString()}, 502);
+    }
+    return _json({'ok': true, 'contents': parseResourceRead(resp)});
+  }
+
+  /// GET /api/mcp/prompts?server=<name>
+  Future<Response> listPrompts(Request req) async {
+    final server = req.url.queryParameters['server'];
+    final list = await _fromServers(server, 'prompts/list', parsePromptsList);
+    return _json({'prompts': list, 'count': list.length});
+  }
+
+  /// POST /api/mcp/prompts/get  body: {server, name, arguments?}
+  Future<Response> getPrompt(Request req) async {
+    final body = _safeBody(await req.readAsString());
+    final server = (body['server'] ?? '').toString();
+    final name = (body['name'] ?? '').toString();
+    if (server.isEmpty || name.isEmpty) {
+      return _json({'error': 'server 与 name 必填'}, 400);
+    }
+    final params = <String, dynamic>{'name': name};
+    if (body['arguments'] is Map) {
+      params['arguments'] = Map<String, dynamic>.from(body['arguments'] as Map);
+    }
+    final resp = await _manager.callRaw(server, 'prompts/get', params);
+    if (resp['error'] != null) {
+      return _json({'ok': false, 'error': resp['error'].toString()}, 502);
+    }
+    return _json({'ok': true, ...parsePromptsGet(resp)});
+  }
+
+  Map<String, dynamic> _safeBody(String s) {
+    try {
+      final j = jsonDecode(s);
+      return j is Map ? Map<String, dynamic>.from(j) : <String, dynamic>{};
+    } catch (_) {
+      return <String, dynamic>{};
+    }
   }
 
   // ---------------- 内部 ----------------

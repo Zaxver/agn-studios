@@ -3,6 +3,7 @@
 // 纯独立模块：不 import 任何现有业务文件（llm/store/api/gateway/bootstrap）。
 import 'dart:convert';
 
+import 'mcp_extensions.dart';
 import 'mcp_protocol.dart';
 import 'mcp_transport.dart';
 
@@ -133,6 +134,44 @@ class McpManager {
     } catch (e) {
       return {'success': false, 'output': 'MCP 调用失败: $e'};
     }
+  }
+
+  /// v1.4.25：已连接 server 名列表（供 resources / prompts 聚合查询）。
+  List<String> get serverNames => _servers.keys.toList()..sort();
+
+  /// v1.4.25：通用 JSON-RPC 调用（resources/list、prompts/get 等非工具方法）。
+  /// 失败按 [shouldReconnect] + [backoffMs] 重试一次；返回原始响应 Map，
+  /// 失败时返回 {'error': '...'}，绝不抛到 REST 层。
+  Future<Map<String, dynamic>> callRaw(
+      String server, String method, Map<String, dynamic> params,
+      {int maxRetries = 1}) async {
+    if (_disposed) return {'error': 'McpManager 已 dispose'};
+    final entry = _servers[server];
+    if (entry == null) return {'error': 'MCP server 不可用: $server'};
+    for (var attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        final resp = await entry.transport.send(
+            mcpRequest(method, params: params, id: _newId()));
+        if (shouldReconnect(
+                statusCode: 200,
+                errorText: resp['error']?.toString()) &&
+            attempt < maxRetries) {
+          await Future<void>.delayed(
+              Duration(milliseconds: backoffMs(attempt)));
+          continue;
+        }
+        return resp;
+      } catch (e) {
+        if (shouldReconnect(errorText: e.toString()) &&
+            attempt < maxRetries) {
+          await Future<void>.delayed(
+              Duration(milliseconds: backoffMs(attempt)));
+          continue;
+        }
+        return {'error': 'MCP 请求失败: $e'};
+      }
+    }
+    return {'error': 'MCP 请求失败（重试耗尽）'};
   }
 
   /// 关闭所有进程/连接，清空 schema/路由。幂等。

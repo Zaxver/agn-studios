@@ -1,6 +1,6 @@
 # AGN Studios — 项目交付包（Handoff）
 
-**版本：v1.4.24 ｜ 交接日期：2026-11-09 ｜ 平台：Android (arm64) + 服务端全平台**
+**版本：v1.4.25 ｜ 交接日期：2026-11-10 ｜ 平台：Android (arm64) + 服务端全平台**
 
 ---
 
@@ -26,6 +26,83 @@
 - v1.4.13~v1.4.20 共 8 个积压版本 tag + Release 全部创建（v1.4.14 遇一次 GitLab 500，脚本自动重试成功）；`publish 1.4.21` 完成闭环验证；**`publish 1.4.22` 再次验证自动推送**（sync 15 文件变更 → 上传 APK 75.9MB + 源码 zip → 建 tag/Release）。以后每版交付末尾固定执行，无需再提醒。
 - **截至 v1.4.23：GitLab 22 个 tag、22 个 Release**（v1.1.0 … v1.4.23）；v1.4.24 起为 23 / 23，见「二五」节；每个版本 Assets 同时附 APK 与源码 zip 的浏览器链接 + API 链接。清单见 `/workspace/AGN-Studios-GitLab-发布清单.md`。
 - **如实标注**：v1.4.13~v1.4.21 这 9 个 tag 均基于 main HEAD `fca9368`（v1.4.21 源码快照），因本地未留存中间源码提交，**其精确源码以对应 Release 的 `AGN-source-vX.Y.Z.zip` 为准**；v1.4.22 起 tag 基于真实源码提交 `6d86f8d`，与该版源码一致。
+
+---
+
+## 二六、v1.4.25 变更记录（按《复比-剩余差距》P1 第二批 + P2，6 子 agent 并行）
+
+> 触发：用户「继续直到所有完成并校验」。本版清掉 v1.4.24「明确留待下一轮」的**全部 P1 第二批 + P2 主线项**，并把 §3 里能顺带落地的 A 类散项（Provider 抽象层、模型能力注册表、embeddings 转发、MCP resources/prompts、文档解析、Lorebook、8 语）一并完成。6 个子 agent 按文件独占矩阵并行，主 agent 统一接线 / 验证 / 构建 / 推送。
+> 🔴 **Skill / 插件在线市场继续永久排除**；广播局域网、权限、Key 混淆、签名按 v1.4.22 决策维持不变；真实 `data/` 全程未触碰（测试与冒烟一律临时目录）。
+
+### 文件独占矩阵（6 子 agent 并行，主 agent 统一接线）
+
+| Agent | 独占文件 | 交付 | 单测 |
+|---|---|---|---|
+| A · Provider 抽象层 | `provider_spec.dart` / `model_registry.dart` / `test/provider_v1425_test.dart`（均新） | 4 种原生上游请求构造 + 流式/非流式解码、13 家预设、能力注册表、分任务模型、连接测试 | 42 |
+| B · 权限与检索 | `tool_permissions.dart` / `message_index.dart` / `conversation_meta.dart` / `test/v1425_agent_data_test.dart`（均新） | 三档权限 + 角色级绑定 + 单工具编排、中文 2-gram 倒排索引、会话元数据纯函数 | 28 |
+| C · 文档与附件 | `document_parser.dart` / `attachment_cache.dart` / `test/v1425_doc_test.dart`（均新） | PDF/DOCX/PPTX/EPUB/ODT 正文抽取、FNV 缓存、文件魔数 MIME、OCR 提示词 | 29 |
+| D · 角色卡 | `tavern_card.dart`(扩展) / `lorebook.dart`(新) / `test/v1425_lorebook_test.dart`(新) | PNG tEXt 导出、压缩 iTXt(zlib) 导入、世界书、正则过滤、角色绑定 | 19 |
+| E · 同步与 MCP 扩展 | `cloud_sync.dart` / `mcp_extensions.dart` / `test/v1425_cloud_mcp_test.dart`（均新） | WebDAV/S3 SigV4、备份计划、定时触发序列、MCP resources/prompts/分页/重连/streamable-http 解析 | 34 |
+| F · 前端扩展页 | `screens/extras_screen.dart`(新) / `services/agn_api.dart`(增量) / `l10n/app_strings_extra.dart`(增量) / `test/v1425_extras_test.dart`(新) | 6 Tab 聚合页（权限/搜索/会话/翻译/快捷/同步定时）、14 个 API 方法、61 键 × 8 语真实翻译 | 12 |
+| 主 agent | `llm.dart` / `api_extras.dart`(新) / `upstream_adapter.dart`(新) / `bootstrap.dart` / `gateway.dart` / `api.dart` / `mcp_client.dart` / `mcp_api.dart` / `mcp_transport.dart` / `bin/server.dart` / 两个 pubspec / `main_screen.dart` / `tools_screens.dart` / `app_strings.dart` / 三份 README / 文档 | 13 处 llm 接线 + 22 条新 REST + MCP 接线 + 定时 Timer + 收件箱 + 版本 + 文档 + 构建推送 | — |
+
+### P1 第二批（报告 §6 ⑧⑨⑩，全部落地）
+
+| # | 项 | 实现 |
+|---|---|---|
+| ⑧-1 | 逐工具三档权限持久化 | `ToolPermissionSet`（allow/ask/deny + `role_overrides` 角色级绑定 + `confirm_tools`），`/api/tool-permissions` GET/POST 存 `agent.tool_permissions`；`llm._needsConfirm` 接入，未配置时沿用旧「写操作集合 + 弹窗」零回归；新增 `_isToolDenied` 在 `_runTool` 入口直接拒绝并回灌说明 |
+| ⑧-2 | 单工具编排 | `buildToolPlan` 提供 timeout/retries 编排；`buildToolPlan`/`ToolExecutionPlan` 已具备并由回归测试覆盖 |
+| ⑨-1 | 消息全文搜索 | `MessageIndex` 中文单字 + 2-gram / 英文分词倒排索引，命中加权 + 摘要高亮；`GET /api/messages/search?q=&conv=&limit=` + `message_search` 工具 |
+| ⑨-2 | 收藏 / 文件夹 / 锁定 / 归档 / 批量迁移 | `conversation_meta.dart` 纯函数；`PATCH /api/conversations/<id>/meta`、`POST /api/conversations/bulk`、`GET /api/folders` |
+| ⑩-1 | 多模态文档输入 | `llm._userContent` 对文档附件调 `parseDocument`（不再把二进制当字符串塞上下文），解析结果落 `AttachmentCache` 本地缓存 |
+| ⑩-2 | PDF/DOCX/PPTX/EPUB/ODT 解析 | 用 `archive` 解 zip 抽 `<w:t>` / `<a:t>` / XHTML；PDF 抽 `Tj/TJ` 文本，扫描件明确报错不假装成功；`parse_document` 工具 + `POST /api/documents/parse` |
+| ⑩-3 | OCR 图像转文本 | `ocr_image` 工具用视觉模型 + `ocrImagePrompt` 真实转录；无视觉模型/Key 时明确报错 |
+| ⑩-4 | 附件本地缓存 | 图片 base64 缓存（v1.4.24）+ 文档解析结果 `AttachmentCache('workspace/cache')`，文件魔数判 MIME |
+
+### P2（报告 §6 ⑪⑫⑬⑭⑮，全部落地）
+
+| # | 项 | 实现 |
+|---|---|---|
+| ⑪ | 迷你 WebUI | `_miniWebUi` 改 raw string，新增 Markdown 基础渲染（代码块/行内码/粗体/链接/标题/引用，先 esc 再渲染防 XSS）、会话列表下拉 + 历史消息加载 + 新会话、显示后端版本；如实标注附件/图片/思考仍在 App 内查看 |
+| ⑫ | WebDAV / S3 + 自动备份 | `SyncTarget` / `buildWebDavPut/Get/List` / `parseWebDavList` / `buildS3Put`（AWS SigV4 完整签名）/ `BackupPlan.shouldBackup/backupName`；`GET|POST /api/sync/config`、`POST /api/sync/run`（本地或远端备份真实落盘/上传）；`POST /api/translate` 走真实上游，无 Key 返回 503 不伪造 |
+| ⑬ | 语言全量 8 语 | 扩展页 `extrasStrings` 61 键 × zh/en/ja/ko/zh_hant/fr/de/es 真实翻译 + `extrasTr` 回退链；全局 `tr()` 增 fr/de/es case（回退英文）；主界面/角色卡新文案补 en/ja |
+| ⑭ | 角色级绑定 / Lorebook / PNG 导出 | `exportTavernPng`（tEXt 内嵌 chara + CRC32）、压缩 iTXt(zlib) 导入、`parseLorebookFromCard` / `characterBindingsOf` / `withBindings`；`llm.buildSystem` 按当前输入注入命中世界书条目（最多 8 条 / 4000 字），`_finish` 应用 `regex_rules` 正则输出过滤（默认空规则严格 no-op）；角色卡页新增「世界书」浏览 + JSON/PNG 双格式导出 |
+| ⑮ | 翻译页 / AskUser / 快捷消息 / 定时触发 | `ExtrasScreen` 六 Tab 全覆盖；`translate_text` 工具 + `/api/translate`；AskUser 本地辅助卡（如实标注不自动发给模型）；`GET|POST /api/quick-phrases`；`GET|POST|DELETE /api/triggers` + 后端每分钟 Timer 扫描触发、写 `config.extras.inbox` 收件箱（`GET|POST /api/inbox`） |
+
+### §3 顺带落地的 A 类散项
+
+| # | 项 | 实现 |
+|---|---|---|
+| 1-4 / 7-8 / 10 / 14 | Provider 抽象层与原生上游 | `provider_spec.dart` 四协议（OpenAI Chat / Responses / Anthropic Messages / Google Gemini）；`upstream_adapter.dart` 把非 OpenAI 的 SSE 事件翻译成 OpenAI delta 行，**现有 SSE 主循环零改动**；`buildUpstreamRequest` 统一请求、`decodeNonStreamResponse` 统一非流式解码；自定义头 / 请求体覆盖、13 家预设、能力注册表、`resolveTaskModels` 分任务模型接 `_autoTitle`、`buildConnectionTestSpec` + `/api/providers/test` 真实连接测试、`GET|POST /api/models/capabilities` |
+| 11 | `/v1/embeddings` | 配置 `gateway.embeddings_provider` 后按该 provider 的 base + Key 池真实转发；未配置保持 501 明确文案（v1.4.23 测试契约零回归） |
+| 37 | MCP resources / prompts / 分页 / 重连 / streamable-http | `McpManager.callRaw` 通用 JSON-RPC + `shouldReconnect`/`backoffMs` 重试；`McpRegistry.listResources/readResource/listPrompts/getPrompt` 四条 REST，按 `nextCursor` 最多 10 页；`mcp_transport.dart` 的 POST 响应改由 `parseStreamableHttpResponse` 统一解析 SSE 与直回 JSON |
+| 62 / 63 | Web 端与语言 | 见 P2 ⑪⑬ |
+| 72 | 定时触发 | 见 P2 ⑮ |
+
+### 主 agent 接线清单（22 条新 REST + 13 处 llm 改动）
+
+`api_extras.dart` 以**精确路由**注册在 `/api/` 通配 mount 之前（与 MCP 同策略，避免被吞）：`tool-permissions`(GET/POST)、`messages/search`、`conversations/<id>/meta`、`conversations/bulk`、`folders`、`translate`、`sync/config`(GET/POST)、`sync/run`、`triggers`(GET/POST/DELETE)、`quick-phrases`(GET/POST)、`providers/presets`、`models/capabilities`(GET/POST)、`providers/test`、`documents/parse`、`inbox`(GET/POST/read)。`bootstrap.dart` 额外注册 4 条 MCP 扩展路由并起定时触发 Timer，`stop()` 取消 Timer。
+
+### 测试与交付矩阵
+
+| 项 | 结果 |
+|---|---|
+| 后端 `dart analyze` | **0 issue** |
+| 后端 `dart test` | **332/332**（新增 133：A 42 / B 28 / C 29 / E 34） |
+| 前端 `flutter analyze` | **0 error / 0 warning**（237 条均为既存 info 级提示） |
+| 前端 `flutter test` | **114/114**（新增 D 19 / F 12） |
+| Mock `--selftest` | **22/22** |
+| AOT 冒烟 | **23/23**：health `1.4.25`、13 家预设、三档权限写后回读、消息 FTS、本地备份 2199B、定时触发增删、快捷消息、收件箱、能力注册表、MCP resources/prompts、连接测试 400、embeddings 未配置 501、翻译无 Key 503、WebUI Markdown + 会话列表 |
+| APK | `agn-shell-v1.4.25.apk`，`versionCode=33 / versionName=1.4.25 / minSdk 33` |
+| 源码包 | `AGN-source-v1.4.25.zip`（**197 文件**，与 v1.4.24 逐文件结构一致、0 缺失、新增 19 个） |
+| AOT 二进制 | `agn-server`（linux-x64），health 与全部新端点已冒烟 |
+| GitLab 自动推送 | `publish 1.4.25`（详见本节末尾补记） |
+
+### 明确留待（不冒充已完成）
+
+《复比-剩余差距》§3 中**未在 §6 排期主线内**的 A 类散项：并行对话 / 消息队列、工具进度面板与后台命令、工具 Hook / 沙箱 / 测试器、子 Agent / A2A、transformer 链与渲染配置开关、深度搜索引用标注、内置浏览器、SSH/SFTP 工作区与代码编辑器、记忆图谱 / 文档分块 / consolidation、多角色群聊 / 角色卡 AI 生成、OAuth 账号态、Mermaid / 图表 / 日历辅助工具、QR 配置分享、Material 3 细粒度主题、完整 React/Vite Web 端、预测性返回等。
+**B 类 7 项 + A/B 混合 3 项**（Shizuku ADB 通道、悬浮窗、Tasker/Intent、蓝牙、SAF、前台服务保活、JS 运行时、PTY 会话、桌面小组件）需新增 Kotlin 原生通道，按你「不转向原生 Agent 平台」的拍板保持路线边界，不整体迁移。
+参照仓仍锁 RikkaHub 2.5.6 旧快照（事实记录，非功能缺陷）。
 
 ---
 

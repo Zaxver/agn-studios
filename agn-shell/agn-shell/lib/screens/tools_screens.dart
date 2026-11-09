@@ -15,6 +15,7 @@ import '../services/agn_theme.dart';
 import '../widgets/top_toast.dart';
 import '../l10n/app_strings.dart';
 import '../tavern_card.dart';
+import '../lorebook.dart';
 
 // ================================================================
 // 记忆库（经典记忆库风格）
@@ -482,10 +483,14 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
       }
       if (!mounted) return;
       setState(() {});
+      // v1.4.25：导入时如实汇报世界书条目数（压缩 iTXt PNG 也支持）
+      final lb = parseLorebookFromCard(card);
+      final lbCount = ((lb['entries'] as List?) ?? const []).length;
       TopToast.show(
         context,
         created != null
-            ? trParams('已导入角色卡：{p0}', {'p0': card.name})
+            ? '${trParams('已导入角色卡：{p0}', {'p0': card.name})}'
+                '${lbCount > 0 ? ' · 世界书 $lbCount 条' : ''}'
             : tr('导入失败（后端未连接）'),
         error: created == null,
       );
@@ -502,7 +507,8 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
       TopToast.show(context, tr('暂无角色卡可导出'), error: true);
       return;
     }
-    final picked = await showDialog<Map<String, dynamic>>(
+    // v1.4.25：JSON（V2）与 PNG（tEXt 内嵌 chara）两种格式都真实可用。
+    final choice = await showDialog<Map<String, dynamic>>(
       context: context,
       builder: (ctx) => SimpleDialog(
         backgroundColor: AppC.card,
@@ -512,15 +518,26 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
           Padding(
             padding:
                 const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            child: Text(tr('导出为 JSON（PNG 内嵌导出暂不支持）'),
+            child: Text(
+                tr('支持 JSON（V2）与 PNG（tEXt 内嵌，可被其他前端导入）'),
                 style: TextStyle(fontSize: 11, color: Colors.grey[600])),
           ),
-          for (final p in _personas)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(ctx, p),
-              child: Text((p['name'] ?? '').toString(),
-                  style: const TextStyle(fontSize: 13)),
+          for (final asPng in const [false, true]) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
+              child: Text(asPng ? tr('PNG 内嵌导出') : tr('JSON 导出'),
+                  style: TextStyle(fontSize: 11, color: Colors.grey[500])),
             ),
+            for (final p in _personas)
+              SimpleDialogOption(
+                onPressed: () =>
+                    Navigator.pop(ctx, {'persona': p, 'png': asPng}),
+                child: Text(
+                    '${(p['name'] ?? '').toString()}  ·  '
+                    '${asPng ? 'PNG' : 'JSON'}',
+                    style: const TextStyle(fontSize: 13)),
+              ),
+          ],
           SimpleDialogOption(
             onPressed: () => Navigator.pop(ctx),
             child: Text(tr('取消'), style: const TextStyle(fontSize: 13)),
@@ -528,13 +545,20 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
         ],
       ),
     );
-    if (picked == null) return;
+    if (choice == null) return;
     try {
+      final picked = Map<String, dynamic>.from(choice['persona'] as Map);
+      final asPng = choice['png'] == true;
       final card = TavernCard.fromPersonaMap(picked);
       final dir = await getApplicationDocumentsDirectory();
       final safe = card.name.replaceAll(RegExp(r'[\\/:*?"<>|\s]+'), '_');
-      final f = File('${dir.path}/tavern-$safe.json');
-      await f.writeAsString(card.toJsonString());
+      final f = File(
+          '${dir.path}/tavern-$safe.${asPng ? 'png' : 'json'}');
+      if (asPng) {
+        await f.writeAsBytes(exportTavernPng(card));
+      } else {
+        await f.writeAsString(card.toJsonString());
+      }
       if (!mounted) return;
       TopToast.show(
           context, trParams('已导出到：{p0}', {'p0': f.path}));
@@ -544,6 +568,49 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
             error: true);
       }
     }
+  }
+
+  /// v1.4.25 §3-A8#60：世界书 / Lorebook 只读浏览（条目来自 Tavern 卡快照）。
+  /// 编辑通过导入 Tavern V2 JSON 完成，避免自建一套与标准不兼容的格式。
+  Future<void> _showLorebooks() async {
+    final buf = StringBuffer();
+    var total = 0;
+    for (final p in _personas) {
+      final card = p[kTavernCardKey];
+      final entries = parseLorebook(
+          card is Map ? card['character_book'] : p['character_book']);
+      if (entries.isEmpty) continue;
+      total += entries.length;
+      buf.writeln('【${p['name']}】 ${entries.length} 条');
+      for (final e in entries) {
+        final c = e.content.replaceAll('\n', ' ');
+        buf.writeln('  · ${e.keys.join('/')} → '
+            '${c.length > 80 ? '${c.substring(0, 80)}…' : c}');
+      }
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppC.card,
+        title: Text(tr('世界书 / Lorebook'),
+            style: const TextStyle(fontSize: 15)),
+        content: SingleChildScrollView(
+          child: Text(
+            total == 0
+                ? tr('暂无世界书条目（可通过 Tavern V2 JSON 导入）')
+                : buf.toString().trim(),
+            style: const TextStyle(fontSize: 12),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(tr('关闭')),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _dlgField(String label, TextEditingController ctrl,
@@ -581,6 +648,11 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
             tooltip: tr('导入角色卡'),
             icon: const Icon(Icons.file_download_outlined, size: 20),
             onPressed: () => _importTavernCard(),
+          ),
+          IconButton(
+            tooltip: tr('世界书 / Lorebook'),
+            icon: const Icon(Icons.menu_book_outlined, size: 20),
+            onPressed: () => _showLorebooks(),
           ),
           IconButton(
             tooltip: tr('导出 Tavern 角色卡'),

@@ -18,14 +18,17 @@
 
 ## 功能
 
-- **AI Agent**：46+ 内置工具（文件 / 终端 / HTTP / 计算 / 记忆 / 角色卡 / 会话 / 设备桥接）+ MCP 动态工具注入；工具并行执行、逐轮上限可配。
+- **AI Agent**：50+ 内置工具（文件 / 终端 / HTTP / 计算 / 记忆 / 角色卡 / 会话 / 设备桥接 / 文档解析 / 视觉 OCR / 全文检索 / 翻译）+ MCP 动态工具注入；工具并行执行、逐工具三档权限（允许 / 每次询问 / 禁止）持久化。
+- **Provider 抽象层**：OpenAI Chat Completions / OpenAI Responses / Anthropic Messages / Google Gemini 四种原生上游，13 家内置供应商预设、模型能力注册表、分任务模型、自定义 HTTP 头与请求体覆盖、连接测试；`/v1/embeddings` 配置后真实转发。
 - **Skills**：本地 Skills 协议（工作区 `skills/<name>/SKILL.md`，frontmatter + 渐进加载），内置技能仓库；**仅本地，无在线市场**。
-- **MCP**：JSON-RPC 2.0，支持远程 SSE server（App 内配置 UI + 按工具启用）；stdio 传输在 Android 单 APK 内因缺少 node/python/uvx 运行时通常不可用，界面已如实标注。
+- **MCP**：JSON-RPC 2.0，远程 SSE server + streamable-http 响应解析、App 内配置 UI、按工具启用、resources / prompts 查询、分页 cursor 与自动重连；stdio 在 Android 单 APK 内因缺少 node/python/uvx 运行时通常不可用，界面已如实标注。
 - **联网搜索**：ddg / bing / Tavily / Exa / Jina / Brave / SearXNG / 自定义 endpoint + 网页正文抓取；失败绝不静默吞掉。
-- **角色卡**：Tavern V1/V2 JSON 与 PNG tEXt 导入、JSON 导出。
+- **文档与附件**：PDF / DOCX / PPTX / EPUB / ODT / 文本类附件正文抽取、附件本地缓存、文件魔数判 MIME、视觉模型 OCR。
+- **角色卡**：Tavern V1/V2 JSON 与 PNG tEXt 导入（含压缩 iTXt）、JSON / **PNG 内嵌导出**、Lorebook 世界书与正则输出过滤。
 - **记忆**：关键词加权 + 同义词 + 时间衰减排序，自动总结写库。
-- **多语言**：中文（简体）/ English / 日本語 / 한국어 / 繁體中文，带回退链。
-- **迷你 WebUI**：浏览器访问 `http://host:11828/` 即可聊天（复用同一会话、REST + WebSocket）。
+- **数据与扩展**：消息全文搜索、会话收藏 / 文件夹 / 锁定 / 批量迁移、WebDAV / S3 云同步与自动备份、定时触发收件箱、快捷消息、AI 翻译页。
+- **多语言**：中文（简体）/ English / 日本語 / 한국어 / 繁體中文 / Français / Deutsch / Español，带回退链。
+- **迷你 WebUI**：浏览器访问 `http://host:11828/` 即可聊天（Markdown 基础渲染、会话列表与历史切换、REST + WebSocket）。
 - **本地 Mock 服务端**：`tools/agn_mock_server.py`，12 种预设场景，可完整测试客户端（卡住、快速输出、模拟调用工具等）。
 
 ## 快速开始
