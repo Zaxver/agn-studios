@@ -25,6 +25,7 @@
 - `sync` 成功：main 从 `ba0f15d`（v1.4.12）连续同步到 v1.4.23 源码（本版 32 文件变更），`docs/` 全部文档与 `tools/` 脚本一并入库；v1.4.23 的 tag 基于源码提交 `ef067c1`。
 - v1.4.13~v1.4.20 共 8 个积压版本 tag + Release 全部创建（v1.4.14 遇一次 GitLab 500，脚本自动重试成功）；`publish 1.4.21` 完成闭环验证；**`publish 1.4.22` 再次验证自动推送**（sync 15 文件变更 → 上传 APK 75.9MB + 源码 zip → 建 tag/Release）。以后每版交付末尾固定执行，无需再提醒。
 - **截至 v1.4.23：GitLab 22 个 tag、22 个 Release**（v1.1.0 … v1.4.23）；v1.4.24 起为 23 / 23，见「二五」节；每个版本 Assets 同时附 APK 与源码 zip 的浏览器链接 + API 链接。清单见 `/workspace/AGN-Studios-GitLab-发布清单.md`。
+- **截至 v1.4.25：GitLab 24 个 tag、24 个 Release**（v1.1.0 … v1.4.25），见「二六」节。
 - **如实标注**：v1.4.13~v1.4.21 这 9 个 tag 均基于 main HEAD `fca9368`（v1.4.21 源码快照），因本地未留存中间源码提交，**其精确源码以对应 Release 的 `AGN-source-vX.Y.Z.zip` 为准**；v1.4.22 起 tag 基于真实源码提交 `6d86f8d`，与该版源码一致。
 
 ---
@@ -96,7 +97,7 @@
 | APK | `agn-shell-v1.4.25.apk`，`versionCode=33 / versionName=1.4.25 / minSdk 33` |
 | 源码包 | `AGN-source-v1.4.25.zip`（**197 文件**，与 v1.4.24 逐文件结构一致、0 缺失、新增 19 个） |
 | AOT 二进制 | `agn-server`（linux-x64），health 与全部新端点已冒烟 |
-| GitLab 自动推送 | `publish 1.4.25`（详见本节末尾补记） |
+| GitLab 自动推送 | `publish 1.4.25` 成功：main `4ba00fa→34a7819`（41 文件变更），APK + 源码 zip 上传，**24 tag / 24 Release**，v1.4.25 tag 基于真实源码提交 `34a7819`，4 条 Assets 链接可解析；文档随后二次 `sync` |
 
 ### 明确留待（不冒充已完成）
 
