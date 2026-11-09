@@ -23,6 +23,8 @@ class ChatService {
 
   final Store store;
   final LlmService _llm;
+  /// v1.4.26：暴露给 ApiAdvanced 读取工具统计 / 后台任务板（同一进程单例）。
+  LlmService get llm => _llm;
   final Set<WebSocketChannel> _clients = {};
   // v1.4.0：取消标志按会话 id 关联（此前按连接关联——心跳/重连会重建 WS，
   // 停止生成发到新连接、旧连接上的生成收不到取消 → 表现为"停止后不保存"）

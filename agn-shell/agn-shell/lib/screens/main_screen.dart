@@ -26,6 +26,7 @@ import 'workspace_screen.dart';
 import 'terminal_screen.dart';
 import 'mcp_screen.dart';
 import 'extras_screen.dart';
+import 'advanced_screen.dart';
 import 'debug_screen.dart';
 import 'tools_screens.dart';
 import 'fullscreen_input.dart';
@@ -1537,6 +1538,14 @@ class _MainScreenState extends State<MainScreen> {
             onPressed: () => Navigator.push(context,
               MaterialPageRoute(builder: (_) => const ExtrasScreen())),
             tooltip: tr('扩展功能'),
+          ),
+          // v1.4.26：高级设置页（transformer / 渲染 / 工具运行时 / 深度搜索 / 记忆 / 辅助）
+          IconButton(
+            icon: const Icon(Icons.tune_outlined, size: 20),
+            visualDensity: VisualDensity.compact,
+            onPressed: () => Navigator.push(context,
+              MaterialPageRoute(builder: (_) => const AdvancedScreen())),
+            tooltip: tr('高级设置'),
           ),
           IconButton(
             icon: const Icon(Icons.settings_outlined, size: 20),

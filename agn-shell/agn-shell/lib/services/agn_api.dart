@@ -2090,6 +2090,148 @@ class AgnApi {
         as Map<String, dynamic>;
     return d;
   }
+
+  // ===================== v1.4.26 高级设置 REST 增量 =====================
+  // 以下端点由主 agent 在 agn-server 侧实现；全部走 _ensure() + _http()，
+  // 风格与 v1.4.25 扩展功能方法一致。统一解包规则：后端返回 {xxx:[...]} 时
+  // 取对应 List（仅 getBackgroundTasks），其余返回整张 Map；失败一律让异常
+  // 冒泡，由 AdvancedScreen 负责渲染错误，绝不在此吞掉或伪造数据。
+
+  /// GET /api/advanced/config —— 聚合配置
+  /// {ok, transformers, render_config, tool_runtime, memory_spaces}。
+  Future<Map<String, dynamic>> getAdvancedConfig() async {
+    _ensure();
+    final d = await _http('GET', '/api/advanced/config')
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// GET /api/advanced/transformers —— Transformer 规则链。
+  Future<Map<String, dynamic>> getTransformers() async {
+    _ensure();
+    final d = await _http('GET', '/api/advanced/transformers')
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// POST /api/advanced/transformers —— 保存 Transformer 规则链。
+  Future<Map<String, dynamic>> setTransformers(
+      Map<String, dynamic> body) async {
+    _ensure();
+    final d = await _http('POST', '/api/advanced/transformers', body)
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// GET /api/advanced/render-config —— 渲染配置。
+  Future<Map<String, dynamic>> getRenderConfig() async {
+    _ensure();
+    final d = await _http('GET', '/api/advanced/render-config')
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// POST /api/advanced/render-config —— 保存渲染配置。
+  Future<Map<String, dynamic>> setRenderConfig(
+      Map<String, dynamic> body) async {
+    _ensure();
+    final d = await _http('POST', '/api/advanced/render-config', body)
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// GET /api/advanced/tool-runtime —— 工具运行时配置。
+  Future<Map<String, dynamic>> getToolRuntime() async {
+    _ensure();
+    final d = await _http('GET', '/api/advanced/tool-runtime')
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// POST /api/advanced/tool-runtime —— 保存工具运行时配置。
+  Future<Map<String, dynamic>> setToolRuntime(
+      Map<String, dynamic> body) async {
+    _ensure();
+    final d = await _http('POST', '/api/advanced/tool-runtime', body)
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// GET /api/advanced/tool-stats —— 工具调用统计 {ok, stats:[...]}。
+  Future<Map<String, dynamic>> getToolStats() async {
+    _ensure();
+    final d = await _http('GET', '/api/advanced/tool-stats')
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// GET /api/advanced/tasks —— 后台任务 {ok, tasks:[...]}，此处解包出 List。
+  Future<List<dynamic>> getBackgroundTasks() async {
+    _ensure();
+    final d = await _http('GET', '/api/advanced/tasks') as Map<String, dynamic>;
+    return (d['tasks'] as List?) ?? <dynamic>[];
+  }
+
+  /// POST /api/advanced/tasks —— 新增后台任务 {ok, task:{...}}。
+  Future<Map<String, dynamic>> addBackgroundTask(
+      Map<String, dynamic> body) async {
+    _ensure();
+    final d = await _http('POST', '/api/advanced/tasks', body)
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// DELETE /api/advanced/tasks/<id> —— 删除后台任务，id 走 encodeComponent。
+  Future<Map<String, dynamic>> deleteBackgroundTask(String id) async {
+    _ensure();
+    final d = await _http(
+            'DELETE', '/api/advanced/tasks/${Uri.encodeComponent(id)}')
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// POST /api/advanced/research —— 深度搜索 {ok, queries, hits, citations}。
+  Future<Map<String, dynamic>> runDeepResearch(
+      Map<String, dynamic> body) async {
+    _ensure();
+    final d = await _http('POST', '/api/advanced/research', body)
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// GET /api/advanced/memory/spaces —— 记忆空间 {ok, spaces:[...]}。
+  Future<Map<String, dynamic>> getMemorySpaces() async {
+    _ensure();
+    final d = await _http('GET', '/api/advanced/memory/spaces')
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// POST /api/advanced/memory/spaces —— 保存记忆空间配置。
+  Future<Map<String, dynamic>> setMemorySpaces(
+      Map<String, dynamic> body) async {
+    _ensure();
+    final d = await _http('POST', '/api/advanced/memory/spaces', body)
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// POST /api/advanced/memory/consolidate —— 整合记忆 {ok, memories:[...]}。
+  Future<Map<String, dynamic>> consolidateMemories(
+      Map<String, dynamic> body) async {
+    _ensure();
+    final d = await _http('POST', '/api/advanced/memory/consolidate', body)
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// POST /api/advanced/assist —— 辅助工具 {ok, kind, result}。
+  Future<Map<String, dynamic>> runAssist(Map<String, dynamic> body) async {
+    _ensure();
+    final d = await _http('POST', '/api/advanced/assist', body)
+        as Map<String, dynamic>;
+    return d;
+  }
 }
 
 // ================= v1.4.6：内嵌后端 isolate 入口 =================

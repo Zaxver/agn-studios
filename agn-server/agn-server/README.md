@@ -1,6 +1,6 @@
 # AGN Server
 
-AGN Studios 后端服务（**v1.4.25**，Dart / shelf，无 Rust / Cargo 依赖）。
+AGN Studios 后端服务（**v1.4.26**，Dart / shelf，无 Rust / Cargo 依赖）。
 
 **两种运行方式：**
 1. **App 内嵌（自给自足）**：Flutter 端 `AgnApi.embeddedEnabled = true`（main.dart 默认开启），
@@ -74,6 +74,18 @@ lib/web_scraper.dart     网页正文抓取
 lib/skill_md.dart        本地 SKILL.md frontmatter 解析
 lib/mcp_*.dart           MCP 协议 / 传输 / 客户端 / REST 管理
 ```
+
+## v1.4.26 新增
+
+- **高级设置 REST 聚合层** `api_advanced.dart`：16 条 `/api/advanced/*` 路由（11 条唯一端点路径），配置统一落 `config.advanced`，写入即落盘。
+- **提示词 transformer 链** `transformers.dart`：`buildSystem()` 末尾按序应用 think 标签 / 正则 / 模板变量 / 文档前置 / 时间提醒 / 工作区提醒 / trim 等规则；未配置时严格 no-op，历史 system 提示词逐字不变。
+- **渲染配置** `normalizeRenderConfig()`：Mermaid / 代码行号 / 可折叠代码 / 引用高亮 / LaTeX / 思考展开行数 / 字体缩放（带 clamp），随 `done.render_config` 下发前端。
+- **工具运行时编排** `tool_runtime.dart`：`_runToolWrapped()` 统一包装全部工具调用——pre Hook 改参 → 沙箱路径白名单 → 真实执行 → 统计 / 后台任务板登记 → post Hook 改输出；逐工具超时 / 重试 / 可取消计划由 `runtimePlanFor()` 生成预览。
+- **深度搜索与引用**：`buildDeepSearchQueries()` 多轮查询、`mergeSearchRounds()` 去重编号、`formatCitations()` / `citeInText()` 引用标注；默认只生成查询不伪造命中，显式 `online:true` 才调用真实搜索服务。
+- **记忆增强**：记忆空间解析、文档分块（段落优先 + overlap）、线索句抽取、按标题归一化合并、`memorySearchConfig()` 与空间过滤。
+- **辅助工具集**：Markdown 图表 / 日历信息 / AskUser 卡 / `AGNCFG1:` 去密钥配置分享编解码 / 项目模板 / Git 状态摘要 / 时间行 / 模式注入 / ETag 刷新判定。
+- **App 高级设置页**：六 Tab（Transformer / 渲染配置 / 工具运行时 / 统计与后台任务 / 深度搜索与记忆 / 辅助工具），独立 `advancedStrings` 8 语查表；顶栏新增入口。
+- 回归：后端 `dart test` 462/462，AOT 冒烟 46/46（含旧端点零回归）。
 
 ## v1.4.25 新增
 

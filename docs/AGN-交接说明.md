@@ -1,6 +1,6 @@
 # AGN Studios — 项目交付包（Handoff）
 
-**版本：v1.4.25 ｜ 交接日期：2026-11-10 ｜ 平台：Android (arm64) + 服务端全平台**
+**版本：v1.4.26 ｜ 交接日期：2026-11-10 ｜ 平台：Android (arm64) + 服务端全平台**
 
 ---
 
@@ -15,7 +15,7 @@
 | `AGN_GITLAB_TOKEN=… python3 tools/agn_gitlab_push.py upload 1.4.13 …` | 只上传资产（可后台预热，已上传自动跳过） |
 | `python3 tools/agn_gitlab_push.py sync` | 把 `src/` 源码同步进 git 副本、commit、push main |
 | `python3 tools/agn_gitlab_push.py release 1.4.13 …` | 建 tag + Release（资产未传会自动先传） |
-| **`python3 tools/agn_gitlab_push.py publish 1.4.24 --notes "…"`** | **以后每版交付用这一条：sync + 单版本 Release 一键完成** |
+| **`python3 tools/agn_gitlab_push.py publish 1.4.26 --notes "…"`** | **以后每版交付用这一条：sync + 单版本 Release 一键完成** |
 
 凭据从环境变量 `AGN_GITLAB_TOKEN` 或 `~/.agn_gitlab_token` 读取。Tag 基于 `main` HEAD，Release 名 `AGN Studios vX.Y.Z`，Assets 同时附 APK 与源码 zip（浏览器链接 + API 链接）。脚本自身随 `sync` 进仓库 `tools/`，从仓库也能推送。
 
@@ -27,6 +27,62 @@
 - **截至 v1.4.23：GitLab 22 个 tag、22 个 Release**（v1.1.0 … v1.4.23）；v1.4.24 起为 23 / 23，见「二五」节；每个版本 Assets 同时附 APK 与源码 zip 的浏览器链接 + API 链接。清单见 `/workspace/AGN-Studios-GitLab-发布清单.md`。
 - **截至 v1.4.25：GitLab 24 个 tag、24 个 Release**（v1.1.0 … v1.4.25），见「二六」节。
 - **如实标注**：v1.4.13~v1.4.21 这 9 个 tag 均基于 main HEAD `fca9368`（v1.4.21 源码快照），因本地未留存中间源码提交，**其精确源码以对应 Release 的 `AGN-source-vX.Y.Z.zip` 为准**；v1.4.22 起 tag 基于真实源码提交 `6d86f8d`，与该版源码一致。
+
+---
+
+## 二七、v1.4.26 变更记录（《复比-剩余差距》§3 A 类散项收口，4 子 agent 并行）
+
+**背景**：v1.4.24 清掉 P0 + P1 第一批、v1.4.25 清掉 P1 第二批 + P2 主线，但 §3 中仍有一批 A 类散项未排进 §6 主线：提示词 transformer 链与渲染配置开关、工具运行时编排 / Hook / 沙箱 / 统计 / 后台任务、深度搜索引用标注、记忆增强、辅助工具集，以及 App 侧承载这些配置的高级设置页。本版全部收口，并**接线到真实主循环**（不是只有纯函数层）；未配置时严格 no-op，历史行为零回归。
+
+### 施工矩阵（文件独占，互不冲突）
+
+| 模块 | 独占文件 | 负责 | 单元用例 |
+|---|---|---|---|
+| A 提示词 transformer + 渲染配置 | `lib/transformers.dart`、`test/v1426_transformers_test.dart` | 子 agent 1 | 31/31 |
+| B 工具运行时编排 | `lib/tool_runtime.dart`、`test/v1426_tool_runtime_test.dart` | 子 agent 2 | 33/33 |
+| C 深度搜索 / 记忆 / 辅助工具集 | `lib/research_kit.dart`、`test/v1426_research_kit_test.dart` | 子 agent 3 | 66/66 |
+| D App 高级设置页 | `lib/screens/advanced_screen.dart`、`agn_api.dart` 增量、`app_strings_extra.dart` 增量、`test/v1426_advanced_test.dart` | 子 agent 4 | 见最终验收 |
+| 主接线 | `api_advanced.dart`、`bootstrap.dart`、`llm.dart`、`chat.dart`、`tool_runtime.dart` 增量、`main_screen.dart`、版本号、文档 | 主 agent | 全量回归 |
+
+### 后端新增
+
+- **`lib/transformers.dart`**：`TransformContext`（`now` 以只读 getter 实现，保留 `const` 构造）、`defaultTransformers()`、`applyTransformers(text, rules, {ctx})`、`resolveTemplateVars()`、`extractThinkTags()`、`stripThinkTags()`、`defaultRenderConfig()`、`normalizeRenderConfig(raw)`、`renderConfigSummary(cfg)`。规则 type：`think_tag` / `regex`（`pattern` / `replacement` / `flags`）/ `template`（`vars` + 内置时间变量）/ `time_reminder` / `workspace_reminder` / `doc_to_prompt`（`documents`）/ `trim` / `collapse_blank`；非法正则、未知类型、单条异常一律跳过不抛。渲染配置含 mermaid / 代码行号 / 可折叠代码 / 引用高亮 / latex / 思考展开行数（0..20）/ 字体缩放（0.8..1.6），带 clamp。
+- **`lib/tool_runtime.dart`**：`ToolRuntimePlan` + `runtimePlanFor(tool, cfg)`（逐工具超时 1..300s、重试 0..5、退避 0..5000ms、可取消、权限策略）、`applyPreHooks()`（drop / rename / set）、`applyPostHooks()`（replace / truncate / prefix / suffix）、`isPathAllowed(root, path, allowedRoots)`（`..` 逃逸一律拒绝、大小写不敏感、兼容 `\` 与 `/`）、`ToolStats`、`BackgroundTask` / `BackgroundTaskBoard`、`toolProgressLine()`。主 agent 增量补 `BackgroundTaskBoard.list()` / `remove(id)` 供 REST 任务板读取与删除。
+- **`lib/research_kit.dart`**：22 个导出符号——`buildDeepSearchQueries()` / `mergeSearchRounds()`（按 url 或 title 去重并编号 citation）/ `formatCitations()` / `citeInText()`、`parseETag()` / `shouldRefreshModels()`、`MemorySpace` / `parseMemorySpaces()` / `chunkDocument()` / `extractMemoryCandidates()` / `consolidateMemories()` / `memorySearchConfig()` / `filterBySpace()`、`chartAsMarkdown()` / `calendarInfo()` / `askUserCard()` / `providerConfigShareText()`（剔除 `api_key` 等密钥）/ `parseProviderShareText()` / `projectTemplate()` / `gitStatusHint()` / `modeInjection()` / `timeInfoLine()`。
+- **`lib/api_advanced.dart`（新建）**：16 条 `/api/advanced/*` REST 路由（11 条唯一端点路径），配置统一落 `config.advanced` 并 `markDirty()` 落盘：
+  `GET config`、`GET/POST transformers`、`GET/POST render-config`、`GET/POST tool-runtime`、`GET tool-stats`、`GET/POST tasks`、`DELETE tasks/<id>`、`POST research`、`GET/POST memory/spaces`、`POST memory/consolidate`、`POST assist`。
+- **`llm.dart` 接线**：`buildSystem()` 末尾应用 `applyTransformers()`（未配置 / 空链 → 严格 no-op，历史 system 提示词逐字不变）；`_finish()` 把 `normalizeRenderConfig()` 结果作为 `done.render_config` 下发（后端只透传，不改写正文）；工具调用点统一改为 `_runToolWrapped()`——pre Hook 改参 → 沙箱白名单校验 → 真实 `_runTool()` → `ToolStats.record()` + `BackgroundTaskBoard` 登记 → post Hook 改输出。新增 `toolStats` / `taskBoard` 两个进程内实例字段（public，`ApiAdvanced` 直接读取）。
+- **`chat.dart`**：新增 `LlmService get llm`，使 `bootstrap.dart` 能把同一实例的统计 / 任务板交给 `ApiAdvanced`。
+- **`bootstrap.dart`**：`import api_advanced.dart` + `ApiAdvanced(store, llm: chat.llm, workspaceDir: ...).register(root)`，注册在 `/api/` 通配 mount 之前（与 `ApiExtras` 同构，避免被吞）。
+- **版本号**：后端 `pubspec.yaml` / `bin/server.dart` banner / `api.dart` health 全部 `1.4.26`；前端 `pubspec.yaml` `1.4.26+34`。
+
+### 前端新增
+
+- `lib/screens/advanced_screen.dart`：`AdvancedScreen`，六 Tab（Transformer / 渲染配置 / 工具运行时 / 统计与后台任务 / 深度搜索与记忆 / 辅助工具），并发拉取、失败显示错误 + 重试、不吞错误、不伪造数据；密钥输入 `obscureText`；AskUser 卡与配置分享如实标注边界。
+- `lib/services/agn_api.dart`：追加 16 个 `AgnApi` 方法对应全部新端点。
+- `lib/l10n/app_strings_extra.dart`：追加 `advancedStrings` 8 语查表 + `advancedTr()`（回退 当前 → en → zh → key），与 `extrasStrings` 同构，不污染以中文原串为 key 的全局 `tr()`；`app_strings.dart` 补 `高级设置` 的 en / ja 词条。
+- `lib/screens/main_screen.dart`：顶栏新增「高级设置」入口（`Icons.tune_outlined`）。
+
+### 诚实降级与边界
+
+- `/api/advanced/research` **默认只生成多轮检索查询，不伪造命中**：返回 `hits: []` 并明确说明「需显式 `online:true` 且已配置搜索服务」；`online:true` 才逐轮调用既有 `performSearch()`，全部失败返回 502 并附每轮原因，部分失败如实列在 `errors`。
+- transformer / Hook / 沙箱未配置 = 严格 no-op（Hook 列表为空、白名单为空直接放行），不改变任何既有工具执行结果。
+- `ToolStats` 为进程内实时统计，服务重启归零；未产生工具调用时返回空 `stats` 而非假数据。
+- `done.render_config` 仅为归一化配置透传，前端消费；后端不改写正文与 `parts`。
+- **Skill / 插件在线市场、在线商店、生态分发、第三方扩展在线安装 / 浏览仍永久排除**。广播局域网、Key 轻量混淆、权限不瘦身维持 v1.4.22 决策。复比报告 B 类 7 项 + A/B 混合 3 项（Shizuku ADB 通道、悬浮窗、Tasker/Intent、蓝牙、SAF、前台服务保活、JS 运行时、PTY 会话、桌面小组件）按「不转向原生 Agent 平台」路线边界保留，不冒充完成。
+- 真实 `data/` 全程未触碰：所有冒烟、备份、测试使用临时目录。
+
+### 验收
+
+| 项 | 结果 |
+|---|---|
+| 后端 `dart analyze` | 0 issue |
+| 后端 `dart test` | 462/462（v1.4.25 的 332 + A31 + B33 + C66） |
+| 前端 `flutter analyze` | 见最终验收 |
+| 前端 `flutter test` | 见最终验收 |
+| 本地 Mock `--selftest` | 22/22 |
+| AOT 冒烟（临时 data 目录） | 46/46：health `1.4.26`、16 条新路由全链路、非法入参 400、密钥剔除、旧端点零回归（presets / 权限 / inbox / embeddings 501 / 翻译 503 / WebUI Markdown + 版本） |
+| APK / 源码包 / GitLab 推送 | 见「二七·补、v1.4.26 交付补记」 |
 
 ---
 

@@ -23,6 +23,8 @@ import 'skill_repo.dart';
 import 'store.dart';
 import 'token_estimator.dart';
 import 'tool_permissions.dart';
+import 'tool_runtime.dart';
+import 'transformers.dart';
 import 'upstream_adapter.dart';
 import 'web_scraper.dart';
 
@@ -73,6 +75,11 @@ class LlmService {
   /// 终端模式：termux = AI 命令经 RUN_COMMAND 转发 Termux 执行；
   /// builtin = 服务端进程内执行（工作区沙箱）。chat.dart 注入（config.terminal.mode）。
   String terminalMode = 'builtin';
+
+  /// v1.4.26 §3-A：工具执行统计与后台任务板（进程内单例，ApiAdvanced 读取）。
+  /// 未配置 advanced 时统计照常累计、Hook 与沙箱为空 → 执行路径零回归。
+  final ToolStats toolStats = ToolStats();
+  final BackgroundTaskBoard taskBoard = BackgroundTaskBoard();
 
 
   /// v1.4.0：有效工作区目录 = 用户绑定目录（外部存储）或默认内部 workspace
@@ -370,7 +377,110 @@ class LlmService {
           '${(s['desc'] ?? '').toString().isNotEmpty ? '（${s['desc']}）' : ''}\n'
           '${s['prompt']}').join('\n\n')}');
     }
-    return parts.join('\n\n');
+    final base = parts.join('\n\n');
+    // v1.4.26 §3-A2#23：提示词 transformer 链（config.advanced.transformers）。
+    // 未配置 / 空链 → 严格 no-op，历史 system 提示词逐字不变。
+    final rules = _transformerRules();
+    if (rules.isEmpty) return base;
+    return applyTransformers(
+      base,
+      rules,
+      ctx: TransformContext(
+        workspaceDir: workspaceBound ? workspaceDir : '',
+        userName: _transformerVars()['user_name'] ?? 'user',
+        charName: persona?['name']?.toString() ?? 'assistant',
+        vars: _transformerVars(),
+      ),
+    );
+  }
+
+  // ---------------- v1.4.26：高级设置读取（未配置时全部为空/放行） ----------------
+
+  Map<String, dynamic> _advancedCfg() => _cfgMap(store.config['advanced']);
+
+  List<Map<String, dynamic>> _advancedList(String key) {
+    final a = store.config['advanced'];
+    if (a is! Map || a[key] is! List) return const <Map<String, dynamic>>[];
+    return (a[key] as List)
+        .whereType<Map>()
+        .map((m) => Map<String, dynamic>.from(m))
+        .toList();
+  }
+
+  List<Map<String, dynamic>> _transformerRules() =>
+      _advancedList('transformers');
+
+  List<Map<String, dynamic>> _toolHooks() => _advancedList('tool_hooks');
+
+  /// 客户端环境快照 → {{key}} 模板变量取值（值统一转字符串）。
+  Map<String, String> _transformerVars() => <String, String>{
+        for (final e in clientEnv.entries)
+          if (e.value != null) e.key: e.value.toString(),
+      };
+
+  /// 沙箱白名单：只对「带路径参数」的工具生效；未配置 sandbox_roots 时放行。
+  /// 工作区目录始终作为可信根，用户白名单为额外允许范围（并集，避免误伤）。
+  bool _sandboxAllows(String name, Map<String, dynamic> args) {
+    final a = store.config['advanced'];
+    if (a is! Map || a['sandbox_roots'] is! List) return true;
+    final roots = (a['sandbox_roots'] as List)
+        .map((e) => e.toString())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (roots.isEmpty) return true;
+    const pathKeys = <String>[
+      'path', 'file', 'file_path', 'dir', 'directory',
+      'source', 'destination', 'target', 'from', 'to',
+    ];
+    final candidates = <String>[];
+    for (final k in pathKeys) {
+      final v = args[k];
+      if (v is String && v.isNotEmpty) candidates.add(v);
+    }
+    final multi = args['paths'];
+    if (multi is List) {
+      for (final v in multi) {
+        if (v != null && v.toString().isNotEmpty) candidates.add(v.toString());
+      }
+    }
+    if (candidates.isEmpty) return true;
+    for (final p in candidates) {
+      if (!isPathAllowed(workspaceDir, p, roots)) return false;
+    }
+    return true;
+  }
+
+  /// 工具执行统一包装：pre Hook 改参 → 沙箱校验 → 真实执行 → 统计/任务板
+  /// → post Hook 改输出。全部配置缺省时等价于直接调用 _runTool。
+  Future<Map<String, dynamic>> _runToolWrapped(
+      String name, Map<String, dynamic> args) async {
+    final hooks = _toolHooks();
+    final effective = hooks.isEmpty ? args : applyPreHooks(name, args, hooks);
+    if (!_sandboxAllows(name, effective)) {
+      return <String, dynamic>{
+        'success': false,
+        'output': '工具「$name」的路径不在沙箱白名单内'
+            '（设置 → 高级设置 → 工具运行时 可调整）。请勿重复尝试该路径。',
+      };
+    }
+    final sw = Stopwatch()..start();
+    final task = taskBoard.start(name);
+    var r = <String, dynamic>{'success': false, 'output': ''};
+    try {
+      r = await _runTool(name, effective);
+    } catch (e) {
+      r = <String, dynamic>{'success': false, 'output': '工具执行异常：$e'};
+    }
+    sw.stop();
+    final ok = r['success'] == true;
+    toolStats.record(name, success: ok, durationMs: sw.elapsedMilliseconds);
+    taskBoard.finish(task.id, ok ? 'done' : 'failed',
+        (r['output'] ?? '').toString());
+    if (hooks.isEmpty) return r;
+    final original = (r['output'] ?? '').toString();
+    final filtered = applyPostHooks(name, original, hooks);
+    if (filtered == original) return r;
+    return <String, dynamic>{...r, 'output': filtered};
   }
 
   /// v1.4.0：工具调用提示词（随工具清单生成，模型据此选择工具）
@@ -1227,7 +1337,9 @@ class LlmService {
       final results = await runToolsInOrder<Map<String, dynamic>,
           Map<String, dynamic>>(
         metas,
-        (m) => _runTool(m['name'] as String,
+        // v1.4.26：统一包装层（pre/post Hook、沙箱白名单、统计、后台任务板）。
+        // 未配置 advanced 时 _runToolWrapped 等价于直接 _runTool，零回归。
+        (m) => _runToolWrapped(m['name'] as String,
             (m['arguments'] as Map).cast<String, dynamic>()),
       );
       // 纯函数编排：先依序 emit 全部 tool_call，再依序 emit 全部 tool_result，
@@ -2684,6 +2796,9 @@ class LlmService {
     // 规则为空时是严格 no-op，历史行为零回归；正文与 done.parts 同步过滤，
     // 保证前端以 parts 重建消息时不会跳回未过滤版本。
     final rules = _outputRegexRules();
+    // v1.4.26 §3-A2#24：渲染配置随 done 下发（Mermaid / 代码行号 /
+    // 思考展开行数 / 字体缩放）。后端只透传归一化配置，不改写正文，零回归。
+    final renderCfg = normalizeRenderConfig(_advancedCfg()['render_config']);
     final outReply = _applyOutputFilters(reply, rules);
     final outParts = parts
         ?.map((p) => p['kind'] == 'text' && p['text'] is String
@@ -2715,6 +2830,8 @@ class LlmService {
       'tool_calls': toolCalls ?? const [],
       // v1.4.12：done 带有序内容块，前端以此为准重建消息（与落库一致）
       if (outParts != null && outParts.isNotEmpty) 'parts': outParts,
+      // v1.4.26：渲染配置下发（前端高级设置页可回填/预览）
+      'render_config': renderCfg,
       'conversation_id': convId,
       // v1.4.2：取消路径的 done 带 cancelled（单一 done，前端只提示一次）
       if (cancelled) 'cancelled': true,

@@ -15,6 +15,7 @@ import 'package:shelf/shelf.dart' show Request;
 import 'package:shelf_router/shelf_router.dart';
 
 import 'package:agn_server/api.dart';
+import 'package:agn_server/api_advanced.dart';
 import 'package:agn_server/api_extras.dart';
 import 'package:agn_server/cloud_sync.dart';
 import 'package:agn_server/chat.dart';
@@ -68,6 +69,10 @@ class AgnServer {
     // v1.4.25：扩展 REST（权限 / FTS / 翻译 / 同步 / 定时 / 预设 / 文档解析），
     // 精确路由注册在 /api/ 通配 mount 之前，避免被吞掉。
     ApiExtras(store, workspaceDir: workspaceDir).register(root);
+    // v1.4.26：高级设置 REST（transformer / 渲染 / 工具运行时 / 统计 / 任务板 /
+    // 深度搜索 / 记忆 / 辅助工具）。同样注册在 /api/ 通配 mount 之前。
+    // chat.llm 为同进程单例，统计与任务板与真实工具循环共享。
+    ApiAdvanced(store, llm: chat.llm, workspaceDir: workspaceDir).register(root);
     // v1.4.25 §3-A9#72：定时触发（纯 Dart Timer + 收件箱落库）
     _triggerTimer?.cancel();
     _triggerTimer = Timer.periodic(

@@ -259,6 +259,26 @@ _tick = Timer.periodic(const Duration(seconds: 1), (_) async {
 
 ---
 
+## 五·补二、v1.4.26 收口（§3 A 类散项 + 高级设置页，4 子 agent 并行）
+
+v1.4.25 已把 §6 主线（P0 三项 / P1 ④~⑩ / P2 ⑪~⑮）全部打勾。本版收口 §3 中未排入主线的 A 类散项，并把此前只有纯函数层的能力接线到真实主循环。
+
+| 报告项 | 状态 |
+|---|---|
+| §3 A2#23 提示词 transformer 链（think 标签 / 正则 / 模板 / 文档前置 / 时间提醒） | 已完成：`transformers.dart` + `buildSystem()` 末尾应用，未配置严格 no-op |
+| §3 A2#24 渲染配置开关（Mermaid / 代码行号 / 思考展开行数 / 字体缩放） | 已完成：`normalizeRenderConfig()` + `done.render_config` 下发 + 前端页面读写 |
+| §3 A5 工具 Hook / 沙箱 / 测试器 | 已完成：`tool_runtime.dart` pre/post Hook + `isPathAllowed()` 沙箱白名单 + `_runToolWrapped()` 统一包装 |
+| §3 A6 工具进度面板 / 后台命令 / 统计 | 已完成：`ToolStats` + `BackgroundTaskBoard` + `/api/advanced/tool-stats` / `/tasks`，前端统计与任务板 Tab |
+| §3 A7 深度搜索多轮与引用标注 | 已完成：`research_kit.dart` 多轮查询 / 去重编号 / `formatCitations()` / `citeInText()`；默认不伪造命中 |
+| §3 A9 记忆图谱 / 文档分块 / consolidation | 已完成：记忆空间、段落优先分块 + overlap、线索句抽取、按标题归一化合并、检索配置与空间过滤 |
+| §3 A10 辅助工具集（图表 / 日历 / AskUser / 配置分享 / 模板 / Git / 时间 / 模式注入） | 已完成：`research_kit.dart` 12 类辅助 + `/api/advanced/assist` 分派，分享串剔除密钥 |
+| 模型能力探测 / ETag 刷新判定 | 已完成：`parseETag()` / `shouldRefreshModels()` |
+| 角色绑定 UI 与高级设置承载页 | 已完成：`AdvancedScreen` 六 Tab + 顶栏入口 + 8 语独立词条 |
+
+**保留边界**：Skill / 插件在线市场、在线商店、生态分发永久排除；广播局域网、Key 轻量混淆、权限不瘦身维持既有决策。§6「评估后再定」的 B 类 7 项 + A/B 混合 3 项（Shizuku ADB 通道、悬浮窗、Tasker/Intent、蓝牙、SAF、前台服务保活、JS 运行时、PTY 会话、桌面小组件）仍需新增 Kotlin 原生通道，与「不转向原生 Agent 平台」路线冲突，**保持不实施**，不冒充完成。若需真正「全部完成」且包含这些项，须用户明确改路线或单独授权。
+
+---
+
 ## 六、每期统一验收口径
 
 沿用既有交付闭环，任何一期完成都必须满足：
