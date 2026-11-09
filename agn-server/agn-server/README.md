@@ -1,18 +1,18 @@
 # AGN Server
 
-AGN Studios 后端服务（v1.1.0）。
+AGN Studios 后端服务（**v1.4.24**，Dart / shelf，无 Rust / Cargo 依赖）。
 
 **两种运行方式：**
 1. **App 内嵌（自给自足）**：Flutter 端 `AgnApi.embeddedEnabled = true`（main.dart 默认开启），
    进程内直接启动本服务（仅 127.0.0.1 回环），数据持久化在 App 文档目录 `agn-data/`。
    APK 无需任何外部依赖即为完整可用的真实应用。
 2. **独立进程**：PC/其他设备上运行（0.0.0.0 对外），App 设置 → 后端 → 关闭「App 自带后端」并填地址。与前端 `agn-shell` 的 `AgnApi` **一一对应**：
-前端 Mock 里的每个方法在这里都有真实实现（REST + WebSocket），并带 JSON 文件持久化。
+   前端 Mock 里的每个方法在这里都有真实实现（REST + WebSocket），并带 JSON 文件持久化。
 
 ## 运行
 
 ```bash
-# 方式一：AOT 二进制（无依赖）
+# 方式一：AOT 二进制（无依赖，linux-x64）
 AGN_DATA=./data ./agn-server 11828
 
 # 方式二：源码运行
@@ -21,7 +21,9 @@ dart run bin/server.dart 11828
 ```
 
 - REST：`http://0.0.0.0:11828/api/*`
+- 对外网关：`http://0.0.0.0:11828/v1/*`（OpenAI 兼容 + Anthropic 互译）
 - WebSocket 聊天：`ws://0.0.0.0:11828/ws`
+- 内置迷你 WebUI：`http://0.0.0.0:11828/`
 - 数据目录：`./data/agn_data.json`（首次启动自动种子）
 
 ## 与前端的对应关系
@@ -45,26 +47,45 @@ dart run bin/server.dart 11828
 | 记忆库 CRUD | `GET/POST/DELETE /api/memories` |
 | `getSkills()` / 开关 | `GET /api/skills`、`PATCH /api/skills/{name}` |
 | `getStats()` | `GET /api/stats`、`POST /api/stats/reset` |
-| 终端命令 | `POST /api/terminal`（演示白名单 shell） |
+| 终端命令 | `POST /api/terminal`（工作区沙箱 shell） |
 | 策略 dry-run | `POST /api/strategy/dry-run` |
 | 调试器日志 | `GET /api/logs` |
+| MCP server 增删查 / 工具列表 / 手动调用 | `GET/POST/DELETE /api/mcp/servers`、`GET /api/mcp/tools`、`POST /api/mcp/call` |
+| MCP 工具级启用配置 | `GET/POST /api/mcp/config`（`disabled_tools`） |
 
 ## 前端接入
 
 设置 → 通用 → 后端：关闭「使用 App 自带后端」，填主机地址 + 端口即可。
-前端自动切换到远程模式：聊天走 WS（流式/思考/工具演示一致），会话/配置/Key 池/统计走 REST，
+前端自动切换到远程模式：聊天走 WS（流式/思考/工具一致），会话/配置/Key 池/统计走 REST，
 顶栏横幅绿=已连接、黄=连接中、红=断开。
 
 ## 结构
 
 ```
-bin/server.dart   入口（端口/数据目录/静态 WebUI 托管）
-lib/store.dart    存储层（种子数据 + JSON 持久化 + 统计）
-lib/api.dart      REST 路由（每个端点注释对应的前端方法）
-lib/chat.dart     WS 聊天（流式生成 / 工具演示 / usage 统计）
+bin/server.dart          入口（端口/数据目录/静态 WebUI 托管）
+lib/store.dart           存储层（原子写 + 损坏备份 + 深合并配置 + Key 轻量混淆）
+lib/api.dart             REST 路由
+lib/chat.dart            WS 聊天（流式生成 / 工具循环 / usage 统计）
+lib/bootstrap.dart       启动引导、鉴权 / CORS 中间件、MCP 路由、迷你 WebUI
+lib/llm.dart             Agent 主循环、工具声明与执行、上下文压缩、Skills/MCP 注入
+lib/gateway.dart         对外 OpenAI / Anthropic 网关
+lib/search_service.dart  联网搜索执行（ddg/bing/Tavily/Exa/Jina/Brave/SearXNG/custom）
+lib/web_scraper.dart     网页正文抓取
+lib/skill_md.dart        本地 SKILL.md frontmatter 解析
+lib/mcp_*.dart           MCP 协议 / 传输 / 客户端 / REST 管理
 ```
 
-## v1.1.0 新增
+## v1.4.24 新增
+
+- 联网搜索扩展至 8 家 provider（含 5 家 API 型）+ 网页正文抓取工具 `scrape_web`
+- 本地 Skills 协议：`skills/<name>/SKILL.md` frontmatter + 渐进加载 + `load_skill` 工具
+- MCP App 配置 UI 与按工具启用（`GET/POST /api/mcp/config`）
+- MCP stdio 的 Android 可执行前提探测：缺运行时时给出明确原因并建议改用远程 SSE
+- Termux 命令输出回传（写共享文件 + 轮询读回 stdout 与退出码）
+- 图片附件按文件魔数判定 MIME、进程内 base64 缓存（不再按扩展名猜、不再每轮重编码）
+- 迷你 WebUI 复用同一会话；根 README 与版本号统一为真实技术栈 / 1.4.24
+
+## v1.1.0 新增（历史）
 
 - 默认不再填充任何演示数据（记忆/Key/对话为空，开箱即干净）
 - `POST /api/files/upload?name=` 附件真实上传（存 workspace/uploads/）

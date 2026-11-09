@@ -131,6 +131,45 @@ abstract class McpTransport {
   }
 }
 
+/// v1.4.24 P0（复比报告 §4-1）：stdio 传输的 Android 可执行前提探测。
+///
+/// Android 单 APK 内不含 node / python / uvx / npx 等运行时；rootfs 安装器
+/// 只下载解压、不执行（installer.dart），Termux 通道输出不回传。因此手机上
+/// `Process.start(cmd, args)` 启动 stdio server 几乎必然失败，旧实现只会抛
+/// 一个笼统的「No such file or directory」，用户无从判断原因。
+///
+/// 本函数在 Android 上先探测 command 是否真的可执行，不可用时返回明确原因
+/// 与「请改用远程 SSE server」的建议；桌面 / 服务器（独立 dart 进程）直接
+/// 放行，保留原有行为，不影响既有 stdio e2e 测试。
+Future<({bool ok, String reason})> probeStdioRuntime(String command,
+    {bool? android}) async {
+  final isAndroid = android ?? Platform.isAndroid;
+  if (!isAndroid) return (ok: true, reason: '');
+  if (command.trim().isEmpty) {
+    return (ok: false, reason: 'stdio 未配置 command');
+  }
+  try {
+    // 用 sh -c 的参数位传递命令名，避免任何字符串拼接带来的注入风险。
+    final r = await Process.run(
+      'sh',
+      ['-c', 'command -v "\$1" 2>/dev/null', 'agn-probe', command],
+    ).timeout(const Duration(seconds: 3));
+    final found = r.exitCode == 0 && r.stdout.toString().trim().isNotEmpty;
+    if (found) return (ok: true, reason: '');
+    return (ok: false, reason: stdioUnavailableNote(command));
+  } catch (e) {
+    return (ok: false,
+        reason: '无法探测可执行运行时「$command」：$e。'
+            '${stdioUnavailableNote(command)}');
+  }
+}
+
+/// 纯函数：Android 上 stdio 不可用时的明确说明（供异常 / 日志 / 测试复用）。
+String stdioUnavailableNote(String command) =>
+    'Android 单 APK 内未找到可执行运行时「$command」——APK 不含 '
+    'node / python / uvx / npx，rootfs 仅解压不执行、Termux 通道输出不回传。'
+    'stdio 传输在手机上通常不可用，请改用远程 SSE server（transport=sse）。';
+
 /// stdio 传输：Process.start + stdout 按行解析，stderr 记日志。
 class StdioMcpTransport extends McpTransport {
   StdioMcpTransport(super.config, {super.timeout, super.logger});
@@ -144,6 +183,12 @@ class StdioMcpTransport extends McpTransport {
     final cmd = config.command;
     if (cmd == null || cmd.isEmpty) {
       throw ArgumentError('stdio transport 需要 command: ${config.name}');
+    }
+    // v1.4.24 P0：Android 上先探测可执行前提，缺失时给出明确原因，不再让
+    // Process.start 抛一个笼统的「No such file or directory」让用户无从判断。
+    final probe = await probeStdioRuntime(cmd);
+    if (!probe.ok) {
+      throw StateError('MCP stdio「${config.name}」不可用：${probe.reason}');
     }
     _process = await Process.start(cmd, config.args);
     final p = _process!;

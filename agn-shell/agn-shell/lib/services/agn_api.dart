@@ -208,6 +208,69 @@ class AgnApi {
     return r.body.isEmpty ? null : jsonDecode(r.body);
   }
 
+  // ===================== MCP 管理（v1.4.24） =====================
+  // /api/mcp/* 端点：增删查 server、列出工具、手动调用、工具级启用配置。
+  // 全部走 _ensure() + _http()，风格与上方数据方法一致；失败由调用方处理。
+
+  /// GET /api/mcp/servers —— 返回已配置 server 的原始配置列表。
+  /// 后端返回 `{servers: [...], ...}`，此处解包出 List。
+  Future<List<dynamic>> mcpServers() async {
+    _ensure();
+    final d = await _http('GET', '/api/mcp/servers') as Map<String, dynamic>;
+    return (d['servers'] as List?) ?? <dynamic>[];
+  }
+
+  /// POST /api/mcp/servers —— 添加 server，body 见后端契约。
+  Future<Map<String, dynamic>> mcpAddServer(Map<String, dynamic> body) async {
+    _ensure();
+    final d = await _http('POST', '/api/mcp/servers', body)
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// DELETE /api/mcp/servers/<name> —— 删除指定 server。
+  Future<Map<String, dynamic>> mcpRemoveServer(String name) async {
+    _ensure();
+    final d = await _http(
+            'DELETE', '/api/mcp/servers/${Uri.encodeComponent(name)}')
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// GET /api/mcp/tools —— OpenAI function 形状的 MCP 工具 schema 列表。
+  /// 后端返回 `{tools: [...], ...}`，此处解包出 List。
+  Future<List<dynamic>> mcpTools() async {
+    _ensure();
+    final d = await _http('GET', '/api/mcp/tools') as Map<String, dynamic>;
+    return (d['tools'] as List?) ?? <dynamic>[];
+  }
+
+  /// POST /api/mcp/call —— 手动调试工具调用。
+  Future<Map<String, dynamic>> mcpCallTool(
+      String name, Map<String, dynamic> arguments) async {
+    _ensure();
+    final d = await _http('POST', '/api/mcp/call', {
+      'name': name,
+      'arguments': arguments,
+    }) as Map<String, dynamic>;
+    return d;
+  }
+
+  /// GET /api/mcp/config —— 工具级启用配置，返回整个 map（含 disabled_tools）。
+  Future<Map<String, dynamic>> mcpGetConfig() async {
+    _ensure();
+    final d = await _http('GET', '/api/mcp/config') as Map<String, dynamic>;
+    return d;
+  }
+
+  /// POST /api/mcp/config —— 保存工具级启用配置。
+  Future<Map<String, dynamic>> mcpSetConfig(Map<String, dynamic> body) async {
+    _ensure();
+    final d = await _http('POST', '/api/mcp/config', body)
+        as Map<String, dynamic>;
+    return d;
+  }
+
   /// 远程会话 JSON → Conversation（服务端 camelCase → 模型字段）
   Conversation _convFromRemote(Map<String, dynamic> j) => Conversation(
         id: (j['id'] ?? '') as String,

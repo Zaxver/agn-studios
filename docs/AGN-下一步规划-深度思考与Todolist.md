@@ -233,6 +233,12 @@ _tick = Timer.periodic(const Duration(seconds: 1), (_) async {
 
 ---
 
+> **v1.4.24（用户上传《AGN-v1.4.23-复比-剩余差距.md》并「continue」）**：按报告 §6 优先级推进——**P0 三项全部落地**（MCP stdio 的 Android 可执行前提探测与明确降级、Termux 输出回传、根 README 改真实技术栈）；**P1 第一批四项**（8 家搜索 provider + 网页正文抓取、本地 Skills 协议 SKILL.md + frontmatter + 渐进加载、MCP App 配置 UI + 按工具启用）；顺手修 §4 的图片魔数 MIME / base64 缓存、迷你 WebUI 会话复用、版本号三处一致。4 子 agent 文件独占并行，主 agent 统一接线 / 版本 / 文档 / 构建 / 推送。🔴 市场类永久排除继续生效，本版 Skills 为纯本地文件协议、无任何在线安装 / 浏览 / 分发。
+>
+> **按报告 §6 留待后续**（不冒充已完成）：Provider 抽象层 + Responses / Anthropic / Gemini 原生上游 + 模型能力注册表（P1 第一批的协议层部分）、逐工具三档权限 / 工具进度与后台任务、消息 FTS / 收藏 / 文件夹、多模态输入与 PDF / DOCX 解析、完整 Web 端、WebDAV / S3 云同步、语言全量 8 语、角色级能力绑定 / Lorebook / Tavern PNG 导出、翻译页 / AskUser 等辅助工具、B 类原生 7 项。本文件「第 0 / 1 / 2 / 3 期全部完成」的结论不变；以上为复比报告新拆出的后续排期项，按 P1 第二批 → P2 顺序推进。
+
+---
+
 ## 六、每期统一验收口径
 
 沿用既有交付闭环，任何一期完成都必须满足：

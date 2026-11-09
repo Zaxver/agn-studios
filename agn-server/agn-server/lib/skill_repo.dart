@@ -7,7 +7,36 @@
 ///   一致，避免升级后工具突然全部失效）。
 library;
 
+import 'dart:io';
+
+import 'skill_md.dart';
 import 'store.dart';
+
+/// 本地文件 / 历史 store.skills 加载出的技能（渐进加载用）。
+/// [fromFile] 区分来源：同名去重时文件版优先于历史 store 条目。
+class LoadedSkill {
+  final String name;
+  final String desc;
+  final String prompt;
+  final String path;
+  final bool fromFile;
+
+  const LoadedSkill({
+    required this.name,
+    required this.desc,
+    required this.prompt,
+    required this.path,
+    required this.fromFile,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'desc': desc,
+        'prompt': prompt,
+        'path': path,
+        'fromFile': fromFile,
+      };
+}
 
 class SkillRepo {
   SkillRepo._();
@@ -131,4 +160,139 @@ class SkillRepo {
             'enabled': pluginEnabled(store, p['id'] as String),
           })
       .toList();
+
+  // ============ v1.4.24：本地 Skills 协议（渐进加载） ============
+
+  /// 扫描 <workspaceDir>/skills/ 下的本地技能文件，并兼容历史
+  /// store.skills（enabled == true 且 prompt 非空）。同名以文件版优先，
+  /// 结果按 name 排序。目录不存在/读失败一律吞异常并 [log]，绝不抛出。
+  static List<LoadedSkill> loadUserSkills({
+    required String workspaceDir,
+    required List<dynamic> storeSkills,
+    void Function(String msg)? log,
+  }) {
+    final fileSkills = <LoadedSkill>[];
+    final sep = Platform.pathSeparator;
+    final skillsDir = Directory('$workspaceDir${sep}skills');
+    try {
+      if (!skillsDir.existsSync()) {
+        log?.call('本地技能目录不存在：${skillsDir.path}');
+      } else {
+        final entities = skillsDir.listSync(followLinks: false)
+          ..sort((a, b) => a.path.compareTo(b.path));
+        for (final e in entities) {
+          if (e is Directory) {
+            final md = File('${e.path}${sep}SKILL.md');
+            if (!md.existsSync()) continue;
+            try {
+              final content = md.readAsStringSync();
+              final doc = parseSkillMd(content, sourcePath: md.path);
+              fileSkills.add(LoadedSkill(
+                name: doc.name,
+                desc: doc.description,
+                prompt: skillFullBody(doc),
+                path: md.path,
+                fromFile: true,
+              ));
+            } catch (err) {
+              log?.call('读取技能文件失败 ${md.path}: $err');
+            }
+          } else if (e is File) {
+            final lower = e.path.toLowerCase();
+            if (!lower.endsWith('.md') && !lower.endsWith('.txt')) continue;
+            try {
+              final content = e.readAsStringSync();
+              final doc = parseSkillMd(content, sourcePath: e.path);
+              final fileName = _baseNameNoExt(e.path);
+              fileSkills.add(LoadedSkill(
+                name: fileName.isNotEmpty ? fileName : doc.name,
+                desc: doc.description,
+                // 无 frontmatter → 全文作 prompt；有则拼装可注入正文
+                prompt: doc.frontmatter.isEmpty
+                    ? stripFrontmatter(content)
+                    : skillFullBody(doc),
+                path: e.path,
+                fromFile: true,
+              ));
+            } catch (err) {
+              log?.call('读取技能文件失败 ${e.path}: $err');
+            }
+          }
+        }
+      }
+    } catch (err) {
+      log?.call('扫描本地技能目录失败 ${skillsDir.path}: $err');
+    }
+
+    // 兼容历史 store.skills
+    final legacy = <LoadedSkill>[];
+    for (final raw in storeSkills) {
+      if (raw is! Map) continue;
+      if (raw['enabled'] != true) continue;
+      final p = raw['prompt'];
+      if (p == null || p.toString().trim().isEmpty) continue;
+      legacy.add(LoadedSkill(
+        name: (raw['name'] ?? '').toString(),
+        desc: (raw['desc'] ?? '').toString(),
+        prompt: p.toString(),
+        path: '',
+        fromFile: false,
+      ));
+    }
+
+    // 文件版优先：先放 fileSkills，putIfAbsent 保留先到者
+    final merged = <String, LoadedSkill>{};
+    for (final s in [...fileSkills, ...legacy]) {
+      merged.putIfAbsent(s.name, () => s);
+    }
+    return merged.values.toList()
+      ..sort((a, b) => a.name.compareTo(b.name));
+  }
+
+  /// 注入 system 的渐进加载索引（空列表返回 ''）。
+  static String progressiveIndex(List<LoadedSkill> skills) {
+    if (skills.isEmpty) return '';
+    final buf = StringBuffer('【可用本地技能（渐进加载）】\n');
+    for (final s in skills) {
+      buf.writeln(s.desc.isNotEmpty
+          ? '- «${s.name}»（${s.desc}）'
+          : '- «${s.name}»');
+    }
+    buf.write('需要某个技能的完整说明时，调用 load_skill 工具并传入技能名；'
+        '不要凭空猜测技能内容。');
+    return buf.toString();
+  }
+
+  /// 按名取技能完整正文：先精确匹配（大小写不敏感、trim），再模糊 contains；
+  /// 未命中返回 null。
+  static String? loadSkillBody(List<LoadedSkill> skills, String name) {
+    final q = name.trim().toLowerCase();
+    if (q.isEmpty) return null;
+    LoadedSkill? hit;
+    for (final s in skills) {
+      if (s.name.trim().toLowerCase() == q) {
+        hit = s;
+        break;
+      }
+    }
+    if (hit == null) {
+      for (final s in skills) {
+        final n = s.name.trim().toLowerCase();
+        if (n.contains(q) || q.contains(n)) {
+          hit = s;
+          break;
+        }
+      }
+    }
+    if (hit == null) return null;
+    return '以下是技能「${hit.name}」的完整说明：\n'
+        '«${hit.name}»\n\n${hit.prompt}';
+  }
+
+  static String _baseNameNoExt(String path) {
+    var base = path.split(RegExp(r'[\\/]')).last;
+    final dot = base.lastIndexOf('.');
+    if (dot > 0) base = base.substring(0, dot);
+    return base.trim();
+  }
 }

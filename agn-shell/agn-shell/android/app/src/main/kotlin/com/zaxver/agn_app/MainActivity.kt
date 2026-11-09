@@ -6,8 +6,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
+import java.io.File
 import com.rosan.dhizuku.api.Dhizuku
 import com.rosan.dhizuku.api.DhizukuRequestPermissionListener
 import rikka.shizuku.Shizuku
@@ -327,15 +329,31 @@ class MainActivity : FlutterActivity() {
     // ---------- Termux（RUN_COMMAND 协议） ----------
     // v1.4.12：返回 null=成功，否则返回具体失败原因（此前只返回 false，
     // "未安装"和"权限被拒"混在一起，无法定位）
-    private fun sendTermuxCommand(cmd: String): String? = try {
+    // v1.4.24：RUN_COMMAND 不回传 stdout，改为把输出重定向到公共下载目录的
+    // 共享文件，由 termux_read 轮询读回。前置条件：
+    //  - Termux 需先执行过 termux-setup-storage 才能写 /sdcard/Download；
+    //  - AGN 需存储读取权限（READ_EXTERNAL_STORAGE / READ_MEDIA_IMAGES）。
+    // 若写失败，AGN 侧轮询会一直 PENDING 并最终超时给出明确提示，
+    // 绝不伪装成「已拿到输出」。返回 null 仅表示「已成功转发」，不代表命令执行完。
+    // token 给默认空串，仅为兼容 setMethodCallHandler 旧的单参调用（文件其它部分不改）。
+    private fun sendTermuxCommand(cmd: String, token: String = ""): String? = try {
         if (!isAppInstalled("com.termux")) {
             "Termux 未安装：请先下载安装 Termux"
         } else {
+            val outDir = File(Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS), "agn_termux")
+            outDir.mkdirs()
+            val outFile = File(outDir, "$token.out")
+            val doneFile = File(outDir, "$token.done")
+            if (outFile.exists()) outFile.delete()
+            if (doneFile.exists()) doneFile.delete()
+            val wrapped = "$cmd > '${outFile.absolutePath}' 2>&1; " +
+                "printf '%s' \"${'$'}?\" > '${doneFile.absolutePath}'"
             val i = Intent("com.termux.RUN_COMMAND")
             i.setComponent(ComponentName("com.termux",
                 "com.termux.app.RunCommandService"))
             i.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
-            i.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-c", cmd))
+            i.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-c", wrapped))
             i.putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
             i.putExtra("com.termux.RUN_COMMAND_BACKGROUND", false)
             startService(i)
@@ -431,17 +449,36 @@ class MainActivity : FlutterActivity() {
                         else findAppByName(p)
                         Pair(if (ok) "已启动 $p" else "未找到应用 $p", ok)
                     }
-                    // v1.4.8：AI 终端命令转发 Termux（RUN_COMMAND 协议）——
-                    // 此前通道写好了但从未被调用（"termux 无法连接，似乎没做"）。
-                    // 协议限制：RUN_COMMAND 不回传输出，输出在 Termux 会话窗口内。
+                    // v1.4.24：RUN_COMMAND 不回传 stdout —— 改为「输出写共享文件 + 轮询读回」。
+                    // termux_exec 只负责转发并返回 token；主 agent 用该 token 轮询 termux_read。
                     "termux_exec" -> {
                         val cmd = args["command"]?.toString() ?: ""
                         if (cmd.isEmpty()) Pair("缺少 command", false)
                         else {
-                            val err = sendTermuxCommand(cmd)
-                            if (err == null)
-                                Pair("已转发 Termux 执行（输出请查看 Termux 会话窗口）", true)
+                            val token = "t" + System.currentTimeMillis().toString() +
+                                "_" + (java.util.Random().nextInt(9000) + 1000).toString()
+                            val err = sendTermuxCommand(cmd, token)
+                            if (err == null) Pair(token, true)
                             else Pair("Termux 转发失败：$err", false)
+                        }
+                    }
+                    "termux_read" -> {
+                        val tk = args["token"]?.toString() ?: ""
+                        if (tk.isEmpty()) Pair("缺少 token", false)
+                        else {
+                            try {
+                                val outDir = File(Environment.getExternalStoragePublicDirectory(
+                                    Environment.DIRECTORY_DOWNLOADS), "agn_termux")
+                                val doneFile = File(outDir, "$tk.done")
+                                val outFile = File(outDir, "$tk.out")
+                                if (doneFile.exists()) {
+                                    val code = doneFile.readText().trim()
+                                    val output = if (outFile.exists()) outFile.readText() else ""
+                                    Pair("exit=$code\n$output", true)
+                                } else Pair("__PENDING__", true)
+                            } catch (e: Exception) {
+                                Pair("读取输出失败: ${e.message}", false)
+                            }
                         }
                     }
                     "list_installed_apps" -> {

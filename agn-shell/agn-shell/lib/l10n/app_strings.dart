@@ -41,6 +41,7 @@ String trParams(String template, Map<String, Object?> params) {
 }
 
 const Map<String, String> _en = {
+  'MCP 配置': 'MCP Settings',
   ' · 输入 ¥{p0} · {p1}': ' · in ¥{p0} · {p1}',
   '+ 新建': '+ New',
   '1 · 用户 UA': '1 · User UA',
@@ -954,6 +955,7 @@ const Map<String, String> _en = {
 };
 
 const Map<String, String> _ja = {
+  'MCP 配置': 'MCP 設定',
   ' · 输入 ¥{p0} · {p1}': ' · 入力 ¥{p0} · {p1}',
   '+ 新建': '+ 新規作成',
   '1 · 用户 UA': '1 · ユーザーUA',

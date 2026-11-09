@@ -1,6 +1,6 @@
 name: agn_server
 description: AGN Studios 后端服务 —— REST + WS + JSON 持久化 + 终端/文件/LLM 代理
-version: 1.2.0
+version: 1.4.24
 environment:
   sdk: ^3.0.0
 dependencies:

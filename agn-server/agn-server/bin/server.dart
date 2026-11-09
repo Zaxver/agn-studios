@@ -18,7 +18,7 @@ Future<void> main(List<String> args) async {
 
   final bound = await AgnServer.start(
       dataDir: dataDir, port: port, webuiDir: webuiDir);
-  print('AGN Server v1.4.23');
+  print('AGN Server v1.4.24');
   print('  REST : http://0.0.0.0:$bound/api/health');
   print('  WS   : ws://0.0.0.0:$bound/ws');
   if (webuiDir != null) print('  WebUI: http://0.0.0.0:$bound/');

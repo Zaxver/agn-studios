@@ -1,12 +1,14 @@
 /// v1.4.23 链路核心纯函数集（二）：可配置搜索 provider + 失败可见。
 /// 纯 Dart SDK；本文件不发起网络请求（抓取由 llm.dart 完成），只负责
 /// provider 选择、URL 构造、结果解析与统一返回结构，便于独立测试。
+/// v1.4.24：新增 API 型搜索 provider（tavily/exa/jina/brave/searxng）的
+/// 请求规格构造与 JSON 解析；HTML 路径（ddg/bing/custom）行为保持不变。
 library;
 
 import 'dart:convert';
 
 /// 支持的搜索 provider。
-enum SearchProvider { ddg, bing, custom }
+enum SearchProvider { ddg, bing, tavily, exa, jina, brave, searxng, custom }
 
 /// 从配置值解析 provider，未知/空 → 默认 ddg。
 SearchProvider resolveSearchProvider(dynamic raw) {
@@ -15,6 +17,16 @@ SearchProvider resolveSearchProvider(dynamic raw) {
       return SearchProvider.bing;
     case 'custom':
       return SearchProvider.custom;
+    case 'tavily':
+      return SearchProvider.tavily;
+    case 'exa':
+      return SearchProvider.exa;
+    case 'jina':
+      return SearchProvider.jina;
+    case 'brave':
+      return SearchProvider.brave;
+    case 'searxng':
+      return SearchProvider.searxng;
     case 'ddg':
     default:
       return SearchProvider.ddg;
@@ -25,11 +37,17 @@ String searchProviderName(SearchProvider p) =>
     const <SearchProvider, String>{
       SearchProvider.ddg: 'ddg',
       SearchProvider.bing: 'bing',
+      SearchProvider.tavily: 'tavily',
+      SearchProvider.exa: 'exa',
+      SearchProvider.jina: 'jina',
+      SearchProvider.brave: 'brave',
+      SearchProvider.searxng: 'searxng',
       SearchProvider.custom: 'custom',
     }[p]!;
 
 /// 构造搜索请求 Uri。custom 用 [customEndpoint]（为空时退回 ddg 地址）；
 /// 支持 `{q}` 占位符，否则自动追加 `?q=` / `&q=`。
+/// API 型 provider 不走此 HTML 路径，统一兜底到 ddg 地址。
 Uri buildSearchUri(SearchProvider p, String query,
     {String customEndpoint = ''}) {
   final q = Uri.encodeQueryComponent(query);
@@ -47,6 +65,11 @@ Uri buildSearchUri(SearchProvider p, String query,
       final sep = ep.contains('?') ? '&' : '?';
       return Uri.parse('$ep$sep' 'q=$q');
     case SearchProvider.ddg:
+    case SearchProvider.tavily:
+    case SearchProvider.exa:
+    case SearchProvider.jina:
+    case SearchProvider.brave:
+    case SearchProvider.searxng:
       return Uri.parse('https://html.duckduckgo.com/html/?q=$q');
   }
 }
@@ -90,8 +113,113 @@ class SearchOutcome {
   }
 }
 
+// ───────── v1.4.24：API 型搜索请求规格 ─────────
+
+/// API 型搜索服务的请求规格（URL / 方法 / 头 / 请求体）。
+/// HTML 型 provider（ddg/bing/custom）由 [buildSearchUri] 走抓取路径，
+/// [buildApiSearchSpec] 对它们返回 null。
+class ApiSearchSpec {
+  final Uri uri;
+  final String method;
+  final Map<String, String> headers;
+  final String? body;
+  const ApiSearchSpec({
+    required this.uri,
+    required this.method,
+    this.headers = const <String, String>{},
+    this.body,
+  });
+}
+
+int _maxResults(dynamic raw) {
+  final n = raw is int ? raw : int.tryParse(raw.toString()) ?? 5;
+  if (n < 1) return 1;
+  if (n > 20) return 20;
+  return n;
+}
+
+/// 为 API 型 provider 构造请求规格；ddg/bing/custom 返回 null。
+/// `<n>` = cfg['max_results']，默认 5，clamp 1..20。
+ApiSearchSpec? buildApiSearchSpec(
+    SearchProvider p, String query, Map<String, dynamic> cfg) {
+  final apiKey = (cfg['api_key'] ?? '').toString();
+  final n = _maxResults(cfg['max_results']);
+  switch (p) {
+    case SearchProvider.tavily:
+      return ApiSearchSpec(
+        uri: Uri.parse('https://api.tavily.com/search'),
+        method: 'POST',
+        headers: <String, String>{
+          'content-type': 'application/json',
+          'Authorization': 'Bearer $apiKey',
+        },
+        body: jsonEncode(<String, dynamic>{
+          'query': query,
+          'max_results': n,
+          'search_depth': 'basic',
+        }),
+      );
+    case SearchProvider.exa:
+      return ApiSearchSpec(
+        uri: Uri.parse('https://api.exa.ai/search'),
+        method: 'POST',
+        headers: <String, String>{
+          'x-api-key': apiKey,
+          'content-type': 'application/json',
+        },
+        body: jsonEncode(<String, dynamic>{
+          'query': query,
+          'numResults': n,
+          'contents': <String, dynamic>{'text': true},
+        }),
+      );
+    case SearchProvider.jina:
+      return ApiSearchSpec(
+        uri: Uri.parse('https://s.jina.ai/${Uri.encodeComponent(query)}'),
+        method: 'GET',
+        headers: <String, String>{
+          if (apiKey.isNotEmpty) 'Authorization': 'Bearer $apiKey',
+          'Accept': 'application/json',
+        },
+      );
+    case SearchProvider.brave:
+      return ApiSearchSpec(
+        uri: Uri.parse('https://api.search.brave.com/res/v1/web/search'
+            '?q=${Uri.encodeQueryComponent(query)}&count=$n'),
+        method: 'GET',
+        headers: <String, String>{
+          'X-Subscription-Token': apiKey,
+          'Accept': 'application/json',
+        },
+      );
+    case SearchProvider.searxng:
+      final ep = (cfg['custom_endpoint'] ?? '').toString().trim();
+      final base = ep.isEmpty ? 'https://searx.be/search' : ep;
+      final q = Uri.encodeQueryComponent(query);
+      final String url;
+      if (base.contains('{q}')) {
+        url = base.replaceAll('{q}', q);
+      } else {
+        final sep = base.contains('?') ? '&' : '?';
+        url = '$base${sep}q=$q&format=json';
+      }
+      return ApiSearchSpec(
+        uri: Uri.parse(url),
+        method: 'GET',
+        headers: const <String, String>{'Accept': 'application/json'},
+      );
+    case SearchProvider.ddg:
+    case SearchProvider.bing:
+    case SearchProvider.custom:
+      return null;
+  }
+}
+
 /// 解析 provider 返回的 HTML/JSON 为统一结果。
-List<SearchHit> parseSearchResults(SearchProvider p, String body) {
+/// 旧 HTML provider（ddg/bing/custom）行为不变；新 API provider 解析 JSON，
+/// 最多 [maxResults] 条。
+List<SearchHit> parseSearchResults(SearchProvider p, String body,
+    {int maxResults = 5}) {
   switch (p) {
     case SearchProvider.bing:
       return _parseBing(body);
@@ -99,6 +227,81 @@ List<SearchHit> parseSearchResults(SearchProvider p, String body) {
       return _parseCustom(body);
     case SearchProvider.ddg:
       return _parseDdg(body);
+    case SearchProvider.tavily:
+      return _parseJsonHits(body, maxResults,
+          root: 'results', title: 'title', url: 'url', content: 'content');
+    case SearchProvider.exa:
+      return _parseJsonHits(body, maxResults,
+          root: 'results', title: 'title', url: 'url', content: 'text');
+    case SearchProvider.jina:
+      return _parseJina(body, maxResults);
+    case SearchProvider.brave:
+      return _parseJsonHits(body, maxResults,
+          root: 'web.results',
+          title: 'title',
+          url: 'url',
+          content: 'description');
+    case SearchProvider.searxng:
+      return _parseJsonHits(body, maxResults,
+          root: 'results', title: 'title', url: 'url', content: 'content');
+  }
+}
+
+/// 按 `.` 分隔的 JSON 路径取列表，并映射为 [SearchHit]。
+List<SearchHit> _parseJsonHits(String body, int maxResults,
+    {required String root,
+    required String title,
+    required String url,
+    required String content}) {
+  try {
+    dynamic node = jsonDecode(body);
+    for (final key in root.split('.')) {
+      if (node is! Map) return const <SearchHit>[];
+      node = node[key];
+    }
+    if (node is! List) return const <SearchHit>[];
+    return <SearchHit>[
+      for (final e in node.take(maxResults))
+        if (e is Map)
+          SearchHit(
+            title: (e[title] ?? '').toString(),
+            snippet: (e[content] ?? '').toString(),
+            url: (e[url] ?? '').toString(),
+          ),
+    ];
+  } catch (_) {
+    return const <SearchHit>[];
+  }
+}
+
+List<SearchHit> _textLines(String body, int maxResults) => <SearchHit>[
+      for (final l in body
+          .split('\n')
+          .where((l) => l.trim().isNotEmpty)
+          .take(maxResults))
+        SearchHit(title: l.trim()),
+    ];
+
+List<SearchHit> _parseJina(String body, int maxResults) {
+  final t = body.trimLeft();
+  if (!t.startsWith('{') && !t.startsWith('[')) {
+    return _textLines(body, maxResults);
+  }
+  try {
+    final j = jsonDecode(body);
+    final list = j is Map ? j['data'] : (j is List ? j : null);
+    if (list is! List) return _textLines(body, maxResults);
+    return <SearchHit>[
+      for (final e in list.take(maxResults))
+        if (e is Map)
+          SearchHit(
+            title: (e['title'] ?? '').toString(),
+            snippet: (e['content'] ?? '').toString(),
+            url: (e['url'] ?? '').toString(),
+          ),
+    ];
+  } catch (_) {
+    return _textLines(body, maxResults);
   }
 }
 
@@ -179,6 +382,7 @@ SearchOutcome makeSearchOutcome(
   required int statusCode,
   required bool failVisible,
   String? networkError,
+  int maxResults = 5,
 }) {
   if (networkError != null) {
     return SearchOutcome(error: networkError, failVisible: failVisible);
@@ -188,7 +392,7 @@ SearchOutcome makeSearchOutcome(
         error: 'HTTP $statusCode（搜索服务返回非成功状态）',
         failVisible: failVisible);
   }
-  final hits = parseSearchResults(provider, body);
+  final hits = parseSearchResults(provider, body, maxResults: maxResults);
   if (hits.isEmpty) {
     return SearchOutcome(
       error: '未解析到搜索结果（页面结构可能已变化或服务不可用）',

@@ -13,10 +13,11 @@ import 'package:archive/archive_io.dart';
 
 import 'ids.dart';
 import 'memory_rank.dart';
-import 'search_providers.dart';
+import 'search_service.dart';
 import 'skill_repo.dart';
 import 'store.dart';
 import 'token_estimator.dart';
+import 'web_scraper.dart';
 
 /// v1.4.1：安全取 config 嵌套 map——defaultConfig 的嵌套字面量推断为
 /// Map<String, Object>，const {} 为 Map<dynamic, dynamic>，直接
@@ -334,16 +335,25 @@ class LlmService {
           ? '【联网搜索】已启用：回答前可参考搜索结果，并注明来源。'
           : '【联网搜索】用户请求了搜索，但搜索技能当前被禁用，请如实告知无法联网。');
     }
-    // v1.4.11：技能注入（Skills 页从仓库/本地文件/URL 加载，开启后生效）。
-    // 注意：只注入用户自行加载的技能正文——不带任何"我是××"式的角色
-    // 自述提示词，模型人设完全由角色卡/系统提示词控制。
-    final onSkills = store.skills
+    // v1.4.24：本地 Skills 协议（SKILL.md + frontmatter + 渐进加载）。
+    // 工作区 skills/<name>/SKILL.md 只把「名字 + 描述」索引注入 system，
+    // 模型需要全文时调用 load_skill 工具按需取回，避免整段提示词包占满上下文。
+    // 历史 store.skills 条目仍全文注入（升级前已开启的技能零回归）。
+    // 不带任何「我是××」式角色自述，人设完全由角色卡/系统提示词控制。
+    final loaded = SkillRepo.loadUserSkills(
+      workspaceDir: workspaceDir,
+      storeSkills: store.skills,
+    );
+    final fileSkills = loaded.where((s) => s.fromFile).toList();
+    final index = SkillRepo.progressiveIndex(fileSkills);
+    if (index.isNotEmpty) parts.add(index);
+    final legacy = store.skills
         .where((s) =>
             s['enabled'] == true &&
             (s['prompt'] ?? '').toString().trim().isNotEmpty)
         .toList();
-    if (onSkills.isNotEmpty) {
-      parts.add('【已启用技能】\n${onSkills.map((s) => '«${s['name']}»'
+    if (legacy.isNotEmpty) {
+      parts.add('【已启用技能（旧格式全文）】\n${legacy.map((s) => '«${s['name']}»'
           '${(s['desc'] ?? '').toString().isNotEmpty ? '（${s['desc']}）' : ''}\n'
           '${s['prompt']}').join('\n\n')}');
     }
@@ -415,8 +425,8 @@ class LlmService {
     return null;
   }
 
-  /// v1.4.23：可配置搜索 provider + 失败可见（不再静默返回空）。
-  /// web-search 技能被禁用时直接返回空（权限页真实生效）。
+  /// v1.4.24：联网搜索委托 search_service.performSearch（8 家 provider，
+  /// 含 5 家 API 型 + 失败可见）；本层只负责技能门控、配置读取与失败事件回传。
   Future<String> webSearch(String query,
       {void Function(Map<String, dynamic>)? onEvent}) async {
     if (!_skillOn('web-search')) {
@@ -424,33 +434,23 @@ class LlmService {
       return '';
     }
     final sc = _cfgMap(store.config['search']);
-    final provider = resolveSearchProvider(sc['provider']);
-    final customEndpoint = (sc['custom_endpoint'] ?? '').toString();
     final failVisible = (sc['fail_visible'] ?? true) == true;
-    late final SearchOutcome outcome;
-    try {
-      final uri =
-          buildSearchUri(provider, query, customEndpoint: customEndpoint);
-      final req = await _http.getUrl(uri);
-      req.headers.set('user-agent', 'Mozilla/5.0 (AGN-Server)');
-      final res = await req.close().timeout(const Duration(seconds: 6));
-      final body = await res.transform(utf8.decoder).join();
-      outcome = makeSearchOutcome(provider, body,
-          statusCode: res.statusCode, failVisible: failVisible);
-    } catch (e) {
-      outcome = makeSearchOutcome(provider, '',
-          statusCode: 0,
-          failVisible: failVisible,
-          networkError: '网络请求失败: $e');
-    }
+    final maxResults =
+        (int.tryParse((sc['max_results'] ?? 5).toString()) ?? 5)
+            .clamp(1, 20)
+            .toInt();
+    final outcome = await performSearch(
+      query: query,
+      searchCfg: sc,
+      maxResults: maxResults,
+    );
     if (outcome.ok) {
       store.log('info', 'search',
-          '搜索「$query」[${searchProviderName(provider)}] → ${outcome.hits.length} 条结果');
+          '搜索「$query」→ ${outcome.hits.length} 条结果');
       return outcome.toVisibleText();
     }
     // 失败绝不静默吞掉：记日志 + 按 search.fail_visible 把原因作为可见文本/status 回传。
-    store.log('warn', 'search',
-        '搜索失败[${searchProviderName(provider)}]: ${outcome.error}');
+    store.log('warn', 'search', '搜索失败: ${outcome.error}');
     final visible = outcome.toVisibleText();
     if (failVisible && visible.isNotEmpty) {
       onEvent?.call(<String, dynamic>{
@@ -1296,20 +1296,67 @@ class LlmService {
     }
   }
 
+  /// v1.4.24 §4-3：图片附件 base64 进程内缓存（key = path|size|mtime），
+  /// 避免多轮对话每轮重编码大图；文件变更（大小/修改时间）自动失效。
+  final Map<String, String> _imageB64Cache = <String, String>{};
+
+  /// v1.4.24 §4-3：按文件魔数判定图片 MIME，不再靠扩展名猜（旧实现
+  /// 遇到不规范扩展名会被上游拒收，且非图片伪装成图片扩展名会误注入）。
+  /// 返回 null 表示不是受支持的图片格式（走文本附件注入）。
+  String? _imageMime(File f) {
+    try {
+      final r = f.openSync();
+      final b = r.readSync(12);
+      r.closeSync();
+      bool has(List<int> sig) {
+        if (b.length < sig.length) return false;
+        for (var i = 0; i < sig.length; i++) {
+          if (b[i] != sig[i]) return false;
+        }
+        return true;
+      }
+
+      if (has(const [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])) {
+        return 'image/png';
+      }
+      if (has(const [0xFF, 0xD8, 0xFF])) return 'image/jpeg';
+      if (has(const [0x47, 0x49, 0x46, 0x38])) return 'image/gif';
+      if (b.length >= 12 &&
+          String.fromCharCodes(b.sublist(0, 4)) == 'RIFF' &&
+          String.fromCharCodes(b.sublist(8, 12)) == 'WEBP') {
+        return 'image/webp';
+      }
+      if (has(const [0x42, 0x4D])) return 'image/bmp';
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _cachedB64(File f) {
+    final st = f.statSync();
+    final key = '${f.path}|${st.size}|${st.modified.millisecondsSinceEpoch}';
+    final hit = _imageB64Cache[key];
+    if (hit != null) return hit;
+    final v = base64Encode(f.readAsBytesSync());
+    if (_imageB64Cache.length > 32) _imageB64Cache.clear();
+    _imageB64Cache[key] = v;
+    return v;
+  }
+
   /// 用户消息内容：文本注入 + 图片走 OpenAI vision parts
   dynamic _userContent(
       String content, String searchCtx, List<String> attachments) {
     final textBuf = StringBuffer();
     if (searchCtx.isNotEmpty) textBuf.write('【搜索结果】\n$searchCtx\n\n');
     textBuf.write(content);
-    final images = <String>[];
+    final images = <File>[];
     final texts = <String>[];
     for (final a in attachments) {
       final f = File('$workspaceDir/uploads/$a');
       if (!f.existsSync()) continue;
-      final ext = a.split('.').last.toLowerCase();
-      if (['png', 'jpg', 'jpeg', 'webp', 'gif'].contains(ext)) {
-        images.add(a);
+      if (_imageMime(f) != null) {
+        images.add(f);
       } else {
         final c = f.readAsStringSync();
         texts.add('【附件：$a】\n${c.length > 8000 ? c.substring(0, 8000) : c}');
@@ -1322,12 +1369,12 @@ class LlmService {
     // OpenAI vision 格式
     return [
       {'type': 'text', 'text': textBuf.toString()},
-      for (final img in images)
+      for (final f in images)
         {
           'type': 'image_url',
           'image_url': {
-            'url': 'data:image/${img.split('.').last};base64,'
-                '${base64Encode(File('$workspaceDir/uploads/$img').readAsBytesSync())}',
+            'url': 'data:${_imageMime(f) ?? 'image/png'};base64,'
+                '${_cachedB64(f)}',
           },
         },
     ];
@@ -1583,6 +1630,15 @@ class LlmService {
         'x1': {'type': 'integer'}, 'y1': {'type': 'integer'},
         'x2': {'type': 'integer'}, 'y2': {'type': 'integer'},
       }, req: ['x1', 'y1', 'x2', 'y2']),
+      // v1.4.24：本地 Skills 渐进加载 + 网页正文抓取（纯 Dart，不依赖原生能力）
+      fn('load_skill', '按需加载某个本地技能的完整说明（SKILL.md 正文）。'
+          '需要使用某技能时先调用本工具取回全文，再按其中步骤执行。', {
+        'name': {'type': 'string', 'description': '技能名，见【可用本地技能（渐进加载）】索引'}
+      }, req: ['name']),
+      fn('scrape_web', '抓取指定网页的正文文本（自动去除脚本/样式/导航），用于阅读搜索结果原文', {
+        'url': {'type': 'string', 'description': 'http/https 网页地址'},
+        'max_chars': {'type': 'integer', 'description': '最多返回字符数，默认 12000'},
+      }, req: ['url']),
       // MCP_HOOK：主 agent 注入的动态工具（mcpDynamicTools）在此拼接。
       ...mcpDynamicTools,
     ];
@@ -1745,18 +1801,56 @@ class LlmService {
             } catch (_) {}
           }
 
-          // —— Termux 模式：经前端 RUN_COMMAND 转发（协议限制：拿不到输出，
-          //    输出在 Termux 会话窗口内）——
+          // —— v1.4.24 P0-②：Termux 模式输出回传 ——
+          // RUN_COMMAND 协议本身不回传 stdout，改为「命令输出重定向到共享
+          // 文件 + 桥接轮询读回」：termux_exec 返回 token，随后反复调用
+          // termux_read 直到 .done 出现（或超时），拿到真实输出与退出码。
+          // 前置条件：Termux 执行过 termux-setup-storage、AGN 有存储读取权限；
+          // 未满足时轮询会超时并给出明确说明，不再假装命令已成功。
           if (terminalMode == 'termux') {
             final r = await _bridgeTool('termux_exec', {'command': cmd});
-            final ok = r['success'] == true;
-            final note = ok
-                ? '已转发 Termux 执行（RUN_COMMAND 协议不回传输出，'
-                    '请在 Termux 会话窗口查看结果）'
-                : 'Termux 转发失败：${r['output'] ?? '未知原因'}'
-                    '（检查 Termux 已安装且 allow-external-apps=true）';
-            logTerm(note);
-            return {'success': ok, 'output': note};
+            if (r['success'] != true) {
+              final note = 'Termux 转发失败：${r['output'] ?? '未知原因'}'
+                  '（检查 Termux 已安装且 allow-external-apps=true）';
+              logTerm(note);
+              return {'success': false, 'output': note};
+            }
+            final token = (r['output'] ?? '').toString();
+            if (token.isEmpty) {
+              final note = 'Termux 未返回输出令牌，无法读取命令结果';
+              logTerm(note);
+              return {'success': false, 'output': note};
+            }
+            final deadline = DateTime.now().add(Duration(seconds: t));
+            var pending = true;
+            var last = '';
+            while (DateTime.now().isBefore(deadline)) {
+              final read = await _bridgeTool('termux_read', {'token': token});
+              final out = (read['output'] ?? '').toString();
+              if (read['success'] != true) {
+                final note = '读取 Termux 输出失败：$out';
+                logTerm(note);
+                return {'success': false, 'output': note};
+              }
+              if (out != '__PENDING__') {
+                last = out;
+                pending = false;
+                break;
+              }
+              await Future<void>.delayed(const Duration(milliseconds: 350));
+            }
+            if (pending) {
+              final note = 'Termux 命令在 ${t}s 内未回传输出。'
+                  '请确认 Termux 已执行过 termux-setup-storage（允许写 /sdcard/Download）、'
+                  'AGN 已授予存储读取权限，且命令本身能在 Termux 内结束。';
+              logTerm(note);
+              return {'success': false, 'output': note};
+            }
+            logTerm(last);
+            return {
+              'success': true,
+              'output': last.isEmpty ? '（命令无输出）' : last,
+            };
           }
 
           // —— 内置模式：服务端进程内执行（工作区沙箱）——
@@ -2131,6 +2225,34 @@ class LlmService {
           final c = store.convById((args['conv_id'] ?? '').toString());
           if (c == null) return {'success': false, 'output': '会话不存在'};
           return {'success': true, 'output': '已切换到「${c['title']}」', '_event': {'type': 'switch_conv', 'conversation_id': c['id']}};
+        // v1.4.24：Skills 渐进加载 + 网页正文抓取
+        case 'load_skill':
+          final loaded = SkillRepo.loadUserSkills(
+            workspaceDir: workspaceDir,
+            storeSkills: store.skills,
+          );
+          final body = SkillRepo.loadSkillBody(
+              loaded, (args['name'] ?? '').toString());
+          if (body == null) {
+            return {
+              'success': false,
+              'output': '未找到技能「${args['name']}」。'
+                  '可用技能见 system 中的【可用本地技能（渐进加载）】索引。',
+            };
+          }
+          return {'success': true, 'output': body};
+        case 'scrape_web':
+          final url = (args['url'] ?? '').toString();
+          if (url.isEmpty) return {'success': false, 'output': '缺少 url'};
+          final mc = (int.tryParse((args['max_chars'] ?? 12000).toString()) ??
+                  12000)
+              .clamp(500, 50000)
+              .toInt();
+          final scraped = await scrapeWebPage(url, maxChars: mc);
+          return {
+            'success': scraped.ok,
+            'output': scraped.toVisibleText(),
+          };
         default:
           // v1.4.23 MCP_HOOK：未知工具优先交给已注入的 MCP 调用回调。
           final invoker = mcpToolInvoker;

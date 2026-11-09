@@ -1,6 +1,6 @@
 # AGN Studios — 项目交付包（Handoff）
 
-**版本：v1.4.23 ｜ 交接日期：2026-11-07 ｜ 平台：Android (arm64) + 服务端全平台**
+**版本：v1.4.24 ｜ 交接日期：2026-11-09 ｜ 平台：Android (arm64) + 服务端全平台**
 
 ---
 
@@ -15,7 +15,7 @@
 | `AGN_GITLAB_TOKEN=… python3 tools/agn_gitlab_push.py upload 1.4.13 …` | 只上传资产（可后台预热，已上传自动跳过） |
 | `python3 tools/agn_gitlab_push.py sync` | 把 `src/` 源码同步进 git 副本、commit、push main |
 | `python3 tools/agn_gitlab_push.py release 1.4.13 …` | 建 tag + Release（资产未传会自动先传） |
-| **`python3 tools/agn_gitlab_push.py publish 1.4.23 --notes "…"`** | **以后每版交付用这一条：sync + 单版本 Release 一键完成** |
+| **`python3 tools/agn_gitlab_push.py publish 1.4.24 --notes "…"`** | **以后每版交付用这一条：sync + 单版本 Release 一键完成** |
 
 凭据从环境变量 `AGN_GITLAB_TOKEN` 或 `~/.agn_gitlab_token` 读取。Tag 基于 `main` HEAD，Release 名 `AGN Studios vX.Y.Z`，Assets 同时附 APK 与源码 zip（浏览器链接 + API 链接）。脚本自身随 `sync` 进仓库 `tools/`，从仓库也能推送。
 
@@ -26,6 +26,64 @@
 - v1.4.13~v1.4.20 共 8 个积压版本 tag + Release 全部创建（v1.4.14 遇一次 GitLab 500，脚本自动重试成功）；`publish 1.4.21` 完成闭环验证；**`publish 1.4.22` 再次验证自动推送**（sync 15 文件变更 → 上传 APK 75.9MB + 源码 zip → 建 tag/Release）。以后每版交付末尾固定执行，无需再提醒。
 - **GitLab 现有 22 个 tag、22 个 Release**（v1.1.0 … v1.4.23）；每个版本 Assets 同时附 APK 与源码 zip 的浏览器链接 + API 链接。清单见 `/workspace/AGN-Studios-GitLab-发布清单.md`。
 - **如实标注**：v1.4.13~v1.4.21 这 9 个 tag 均基于 main HEAD `fca9368`（v1.4.21 源码快照），因本地未留存中间源码提交，**其精确源码以对应 Release 的 `AGN-source-vX.Y.Z.zip` 为准**；v1.4.22 起 tag 基于真实源码提交 `6d86f8d`，与该版源码一致。
+
+---
+
+## 二五、v1.4.24 变更记录（按《复比-剩余差距》P0 + P1 第一批，4 子 agent 并行）
+
+> 触发：用户上传《AGN-v1.4.23-复比-剩余差距.md》并「continue with the markdown file」。该报告逐项回查 v1.4.23 源码、过滤已指定排除边界后列出 76 项差距与 P0/P1/P2 优先级。本版按 §6 **P0 全部（3 项）+ P1 第一批（4 项）**施工，并顺手修掉 §4 的 3 个残留小缺陷；**P1 第二批（逐工具三档权限 / 消息 FTS / 多模态输入）、P2（完整 Web 端 / 云同步 / 语言全量 / 角色级绑定 / 翻译页）与 B 类原生项按优先级留下一轮**，如实标注，不冒充已完成。
+> 🔴 **Skill 市场 / 插件市场 / 任何在线市场商店继续永久排除**。本版 Skills 协议是纯本地文件协议（`SKILL.md`），MCP 配置是本地会话，无任何在线安装 / 浏览 / 分发。广播局域网、权限、Key 混淆、签名按 v1.4.22 决策维持不变。
+
+### 文件独占矩阵（4 子 agent 并行，主 agent 统一接线）
+
+| Agent | 独占文件 | 交付 |
+|---|---|---|
+| A · 后端搜索 | `search_providers.dart` / `search_service.dart`(新) / `web_scraper.dart`(新) / `test/search_v1424_test.dart`(新) | 8 家 provider（+ Tavily / Exa / Jina / Brave / SearXNG 5 家 API 型）、HTTP 执行封装、网页正文抓取；30 条单测 |
+| B · 后端 Skills | `skill_md.dart`(新) / `skill_repo.dart` / `test/skill_md_test.dart`(新) | SKILL.md frontmatter 解析、工作区扫描、渐进索引、load_skill 命中；23 条单测 |
+| C · 前端 MCP UI | `mcp_screen.dart`(新) / `agn_api.dart`(增量) / `app_strings_extra.dart`(增量) | server 增删、按工具启用、stdio 平台限制如实标注、多语词条 |
+| D · Kotlin 桥 | `MainActivity.kt` | Termux 输出重定向共享目录 + `termux_read` 轮询读回 stdout / 退出码 |
+| 主 agent | `llm.dart` / `bootstrap.dart` / `mcp_api.dart` / `mcp_transport.dart` / `api.dart` / `bin/server.dart` / 两个 pubspec / 三份 README / 文档 / 测试 / 构建 / 推送 | 接线 + P0 + 版本 + 文档 + 交付 |
+
+### P0 三项（报告 §6，全部落地）
+
+| # | 项 | 实现 | 验证 |
+|---|---|---|---|
+| ① | MCP stdio 的 Android 可执行前提 | `mcp_transport.dart` 新增 `probeStdioRuntime()`（Android 分支用 `sh -c 'command -v "$1"'` 探测，`android:` 可注入便于测试），缺失运行时抛明确 `StateError`，说明「APK 不含 node/python/uvx/npx、rootfs 仅解压不执行、Termux 输出不回传，请改用远程 SSE server」；桌面 / 服务器直接放行，既有 stdio e2e 零回归；`addServer` 的 502 原样透出该说明；前端 MCP 页固定展示平台提示 | `v1424_regression_test.dart` 4 条 |
+| ② | Termux 命令输出回传 | Kotlin：命令包装为 `> <token>.out 2>&1; printf '%s' "$?" > <token>.done`，写 `/sdcard/Download/agn_termux/`；`termux_exec` 返回 token，新增 `termux_read` 未完成回 `__PENDING__`、完成回 `exit=<code>\n<stdout>`。Dart：`llm.dart` 的 termux 分支按 350ms 轮询至 `.done` 或超时，拿真实 stdout；前置条件（termux-setup-storage / 存储权限）在注释与超时文案里如实写明，不再假装成功 | Kotlin 语法自检 + Dart 逻辑回归 |
+| ③ | 根 README 与实际技术栈不符 | 仓库根 `README.md` 全文重写：Flutter/Dart + shelf、单 APK、minSdk 33 / arm64、linux-x64 AOT、JSON 持久化、GitLab 唯一入口；删除 Rust/Cargo、`agn serve`、Linux/Windows x86、Android 8+ 等不实描述；补「已确认不做」边界 | 人工核对 |
+
+### P1 第一批（4 项）
+
+| # | 项 | 实现 |
+|---|---|---|
+| ④ | API 型搜索 + 网页正文抓取 | `SearchProvider` 扩至 8 值；`buildApiSearchSpec` 构造 Tavily / Exa / Jina / Brave / SearXNG 的 URL / method / headers / body；`performSearch` 用 `dart:io HttpClient` 统一执行（8s 超时、异常转 networkError、保留 `fail_visible`）；`llm.webSearch` 改为委托；新增 `scrape_web` 工具调 `scrapeWebPage`（去 script/style/nav、抽 title、实体解码、截断 12000 字） |
+| ⑤ | 本地 Skills 协议（非市场） | `skill_md.dart` 解析 `---` frontmatter（name / description / 多行块）；`SkillRepo.loadUserSkills` 扫描 `<workspace>/skills/<name>/SKILL.md` 与 `*.md` / `*.txt` 并兼容历史 `store.skills`；system 只注入 `progressiveIndex`（名字 + 描述），模型按需调 `load_skill` 取全文；历史条目仍全文注入，零回归 |
+| ⑥ | MCP App 配置 UI + 按工具启用 | 新建 `McpScreen`：server 增删 / 工具列表 / 按工具 Switch；后端 `mcp_api.dart` 新增 `GET/POST /api/mcp/config`（`disabled_tools` 持久化到 `store.config['mcp']`、`init()` 恢复、`_inject()` 按名过滤注入 llm 的 schema）；`bootstrap.dart` 挂两条路由 |
+| ⑦ | （并入 ⑥）stdio 平台标注 | MCP 页 stdio 表单固定提示，见 P0-① |
+
+### §4 残留小缺陷顺手修
+
+| # | 缺陷 | 修复 |
+|---|---|---|
+| 3 | 图片全量 base64 + 扩展名猜 MIME | `llm._userContent` 改按文件魔数判 PNG / JPEG / GIF / WEBP / BMP，非图片走文本注入；新增 `_imageB64Cache`（key = path + size + mtime，上限 32 条），多轮对话不再每轮重编码 |
+| 4 | 迷你 WebUI 每次新建会话 | `_miniWebUi` 记住 `convId` 复用同一会话，新增「新会话」按钮；`.ai` 气泡 `white-space:pre-wrap` 保留换行 |
+| 11/12/13 | README 不实、版本号三处不一致、参照旧版标注 | 根 README 重写；`agn-server/pubspec.yaml 1.2.0→1.4.24`、`agn-server/README.md v1.1.0→1.4.24`、`api.dart health→1.4.24`、`bootstrap.dart` 启动日志→1.4.24、`bin/server.dart` 打印→1.4.24、`agn-shell/pubspec.yaml 1.4.23+31→1.4.24+32` |
+
+### 测试与交付矩阵
+
+| 项 | 结果 |
+|---|---|
+| 后端 `dart analyze` | 0 issue |
+| 后端 `dart test` | **199/199**（新增 30 搜索 + 23 Skills + 13 主 agent 接线回归） |
+| 前端 `flutter analyze` / `flutter test` | 见本节末尾「前端验收」补记 |
+| Mock `--selftest` | 22/22 |
+| AOT 冒烟 | health `1.4.24`；`/api/mcp/config`、`/api/mcp/servers`、`/api/mcp/tools` 均 200；WebUI `convId` 会话复用 + 新会话按钮 |
+| APK / 源码包 | 见本节末尾「交付物」补记 |
+| GitLab 自动推送 | 见本节末尾「推送」补记 |
+
+### 明确留待下一轮（不冒充已完成）
+
+Provider 抽象层 + Responses / Anthropic / Gemini 原生上游 + 模型能力注册表（§3 A1 #1-14）、逐工具三档权限持久化 / 工具进度与后台任务（#26-33）、消息 FTS / 收藏 / 文件夹（#18-19）、多模态输入与 PDF / DOCX 解析（#15-17）、完整 Web 端、WebDAV / S3 云同步、语言全量 8 语、角色级能力绑定 / Lorebook / Tavern PNG 导出、翻译页 / AskUser 等辅助工具、7 项 B 类原生能力。按报告 §6 的 P1 第二批 → P2 顺序推进。
 
 ---
 

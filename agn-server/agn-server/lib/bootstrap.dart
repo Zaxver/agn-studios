@@ -66,6 +66,9 @@ class AgnServer {
     root.delete('/api/mcp/servers/<name>', mcp.removeServer);
     root.get('/api/mcp/tools', mcp.listTools);
     root.post('/api/mcp/call', mcp.callTool);
+    // v1.4.24：工具级启用配置（按 server / 按工具启用，App MCP 配置页消费）
+    root.get('/api/mcp/config', mcp.getConfig);
+    root.post('/api/mcp/config', mcp.setConfig);
     root.mount('/api/', api.router.call);
     root.mount('/api/', ExecService(store, workspaceDir).router.call);
     root.mount('/ws', chat.handler.call);
@@ -123,7 +126,7 @@ class AgnServer {
         );
         final actual = _instance!.port; // port=0（测试）时返回真实分配端口
         store.log('info', 'boot',
-            'AGN Server v1.4.23 已启动: port=$actual loopback=$loopbackOnly');
+            'AGN Server v1.4.24 已启动: port=$actual loopback=$loopbackOnly');
         // v1.4.21 P0：对外监听但没开鉴权 → 明确告警（不改变行为，避免
         // 破坏 v1.4.4 验收过的「OOBE 完成即可局域网访问」体验）。
         if (!loopbackOnly && store.gatewayConfig['auth_enabled'] != true) {
@@ -262,7 +265,7 @@ const String _miniWebUi = '''<!DOCTYPE html>
 <title>AGN WebUI</title>
 <style>
 body{background:#0b0b0d;color:#e0e0e0;font-family:system-ui;max-width:760px;margin:0 auto;padding:16px}
-h1{font-size:18px;color:#a5b4fc} .msg{padding:10px;border-radius:12px;margin:8px 0;max-width:85%}
+h1{font-size:18px;color:#a5b4fc} .msg{padding:10px;border-radius:12px;margin:8px 0;max-width:85%;white-space:pre-wrap}
 .user{background:#a5b4fc22;margin-left:auto}.ai{background:#1e1e22}
 #in{width:100%;padding:10px;border-radius:10px;border:1px solid #333;background:#151517;color:#fff;box-sizing:border-box}
 button{padding:10px 18px;border-radius:10px;border:0;background:#a5b4fc;color:#111;font-weight:700;margin-top:8px}
@@ -270,19 +273,26 @@ button{padding:10px 18px;border-radius:10px;border:0;background:#a5b4fc;color:#1
 </style></head><body>
 <h1>⚡ AGN WebUI</h1><div id="st">连接中…</div><div id="log"></div>
 <input id="in" placeholder="输入消息…" onkeydown="if(event.key==='Enter')send()">
-<button onclick="send()">发送</button>
+<button onclick="send()">发送</button><button onclick="newConv()" style="background:#333;color:#ccc;margin-left:8px">新会话</button>
 <script>
 const log=document.getElementById('log'),st=document.getElementById('st');
 function add(t,c){const d=document.createElement('div');d.className='msg '+c;d.textContent=t;log.appendChild(d);window.scrollTo(0,9e9)}
 fetch('/api/health').then(r=>r.json()).then(()=>st.textContent='已连接 '+location.host).catch(()=>st.textContent='后端离线');
-let ws;function conn(){ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');
+let ws,convId=null,buf='';
+function conn(){ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');
 ws.onmessage=e=>{const v=JSON.parse(e.data);
 if(v.type==='text_chunk')buf+=v.content;
 if(v.type==='done'){add(buf||v.content,'ai');buf=''}};
-ws.onopen=()=>st.textContent='WS 已连接';ws.onclose=()=>setTimeout(conn,2000)}
-let buf='';conn();
+ws.onopen=()=>st.textContent=convId?('WS 已连接 · 会话 '+convId.slice(0,8)):'WS 已连接';
+ws.onclose=()=>setTimeout(conn,2000)}
+conn();
+// v1.4.24 §4-4：复用同一会话，不再每次 send 都 POST /api/conversations 新建会话。
 function send(){const i=document.getElementById('in');const t=i.value.trim();if(!t)return;
 add(t,'user');i.value='';buf='';
+const go=id=>ws.send(JSON.stringify({type:'chat',conversation_id:id,content:t}));
+if(convId){go(convId);return;}
 fetch('/api/conversations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:''})})
-.then(r=>r.json()).then(c=>ws.send(JSON.stringify({type:'chat',conversation_id:c.id,content:t})))}
+.then(r=>r.json()).then(c=>{convId=c.id;st.textContent='WS 已连接 · 会话 '+convId.slice(0,8);go(convId)})
+.catch(()=>{st.textContent='创建会话失败（若开启了鉴权，请带 ?token= 访问）'})}
+function newConv(){convId=null;buf='';log.innerHTML='';st.textContent='WS 已连接 · 新会话'}
 </script></body></html>''';

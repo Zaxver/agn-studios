@@ -5,7 +5,8 @@
 ///  - 把聚合出的 tools schema 与调用回调注入 llm.dart 的顶层变量
 ///    （mcpDynamicTools / mcpToolInvoker），使 function calling 循环能真正调用 MCP 工具；
 ///  - 提供 `/api/mcp/*` 管理端点：增删查 server、列出工具、手动调用工具；
-///  - server 配置持久化到 `store.config['mcp']['servers']`，启动时自动恢复。
+///  - server 配置持久化到 `store.config['mcp']['servers']`，启动时自动恢复；
+///  - v1.4.24：工具级启用配置（disabled_tools），按工具过滤注入的 schema。
 ///
 /// 依赖方向：本文件 → llm.dart / mcp_client.dart / store.dart；
 /// llm.dart 不 import 本文件，避免循环依赖。鉴权与 CORS 由 bootstrap 的
@@ -32,12 +33,20 @@ class McpRegistry {
   /// 已配置 server 的原始配置（用于列出与持久化），按 name 索引。
   final Map<String, Map<String, dynamic>> _configs = {};
 
+  /// v1.4.24：被用户禁用的 MCP 工具名（schema 里的完整 function.name）。
+  final Set<String> _disabledTools = <String>{};
+
   /// 启动初始化：先注入空 schema（保证 llm 工具循环不因未注入而报错），
   /// 再从 config 恢复历史 server，最后刷新 schema。单个 server 恢复失败
   /// 只记 warn 并跳过，绝不影响主服务启动。
   Future<void> init() async {
     _inject();
     final mcpCfg = store.config['mcp'];
+    if (mcpCfg is Map && mcpCfg['disabled_tools'] is List) {
+      _disabledTools
+        ..clear()
+        ..addAll((mcpCfg['disabled_tools'] as List).map((e) => e.toString()));
+    }
     final saved = (mcpCfg is Map) ? mcpCfg['servers'] : null;
     if (saved is List) {
       for (final item in saved) {
@@ -56,9 +65,14 @@ class McpRegistry {
   }
 
   /// 注入到 llm.dart：动态工具 schema 列表 + 调用回调。
-  /// 每次 add/remove 后必须重新调用，保证 `_toolSchemas()` 拿到最新列表。
+  /// 每次 add/remove/配置变更后必须重新调用，保证 `_toolSchemas()` 拿到最新列表。
+  /// v1.4.24：按 disabled_tools 过滤，被禁用的工具不再暴露给模型。
   void _inject() {
-    llm.mcpDynamicTools = _manager.toolSchemas().toList();
+    llm.mcpDynamicTools = _manager.toolSchemas().where((s) {
+      final f = s['function'];
+      final name = f is Map ? (f['name'] ?? '').toString() : '';
+      return !_disabledTools.contains(name);
+    }).toList();
     llm.mcpToolInvoker = _manager.callTool;
   }
 
@@ -77,6 +91,7 @@ class McpRegistry {
   Response listServers(Request req) => _json({
         'servers': _configs.values.toList(),
         'tool_count': toolCount,
+        'disabled_tools': _disabledTools.toList()..sort(),
       });
 
   /// POST /api/mcp/servers
@@ -98,6 +113,8 @@ class McpRegistry {
       _inject();
       return _json({'ok': true, 'name': name, 'tool_count': toolCount});
     } catch (e) {
+      // v1.4.24：stdio 在 Android 上不可用时，e 已含「请改用远程 SSE server」
+      // 的明确说明，这里原样透出，前端可直接展示给用户。
       return _json({'error': '添加 MCP server 失败: $e'}, 502);
     }
   }
@@ -132,6 +149,35 @@ class McpRegistry {
     return _json(result);
   }
 
+  /// v1.4.24：GET /api/mcp/config —— 读取工具级启用配置。
+  Response getConfig(Request req) => _json({
+        'disabled_tools': _disabledTools.toList()..sort(),
+      });
+
+  /// v1.4.24：POST /api/mcp/config —— body: {disabled_tools: [...]}。
+  /// 只持久化「被禁用」的工具名；未列出的工具默认启用。
+  Future<Response> setConfig(Request req) async {
+    Map<String, dynamic> body;
+    try {
+      body = _decode(await req.readAsString());
+    } catch (_) {
+      return _json({'error': '请求体不是合法 JSON'}, 400);
+    }
+    final list = body['disabled_tools'];
+    if (list is! List) {
+      return _json({'error': 'disabled_tools 必须是数组'}, 400);
+    }
+    _disabledTools
+      ..clear()
+      ..addAll(list.map((e) => e.toString()));
+    _persist();
+    _inject();
+    return _json({
+      'ok': true,
+      'disabled_tools': _disabledTools.toList()..sort(),
+    });
+  }
+
   // ---------------- 内部 ----------------
 
   void _persist() {
@@ -139,6 +185,7 @@ class McpRegistry {
         ? Map<String, dynamic>.from(store.config['mcp'] as Map)
         : <String, dynamic>{};
     m['servers'] = _configs.values.toList();
+    m['disabled_tools'] = _disabledTools.toList()..sort();
     store.config['mcp'] = m;
     store.markDirty();
   }

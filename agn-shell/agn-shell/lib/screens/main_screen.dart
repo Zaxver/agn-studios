@@ -24,6 +24,7 @@ import 'settings_screen.dart';
 import 'gateway_screen.dart';
 import 'workspace_screen.dart';
 import 'terminal_screen.dart';
+import 'mcp_screen.dart';
 import 'debug_screen.dart';
 import 'tools_screens.dart';
 import 'fullscreen_input.dart';
@@ -1519,6 +1520,14 @@ class _MainScreenState extends State<MainScreen> {
                   builder: (_) => GatewayScreen(api: widget.api)),
             ),
             tooltip: tr('网关'),
+          ),
+          // v1.4.24：MCP server 配置 + 按工具启用（后端 /api/mcp/*）
+          IconButton(
+            icon: const Icon(Icons.hub_outlined, size: 20),
+            visualDensity: VisualDensity.compact,
+            onPressed: () => Navigator.push(context,
+              MaterialPageRoute(builder: (_) => const McpScreen())),
+            tooltip: tr('MCP 配置'),
           ),
           IconButton(
             icon: const Icon(Icons.settings_outlined, size: 20),
