@@ -85,7 +85,7 @@ lib/mcp_*.dart           MCP 协议 / 传输 / 客户端 / REST 管理
 - **记忆增强**：记忆空间解析、文档分块（段落优先 + overlap）、线索句抽取、按标题归一化合并、`memorySearchConfig()` 与空间过滤。
 - **辅助工具集**：Markdown 图表 / 日历信息 / AskUser 卡 / `AGNCFG1:` 去密钥配置分享编解码 / 项目模板 / Git 状态摘要 / 时间行 / 模式注入 / ETag 刷新判定。
 - **App 高级设置页**：六 Tab（Transformer / 渲染配置 / 工具运行时 / 统计与后台任务 / 深度搜索与记忆 / 辅助工具），独立 `advancedStrings` 8 语查表；顶栏新增入口。
-- 回归：后端 `dart test` 462/462，AOT 冒烟 46/46（含旧端点零回归）。
+- 回归：后端 `dart test` 468/468（含 `v1426_wiring_test.dart` 6 条主接线回归），AOT 冒烟 46/46（含旧端点零回归）。
 
 ## v1.4.25 新增
 
