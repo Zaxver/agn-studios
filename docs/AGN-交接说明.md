@@ -30,6 +30,21 @@
 
 ---
 
+## 二七·补、v1.4.26 交付补记（自动推送 + 远端核验）
+
+- **GitLab 自动推送**：`AGN_GITLAB_TOKEN=… python3 tools/agn_gitlab_push.py publish 1.4.26 --notes "…"` 成功（`publish` = `sync` + 资产上传 + tag + Release 一键完成）。
+- **main**：`270cb95` → `f055176`，26 文件变更 / 5963 insertions / 11 deletions。
+- **tag / Release**：tag `v1.4.26` 基于本版真实源码提交 `f055176`；Release `AGN Studios v1.4.26`，4 条 Assets 链接（APK / 源码 zip × 浏览器 / API）均已创建并可解析。
+- **Assets**：[APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/387795499/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/387795600/download)。
+- **远端核验**：tags **25** 个、Releases **25** 个（v1.1.0 … v1.4.26），与本地清单一致；推送前远端为 24 / 24、无 `v1.4.26`。
+- **文档二次同步**：本补记写完后执行一次 `sync`（源码无变化，仅文档变更 1 文件），产生独立的文档提交；该提交 hash 以仓库 `git log -1` 为准，不在此写死。
+- **前端最终验收**：`flutter analyze` 0 error / 0 warning；`flutter test` **134/134**。
+- **APK**：`agn-shell-v1.4.26.apk`，78.7 MB，`versionCode=34 / versionName=1.4.26 / minSdk 33 / targetSdk 36`；文件定稿早于构建。
+- **源码包**：`AGN-source-v1.4.26.zip`，207 文件，与 v1.4.25 逐文件结构一致、新增 10 个、0 缺失。
+- **真实 `data/` 全程未触碰**：后端冒烟、备份、测试均使用临时目录。
+
+---
+
 ## 二七、v1.4.26 变更记录（《复比-剩余差距》§3 A 类散项收口，4 子 agent 并行）
 
 **背景**：v1.4.24 清掉 P0 + P1 第一批、v1.4.25 清掉 P1 第二批 + P2 主线，但 §3 中仍有一批 A 类散项未排进 §6 主线：提示词 transformer 链与渲染配置开关、工具运行时编排 / Hook / 沙箱 / 统计 / 后台任务、深度搜索引用标注、记忆增强、辅助工具集，以及 App 侧承载这些配置的高级设置页。本版全部收口，并**接线到真实主循环**（不是只有纯函数层）；未配置时严格 no-op，历史行为零回归。
@@ -41,7 +56,7 @@
 | A 提示词 transformer + 渲染配置 | `lib/transformers.dart`、`test/v1426_transformers_test.dart` | 子 agent 1 | 31/31 |
 | B 工具运行时编排 | `lib/tool_runtime.dart`、`test/v1426_tool_runtime_test.dart` | 子 agent 2 | 33/33 |
 | C 深度搜索 / 记忆 / 辅助工具集 | `lib/research_kit.dart`、`test/v1426_research_kit_test.dart` | 子 agent 3 | 66/66 |
-| D App 高级设置页 | `lib/screens/advanced_screen.dart`、`agn_api.dart` 增量、`app_strings_extra.dart` 增量、`test/v1426_advanced_test.dart` | 子 agent 4 | 见最终验收 |
+| D App 高级设置页 | `lib/screens/advanced_screen.dart`、`agn_api.dart` 增量、`app_strings_extra.dart` 增量、`test/v1426_advanced_test.dart` | 子 agent 4 | 20/20 |
 | 主接线 | `api_advanced.dart`、`bootstrap.dart`、`llm.dart`、`chat.dart`、`tool_runtime.dart` 增量、`main_screen.dart`、版本号、文档 | 主 agent | 全量回归 |
 
 ### 后端新增
@@ -78,11 +93,11 @@
 |---|---|
 | 后端 `dart analyze` | 0 issue |
 | 后端 `dart test` | 462/462（v1.4.25 的 332 + A31 + B33 + C66） |
-| 前端 `flutter analyze` | 见最终验收 |
-| 前端 `flutter test` | 见最终验收 |
+| 前端 `flutter analyze` | 0 error / 0 warning |
+| 前端 `flutter test` | 134/134（v1.4.25 的 114 + `v1426_advanced_test.dart` 20） |
 | 本地 Mock `--selftest` | 22/22 |
 | AOT 冒烟（临时 data 目录） | 46/46：health `1.4.26`、16 条新路由全链路、非法入参 400、密钥剔除、旧端点零回归（presets / 权限 / inbox / embeddings 501 / 翻译 503 / WebUI Markdown + 版本） |
-| APK / 源码包 / GitLab 推送 | 见「二七·补、v1.4.26 交付补记」 |
+| APK / 源码包 / GitLab 推送 | 已完成，见「二七·补、v1.4.26 交付补记」 |
 
 ---
 
