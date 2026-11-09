@@ -24,7 +24,7 @@
 **推送结果（2026-11-08 23:57 已核验，v1.4.23）**：
 - `sync` 成功：main 从 `ba0f15d`（v1.4.12）连续同步到 v1.4.23 源码（本版 32 文件变更），`docs/` 全部文档与 `tools/` 脚本一并入库；v1.4.23 的 tag 基于源码提交 `ef067c1`。
 - v1.4.13~v1.4.20 共 8 个积压版本 tag + Release 全部创建（v1.4.14 遇一次 GitLab 500，脚本自动重试成功）；`publish 1.4.21` 完成闭环验证；**`publish 1.4.22` 再次验证自动推送**（sync 15 文件变更 → 上传 APK 75.9MB + 源码 zip → 建 tag/Release）。以后每版交付末尾固定执行，无需再提醒。
-- **GitLab 现有 22 个 tag、22 个 Release**（v1.1.0 … v1.4.23）；每个版本 Assets 同时附 APK 与源码 zip 的浏览器链接 + API 链接。清单见 `/workspace/AGN-Studios-GitLab-发布清单.md`。
+- **截至 v1.4.23：GitLab 22 个 tag、22 个 Release**（v1.1.0 … v1.4.23）；v1.4.24 起为 23 / 23，见「二五」节；每个版本 Assets 同时附 APK 与源码 zip 的浏览器链接 + API 链接。清单见 `/workspace/AGN-Studios-GitLab-发布清单.md`。
 - **如实标注**：v1.4.13~v1.4.21 这 9 个 tag 均基于 main HEAD `fca9368`（v1.4.21 源码快照），因本地未留存中间源码提交，**其精确源码以对应 Release 的 `AGN-source-vX.Y.Z.zip` 为准**；v1.4.22 起 tag 基于真实源码提交 `6d86f8d`，与该版源码一致。
 
 ---
@@ -40,7 +40,7 @@
 |---|---|---|
 | A · 后端搜索 | `search_providers.dart` / `search_service.dart`(新) / `web_scraper.dart`(新) / `test/search_v1424_test.dart`(新) | 8 家 provider（+ Tavily / Exa / Jina / Brave / SearXNG 5 家 API 型）、HTTP 执行封装、网页正文抓取；30 条单测 |
 | B · 后端 Skills | `skill_md.dart`(新) / `skill_repo.dart` / `test/skill_md_test.dart`(新) | SKILL.md frontmatter 解析、工作区扫描、渐进索引、load_skill 命中；23 条单测 |
-| C · 前端 MCP UI | `mcp_screen.dart`(新) / `agn_api.dart`(增量) / `app_strings_extra.dart`(增量) | server 增删、按工具启用、stdio 平台限制如实标注、多语词条 |
+| C · 前端 MCP UI | `mcp_screen.dart`(新) / `agn_api.dart`(增量) / `app_strings_extra.dart`(增量) | server 增删、按工具启用、stdio 平台限制如实标注、22 键 × 5 语真实翻译 + 自建回退链 |
 | D · Kotlin 桥 | `MainActivity.kt` | Termux 输出重定向共享目录 + `termux_read` 轮询读回 stdout / 退出码 |
 | 主 agent | `llm.dart` / `bootstrap.dart` / `mcp_api.dart` / `mcp_transport.dart` / `api.dart` / `bin/server.dart` / 两个 pubspec / 三份 README / 文档 / 测试 / 构建 / 推送 | 接线 + P0 + 版本 + 文档 + 交付 |
 
@@ -75,11 +75,14 @@
 |---|---|
 | 后端 `dart analyze` | 0 issue |
 | 后端 `dart test` | **199/199**（新增 30 搜索 + 23 Skills + 13 主 agent 接线回归） |
-| 前端 `flutter analyze` / `flutter test` | 见本节末尾「前端验收」补记 |
+| 前端 `flutter analyze` | 0 error / 0 warning（238 条均为既存 info 级提示：`prefer_const_constructors` / `deprecated_member_use` 等） |
+| 前端 `flutter test` | **83/83**（新增 `v1424_mcp_i18n_test.dart` 8 条：MCP 词条 5 语覆盖 / stdio 提示 / 查表回退链 / 入口 en+ja 词条） |
 | Mock `--selftest` | 22/22 |
 | AOT 冒烟 | health `1.4.24`；`/api/mcp/config`、`/api/mcp/servers`、`/api/mcp/tools` 均 200；WebUI `convId` 会话复用 + 新会话按钮 |
-| APK / 源码包 | 见本节末尾「交付物」补记 |
-| GitLab 自动推送 | 见本节末尾「推送」补记 |
+| APK | `agn-shell-v1.4.24.apk`（76.7 MB），aapt `versionCode=32 / versionName=1.4.24 / minSdk 33 / targetSdk 36` |
+| 源码包 | `AGN-source-v1.4.24.zip`（178 文件，与 v1.4.23 逐文件结构一致，新增 8 个文件） |
+| AOT 二进制 | `agn-server`（9.46 MB，linux-x64） |
+| GitLab 自动推送 | `publish 1.4.24` 成功：main `f315808→0e6c6eb`（28 文件变更），**23 tag / 23 Release**，4 条 Assets 链接可解析；文档随后二次 `sync` |
 
 ### 明确留待下一轮（不冒充已完成）
 
