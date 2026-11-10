@@ -102,6 +102,14 @@
 
 > **如实标注**：本版是第 0 期地基。P1 第二层 8 项（proot 真实执行 / 无障碍 / MediaProjection / 本地推理 / 无声媒体生成 / 浏览器 Agent / 可视化工作流 / Room-ObjectBox）、B 类 10 项（Shizuku ADB / 悬浮窗 / Tasker / 蓝牙 / SAF / 前台服务 / QuickJS-JNI / PTY / 桌面小组件 / MCP stdio 真可执行）、P2 A 类 16 项与六项收尾**仍未实施**，非遗漏而是分期；Skill/插件在线市场、TTS/STT 及一切发声、虚拟形象维持「不做/暂缓」。方案 B 已落地，但「重能力全走 Rust」是渐进过程，本版 Rust 承担的是密码学/编码/流解析原语，PTY/JS/proot 等重能力待第 1 期。
 
+### 二八·六 GitLab 自动推送与远端核验（2026-11-11）
+
+- **`publish 1.4.27`**：`sync` + APK/源码包上传 + tag + Release 一键完成。`sync` 提交 `091b422`（`6041450 → 091b422`，**40 文件变更 / 8055 insertions / 113 deletions**），新增 `agn-core/` 8 文件、`agn_ffi.dart` / `web_ui_v2.dart` / `agent_tools.dart` + 4 个后端测试、前端 3 组件 + 1 测试、`jniLibs/arm64-v8a/libagn_core.so`、全部文档与 `tools/smoke_v1427.py`；同步范围自本版起扩展为「Dart 双工程 + `agn-core/` + 全部文档 + 冒烟脚本」（`sync_source()` 已扩展），推送源码与交付包一致。
+- **tag / Release**：tag `v1.4.27` 基于本版真实源码提交 `091b422`；Release `AGN Studios v1.4.27`，notes 含方案 B / 550 通过 / 30/30 冒烟；4 条 Assets 链接（APK [388466530](https://gitlab.com/tshe3806/agn-studios/-/package_files/388466530/download) / 源码 zip [388466749](https://gitlab.com/tshe3806/agn-studios/-/package_files/388466749/download) × 浏览器 / API）均已创建并可解析。
+- **远端核验**：推送前 25 tag / 25 Release、无 `v1.4.27`；推送后 **26 / 26**，main HEAD `091b422`，与本地一致。
+- **文档二次 sync**：本补记与发布清单表格行写完后执行第二次 `sync`（源码无变化、仅文档变更），产生独立文档提交；HEAD hash 以仓库 `git log -1` 为准，不在此写死。
+- **真实 `data/` 全程未触碰**：所有测试、冒烟、源码包与推送均不读取真实数据目录。
+
 ---
 
 ## 二七·补、v1.4.26 交付补记（自动推送 + 远端核验）

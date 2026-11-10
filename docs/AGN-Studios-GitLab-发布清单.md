@@ -59,8 +59,11 @@
 | **v1.4.24** | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.24) | `agn-shell-v1.4.24.apk` | 76.7 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/387490439/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/387491067/download) |
 | **v1.4.25** | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.25) | `agn-shell-v1.4.25.apk` | 78.0 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/387779124/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/387779198/download) |
 | **v1.4.26** | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.26) | `agn-shell-v1.4.26.apk` | 78.7 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/387795499/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/387796607/download) |
+| **v1.4.27** | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.27) | `agn-shell-v1.4.27.apk` | 79.3 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/388466530/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/388466749/download) |
 
 **核验结果（2026-11-10 推送后）**：tags **25** 个、Releases **25** 个（v1.1.0 … v1.4.26），main 已同步 v1.4.26 源码与文档（`270cb95→f055176`，26 文件变更 / 5963 insertions / 11 deletions），v1.4.26 Release 的 4 条 Assets 链接（APK / 源码 zip × 浏览器 / API）均已创建并可解析；v1.4.26 tag 基于真实源码提交 `f055176`。
+
+**核验结果（2026-11-11 推送后，v1.4.27）**：tags **26** 个、Releases **26** 个（v1.1.0 … v1.4.27），推送前远端为 25 / 25、无 `v1.4.27`。main 从 `6041450` → **`091b422`**（40 文件变更 / 8055 insertions / 113 deletions：`agn-core/` Rust crate 8 文件、Dart FFI / WebUI v2 / agent_tools + 4 个后端测试、前端 3 组件 + 1 测试、arm64 `.so`、全部文档与冒烟脚本）。`v1.4.27` tag 基于本版真实源码提交 `091b422`；Release `AGN Studios v1.4.27` 的 4 条 Assets 链接（APK `388466530` / 源码 zip `388466749` × 浏览器 / API）均已创建并可解析。源码包 `AGN-source-v1.4.27.zip` 含 `agn-core/`（8 文件）与更新后的后端 README（v1.4.27 / 方案 B / 550 通过 / 30/30 冒烟），无真实 `data/`。文档二次 sync 后 main HEAD 以仓库 `git log -1` 为准。
 
 ## 四、自动推送机制（v1.4.21 起固化）
 
