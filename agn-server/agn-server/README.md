@@ -1,6 +1,6 @@
 # AGN Server
 
-AGN Studios 后端服务（**v1.4.27**，Dart / shelf 编排 + **Rust `agn-core` 核心层（C ABI `.so`，经 `ffi` 加载）**）。
+AGN Studios 后端服务（**v1.4.28**，Dart / shelf 编排 + **Rust `agn-core` 核心层（C ABI `.so`，经 `ffi` 加载）**）。
 
 > **方案 B · rust + flutter**：Rust 只承担性能敏感 / 密码学 / 编码 / 流解析原语，跑在后端 isolate 热路径；Dart shelf 继续负责 REST / WS / SSE 编排。`.so` 由顶层 `agn-core/build.sh` 产出（linux-x64 放本服务同级目录、android arm64 放 `jniLibs`）；**`.so` 缺失 / ABI 不匹配 / 运行期异常一律自动降级为纯 Dart 实现，绝不阻断启动**。详见 `agn-core/README.md`。
 
@@ -82,9 +82,22 @@ lib/web_ui_v2.dart       v1.4.27：完整可用 WebUI 单页（会话/WS 流式/
 lib/agent_tools.dart      v1.4.27：13 个 advanced 工具纯函数层（接进主循环）
 lib/api_advanced.dart    高级设置 REST 聚合层
 lib/transformers.dart / tool_runtime.dart / research_kit.dart   v1.4.26 能力层
+lib/api_v1428.dart             v1.4.28：REST 聚合层（22 条路由）
+lib/agent_tools_v1428.dart     v1.4.28：6 个主循环工具
+lib/sub_agent.dart / memory_graph.dart / tool_pkg.dart   v1.4.28：Agent / 图谱 / ToolPkg 纯逻辑层
+lib/http_proxy.dart / models_dev_catalog.dart            v1.4.28：代理 / 模型目录纯逻辑层
 ```
 
-> Rust 源码在仓库根 `agn-core/`（不在本 Dart 包内）；`pubspec.yaml` 仅需 `ffi: ^2.1.3`。
+> Rust 源码在仓库根 `agn-core/`（不在本 Dart 包内）；`pubspec.yaml` 仅需 `ffi: ^2.1.3`。Rust QR 编码器见 `agn-core/src/qr.rs`（零依赖，`agn_qr_matrix` C ABI）。
+
+## v1.4.28 新增（自动推进第 1 批：Agent 平台化 + Rust QR 真二维码 + P2/P3 清零）
+
+- **Rust QR 真二维码**：`agn-core/src/qr.rs`（约 805 行零依赖手写编码器）+ C ABI `agn_qr_matrix` + `agn_ffi.dart` 的 `qrMatrix()` / `agnQrMatrix()`；返回真实 0/1 模块矩阵 JSON，**纯 Dart 降级不伪造二维码**（如实报错）。与 Python `qrcode` 标准实现逐点一致 44/44，OpenCV 解码 11/13（2 例为解码器掩码缺陷，非 Rust 编码错误）；`tests/smoke.c` 追加 8 项 QR 用例。
+- **REST 聚合层 `api_v1428.dart`（22 条路由）**：`/api/qr/matrix`、`/api/agents`（CRUD + A2A Card + 委派）、`/api/memory/graph`、`/api/tool-pkgs`（本地 manifest 校验 / 安装计划，在线分发字段一律拒绝）、`/api/proxy/config`、`/api/models/catalog`（内置 12 家 / 31 模型快照，不伪造实时）、`/api/translate/history`、`/api/inbox/push`、`/api/render/config`、`/api/tools/run`；由 `bootstrap.dart` 挂载，配置统一落 `config['extras']['v1428']`，不预置进 `defaultConfig()`，旧数据零迁移。
+- **主循环真接线**：`agent_tools_v1428.dart` 的 6 个工具（`delegate_agent / memory_graph_query / model_catalog_search / tool_pkg_validate / qr_matrix / render_config_get`）注册进 `_toolSchemas()` / `_runTool()`；`llm.dart` 真实应用 HTTP 代理（`findProxy` / `authenticateProxy`，回环强制直连，未配置不触碰网络路径）、新增 `delegateToSubAgent()`（真实上游，无 Key / 上游失败如实 `ok:false`）与 `runToolForTester()`（拒绝有副作用的文件 / 终端 / 桥接工具）。
+- **纯逻辑层测试**：`sub_agent.dart`（A2A / 权限隔离 / 深度与循环防护，50/50）、`memory_graph.dart` + `tool_pkg.dart`（52/52）、`http_proxy.dart` + `models_dev_catalog.dart`（44 用例）、`agent_tools_v1428.dart`（27/27）。
+- **前端联动**：Mermaid flowchart/graph 子集真渲染（不支持时序 / 甘特如实回退源码）、QR 真二维码分享、工具测试器顶栏入口接真实后端、翻译历史落盘、ko / zh_hant 主字典补到 918 条全量（覆盖 100% 指覆盖非质量，译文如实标注）；`agn_api.dart` 新增 21 个 v1.4.28 API 方法。
+- 回归：后端 `dart analyze` 0 issue、`dart test` **723 通过 / 1 skip**；`cargo test` 29/29 + `clippy` 0 warning + C ABI smoke 全 PASS（原 16 + QR 8 = 24 项）+ `build.sh` exit=0；前端 `flutter test` 210/210；AOT 冒烟 `tools/smoke_v1428.py` **51/51**（含 `.so` 缺失降级不崩、无 Key 委派如实失败、远程下载被拒、工具试跑副作用拒绝、旧端点零回归）。`smoke_v1427.py` 旧回归项全部保留。
 
 ## v1.4.27 新增（路线转向第 0 期：Rust 核心层 + 广播局域网 + WebUI v2 + 假 ✅ 清零）
 

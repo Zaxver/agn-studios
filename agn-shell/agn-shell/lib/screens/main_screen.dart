@@ -29,6 +29,7 @@ import 'extras_screen.dart';
 import 'advanced_screen.dart';
 import 'debug_screen.dart';
 import 'tools_screens.dart';
+import 'tool_tester_screen.dart';
 import 'fullscreen_input.dart';
 import '../widgets/top_toast.dart';
 import '../services/model_icon.dart';
@@ -1546,6 +1547,27 @@ class _MainScreenState extends State<MainScreen> {
             onPressed: () => Navigator.push(context,
               MaterialPageRoute(builder: (_) => const AdvancedScreen())),
             tooltip: tr('高级设置'),
+          ),
+          // v1.4.28 P2-12：工具测试器接线到导航。onRun 走真实后端 /api/tools/run，
+          // 绝不本地伪造结果；失败由页面显示错误与重试。
+          IconButton(
+            icon: const Icon(Icons.science_outlined, size: 20),
+            visualDensity: VisualDensity.compact,
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => ToolTesterScreen(
+                  onRun: (tool, args) async {
+                    final r = await widget.api.runToolV28(tool, args);
+                    if (r['ok'] == false || r['success'] == false) {
+                      return '执行失败：${r['output'] ?? r['error'] ?? '未知原因'}';
+                    }
+                    return (r['output'] ?? r['result'] ?? '').toString();
+                  },
+                ),
+              ),
+            ),
+            tooltip: tr('工具测试器'),
           ),
           IconButton(
             icon: const Icon(Icons.settings_outlined, size: 20),

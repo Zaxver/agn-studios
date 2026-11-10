@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::ffi::{c_char, CStr, CString};
 use std::time::Instant;
 
-const VERSION: &str = "1.4.27";
+const VERSION: &str = "1.4.28";
 pub const ABI_VERSION: u32 = 1;
 
 thread_local! {
@@ -219,7 +219,7 @@ pub unsafe extern "C" fn agn_crc32(p: *const c_char) -> u32 {
 pub extern "C" fn agn_health_json() -> *mut c_char {
     clear_err();
     out_string(format!(
-        "{{\"ok\":true,\"engine\":\"agn-core\",\"version\":\"{}\",\"abi\":{},\"capabilities\":[\"token_estimate\",\"sse_collect\",\"sha256\",\"hmac_sha256\",\"base64\",\"fnv1a64\",\"crc32\",\"bench\"]}}",
+        "{{\"ok\":true,\"engine\":\"agn-core\",\"version\":\"{}\",\"abi\":{},\"capabilities\":[\"token_estimate\",\"sse_collect\",\"sha256\",\"hmac_sha256\",\"base64\",\"fnv1a64\",\"crc32\",\"bench\",\"qr\"]}}",
         VERSION, ABI_VERSION
     ))
 }
@@ -371,6 +371,108 @@ mod tests {
             assert_eq!(agn_bench(c("nope").as_ptr(), 10), 0);
             assert!(!take(agn_last_error()).is_empty());
             agn_string_free(std::ptr::null_mut()); // 必须安全
+        }
+    }
+}
+
+// ---------------------------------------------------------------- QR（v1.4.28 追加）
+
+mod qr;
+
+/// 生成真实 QR 二维码矩阵（字节模式 / UTF-8 / 版本 1~10 自动选择）。
+/// 返回 JSON 字符串（由 `agn_string_free` 释放），**永不返回 null**：
+/// 成功 `{"ok":true,"version":N,"size":S,"ecc":"L","modules":[[0,1,...],...]}`；
+/// 失败 `{"ok":false,"error":"..."}`。`modules` 是 `S×S` 的 0/1 整数数组，
+/// 矩阵本身不含 quiet zone（前端绘制时补 4 模块白边），`S = 4*version+17`。
+///
+/// # Safety
+///
+/// `text` 必须为 `null` 或指向存活的、以 NUL 结尾的合法 UTF-8 C 字符串；悬垂指针、
+/// 非 NUL 结尾缓冲区与并发释放均属未定义行为。`null` 指针、非法 UTF-8、越界 `ecc`、
+/// 空文本、超长文本都会被安全拒绝并返回 `{"ok":false,...}`，不 panic、不越界、永不返回 null。
+/// 返回的非空字符串指针必须且仅能由 `agn_string_free` 释放一次。
+#[no_mangle]
+pub unsafe extern "C" fn agn_qr_matrix(text: *const c_char, ecc: i32) -> *mut c_char {
+    clear_err();
+    let s = match arg_str(text) {
+        Some(s) => s,
+        None => return out_string(err_json(&take_err())),
+    };
+    match qr::encode(s, ecc) {
+        Ok(q) => out_string(q.to_json()),
+        Err(e) => {
+            set_err(e.as_str());
+            out_string(err_json(&e))
+        }
+    }
+}
+
+#[cfg(test)]
+mod qr_tests {
+    use super::*;
+    use std::ffi::CString;
+
+    fn c(s: &str) -> CString {
+        CString::new(s).unwrap()
+    }
+
+    unsafe fn take(p: *mut c_char) -> String {
+        assert!(!p.is_null(), "agn_qr_matrix 永不返回 null");
+        let s = CStr::from_ptr(p).to_string_lossy().into_owned();
+        agn_string_free(p);
+        s
+    }
+
+    #[test]
+    fn qr_success_through_abi() {
+        unsafe {
+            let j = take(agn_qr_matrix(c("AGN").as_ptr(), 0));
+            assert!(j.contains("\"ok\":true"));
+            assert!(j.contains("\"version\":1"));
+            assert!(j.contains("\"size\":21"));
+            assert!(j.contains("\"ecc\":\"L\""));
+            assert!(j.contains("\"modules\":[["));
+            assert!(j.ends_with("]]}"));
+        }
+    }
+
+    #[test]
+    fn qr_utf8_and_ecc_through_abi() {
+        unsafe {
+            let j = take(agn_qr_matrix(c("AGN Studios 中文").as_ptr(), 0));
+            assert!(j.contains("\"ok\":true"));
+            assert!(j.contains("\"version\":2"));
+            assert!(j.contains("\"size\":25"));
+            let h = take(agn_qr_matrix(c("AGN").as_ptr(), 3));
+            assert!(h.contains("\"ecc\":\"H\""));
+        }
+    }
+
+    #[test]
+    fn qr_failures_never_null() {
+        unsafe {
+            let null = take(agn_qr_matrix(std::ptr::null(), 0));
+            assert!(null.contains("\"ok\":false"));
+            let empty = take(agn_qr_matrix(c("").as_ptr(), 0));
+            assert!(empty.contains("\"ok\":false"));
+            for &bad in &[-1, 4, 99] {
+                let j = take(agn_qr_matrix(c("AGN").as_ptr(), bad));
+                assert!(j.contains("\"ok\":false"), "ecc={bad}");
+            }
+            let long = take(agn_qr_matrix(c(&"x".repeat(100_000)).as_ptr(), 0));
+            assert!(long.contains("\"ok\":false"));
+            assert!(long.contains("data too long"));
+        }
+    }
+
+    #[test]
+    fn qr_string_free_is_safe() {
+        unsafe {
+            let ok = agn_qr_matrix(c("HELLO WORLD").as_ptr(), 0);
+            agn_string_free(ok);
+            let err = agn_qr_matrix(std::ptr::null(), 0);
+            agn_string_free(err);
+            agn_string_free(std::ptr::null_mut());
         }
     }
 }

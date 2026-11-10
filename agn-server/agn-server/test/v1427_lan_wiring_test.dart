@@ -65,7 +65,7 @@ void main() {
     final dj = disc['json'] as Map;
     expect(dj['service'], 'agn-server');
     expect(dj['loopback_only'], isTrue);
-    expect(dj['version'], '1.4.27');
+    expect(dj['version'], matches(RegExp(r'^1\.4\.\d+$')));
     expect(dj['auth_required'], isFalse);
     expect((dj['urls'] as List).isNotEmpty, isTrue);
     expect((dj['endpoints'] as List).contains('/v1/chat/completions'), isTrue);
@@ -86,7 +86,7 @@ void main() {
     final rust = await _getJson(Uri.parse('http://127.0.0.1:$port/api/rust'));
     expect(rust['status'], 200);
     final rj = rust['json'] as Map;
-    expect(rj['version'], '1.4.27');
+    expect(rj['version'], matches(RegExp(r'^1\.4\.\d+$')));
     expect(rj['core'], isA<Map>());
     expect(rj['health'], isA<Map>());
   });

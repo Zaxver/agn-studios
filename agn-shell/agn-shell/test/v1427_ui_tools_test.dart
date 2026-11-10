@@ -248,7 +248,18 @@ void main() {
       expect(b.code, 'graph LR');
       expect(b.height, 320);
 
-      const c = QrShareSheet(text: 'hi');
+      // v1.4.28：QrShareSheet 升级为真二维码，getter 变为 required（注入式，
+      // 不自己发 HTTP）；构造断言同步，语义不变。
+      final c = QrShareSheet(
+        text: 'hi',
+        getter: (String path) async => <String, dynamic>{
+          'ok': true,
+          'size': 21,
+          'modules': [
+            for (var i = 0; i < 21; i++) [for (var j = 0; j < 21; j++) 0]
+          ],
+        },
+      );
       expect(c.text, 'hi');
       expect(c.title, isNull);
     });
@@ -319,7 +330,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('MermaidView 可 pump 且明确标注非图形渲染',
+    testWidgets('MermaidView 可 pump 且 flowchart 子集真渲染',
         (tester) async {
       await tester.pumpWidget(const MaterialApp(
         home: Scaffold(
@@ -331,11 +342,16 @@ void main() {
       await tester.pump();
       expect(tester.takeException(), isNull);
       expect(find.byType(MermaidView), findsOneWidget);
-      expect(find.textContaining('当前为源码视图'), findsOneWidget);
-      expect(find.textContaining('WebView + mermaid.js'), findsOneWidget);
+      // v1.4.28：升级为真渲染（纯 Dart + CustomPainter，无 WebView）。
+      // 对支持的 flowchart 子集默认显示图形视图与范围标注，且如实说明不支持的类型。
+      expect(find.textContaining('flowchart'), findsWidgets);
+      expect(find.textContaining('不支持时序图'), findsOneWidget);
+      expect(find.byType(CustomPaint), findsWidgets);
+      // 切到「源码」视图可读文本仍可用。
+      await tester.tap(find.text('源码'));
+      await tester.pump();
       expect(find.textContaining('开始 → 结束'), findsOneWidget);
-      // 绝不假装渲染出图：组件里不应有 Image（CustomPaint 是 Material 内部
-      // 绘制，不能用来判定是否伪造图形；以明确的「源码视图」标注为准）。
+      // 绝不伪造位图：组件里不应有 Image。
       expect(find.byType(Image), findsNothing);
     });
 
@@ -351,20 +367,34 @@ void main() {
 
     testWidgets('QrShareSheet 可 pump，含标注/复制且敏感值被过滤',
         (tester) async {
-      await tester.pumpWidget(const MaterialApp(
+      // v1.4.28：注入 getter 返回非法矩阵 → 组件如实降级为可复制文本，
+      // 且不把敏感值发给后端（getter 收到的 path 不含 sk-123）。
+      final seenPaths = <String>[];
+      await tester.pumpWidget(MaterialApp(
         home: Scaffold(
-          body: QrShareSheet(text: '{"api_key":"sk-123","name":"demo"}'),
+          body: QrShareSheet(
+            text: '{"api_key":"sk-123","name":"demo"}',
+            getter: (String path) async {
+              seenPaths.add(path);
+              return <String, dynamic>{'ok': false, 'error': 'mock'};
+            },
+          ),
         ),
       ));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
       expect(tester.takeException(), isNull);
       expect(find.byType(QrShareSheet), findsOneWidget);
-      expect(find.textContaining('二维码图像需 QR 编码库'), findsOneWidget);
+      expect(find.textContaining('二维码由后端 Rust QR 引擎生成'), findsOneWidget);
       expect(find.textContaining('sk-123'), findsNothing);
       expect(find.textContaining('demo'), findsOneWidget);
       expect(find.textContaining('敏感字段已过滤'), findsOneWidget);
       expect(find.text('复制'), findsOneWidget);
-      // 绝不伪造二维码图片。
+      // 敏感值绝不进入请求路径。
+      for (final p in seenPaths) {
+        expect(p.contains('sk-123'), isFalse);
+      }
+      // 真实二维码由 QrCodeView（CustomPaint）绘制；此用例为降级，无 Image。
       expect(find.byType(Image), findsNothing);
     });
   });

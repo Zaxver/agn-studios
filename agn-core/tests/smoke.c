@@ -20,6 +20,7 @@ char* agn_health_json(void);
 uint64_t agn_bench(const char* name, uint64_t iters);
 char* agn_last_error(void);
 void agn_string_free(char* p);
+char* agn_qr_matrix(const char* text, int ecc); /* v1.4.28 追加：真实 QR 矩阵 JSON */
 
 static int failures = 0;
 
@@ -36,7 +37,9 @@ int main(void) {
     printf("agn-core C ABI smoke\n");
 
     char* v = agn_version();
-    check(v && strcmp(v, "1.4.27") == 0, "agn_version == 1.4.27");
+    /* 具体版本随每版推进；此处校验 1.4.x 系列格式（精确值由 AOT 冒烟按版校验）。 */
+    check(v && strncmp(v, "1.4.", 4) == 0 && strlen(v) > 4,
+          "agn_version 为 1.4.x 系列");
     agn_string_free(v);
 
     check(agn_abi_version() == 1, "agn_abi_version == 1");
@@ -90,6 +93,55 @@ int main(void) {
     check(err && strlen(err) > 0, "agn_last_error 记录 null 参数原因");
     agn_string_free(err);
     agn_string_free(NULL); /* 必须安全 */
+
+    /* ---- QR 二维码（v1.4.28 追加；真实 C 链接调用，保留上方 16 项） ---- */
+    char* qr_ok = agn_qr_matrix("AGN", 0);
+    check(qr_ok && has(qr_ok, "\"ok\":true") && has(qr_ok, "\"version\":1")
+          && has(qr_ok, "\"size\":21") && has(qr_ok, "\"modules\":[["),
+          "agn_qr_matrix(AGN,L) 成功：v1 / 21x21 / modules 整数数组");
+    agn_string_free(qr_ok);
+
+    char* qr_utf8 = agn_qr_matrix("AGN Studios 中文", 0);
+    check(qr_utf8 && has(qr_utf8, "\"ok\":true") && has(qr_utf8, "\"size\":25"),
+          "agn_qr_matrix(UTF-8) 自动升版本 v2 / 25x25");
+    agn_string_free(qr_utf8);
+
+    char* qr_h = agn_qr_matrix("https://agn.studios/x?y=1", 3);
+    check(qr_h && has(qr_h, "\"ok\":true") && has(qr_h, "\"ecc\":\"H\""),
+          "agn_qr_matrix(ecc=H) 成功且标注纠错等级");
+    agn_string_free(qr_h);
+
+    char* qr_bad_ecc = agn_qr_matrix("AGN", 99);
+    check(qr_bad_ecc && has(qr_bad_ecc, "\"ok\":false"),
+          "ecc 越界返回非 null 的 ok:false 失败 JSON");
+    agn_string_free(qr_bad_ecc);
+
+    char* qr_null = agn_qr_matrix(NULL, 0);
+    check(qr_null && has(qr_null, "\"ok\":false"),
+          "null 文本返回非 null 的 ok:false（永不返回 null）");
+    agn_string_free(qr_null);
+
+    char* qr_empty = agn_qr_matrix("", 0);
+    check(qr_empty && has(qr_empty, "\"ok\":false"),
+          "空文本返回 ok:false");
+    agn_string_free(qr_empty);
+
+    char* big = (char*)malloc(5000);
+    memset(big, 'x', 4999);
+    big[4999] = '\0';
+    char* qr_long = agn_qr_matrix(big, 0);
+    check(qr_long && has(qr_long, "\"ok\":false")
+          && has(qr_long, "data too long for max version 10"),
+          "超长文本如实返回 data too long for max version 10");
+    agn_string_free(qr_long);
+    free(big);
+
+    char* qr_free1 = agn_qr_matrix("HELLO WORLD", 0);
+    char* qr_free2 = agn_qr_matrix(NULL, 0);
+    agn_string_free(qr_free1); /* 成功返回值可安全释放 */
+    agn_string_free(qr_free2); /* 失败返回值可安全释放 */
+    agn_string_free(NULL);     /* 再次 free(null) 依旧安全 */
+    check(1, "QR 成功/失败返回字符串均经 agn_string_free 安全释放");
 
     printf("result: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;

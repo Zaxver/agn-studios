@@ -13,13 +13,24 @@ import 'package:archive/archive_io.dart';
 
 import 'agent_tools.dart'
     show advancedToolSchemas, renderPendingNotifications, runAdvancedTool;
-import 'agn_ffi.dart' show AgnCore;
+import 'agent_tools_v1428.dart'
+    show runV1428Tool, v1428ToolNames, v1428ToolSchemas;
+import 'agn_ffi.dart' show AgnCore, agnQrMatrix;
 import 'attachment_cache.dart';
 import 'document_parser.dart';
+import 'http_proxy.dart'
+    show
+        ProxyConfig,
+        parseProxyConfig,
+        proxyUri,
+        shouldBypassProxy,
+        basicAuthHeader;
 import 'ids.dart';
+import 'memory_graph.dart' show MemoryGraph;
 import 'memory_rank.dart';
 import 'message_index.dart';
 import 'model_registry.dart';
+import 'models_dev_catalog.dart' show searchCatalog;
 import 'provider_spec.dart';
 import 'research_kit.dart'
     show
@@ -35,6 +46,16 @@ import 'research_kit.dart'
 import 'search_service.dart';
 import 'skill_repo.dart';
 import 'store.dart';
+import 'sub_agent.dart'
+    show
+        SubAgentSpec,
+        buildDelegationMessages,
+        isToolAllowed,
+        mergeDelegationResult,
+        parseSubAgentSpec,
+        planDelegation,
+        validateDelegation;
+import 'tool_pkg.dart' show validateToolPkg;
 import 'token_estimator.dart';
 import 'tool_permissions.dart';
 import 'tool_runtime.dart';
@@ -110,10 +131,63 @@ class LlmService {
   /// _MockHttpOverrides（一切 HttpClient 返回 400）。App 内嵌本 server 的
   /// widget 测试需要真实调用上游 —— 这里用 zone-local 空 override 逃逸；
   /// 生产环境 HttpOverrides.current == null，零副作用。
-  HttpClient get _http => _client ??= HttpOverrides.runZoned<HttpClient>(
-        () => HttpClient()..connectionTimeout = const Duration(seconds: 8),
-        createHttpClient: (ctx) => _NoMockOverrides().createHttpClient(ctx),
-      );
+  HttpClient get _http {
+    if (_client != null) return _client!;
+    final c = HttpOverrides.runZoned<HttpClient>(
+      () => HttpClient()..connectionTimeout = const Duration(seconds: 8),
+      createHttpClient: (ctx) => _NoMockOverrides().createHttpClient(ctx),
+    );
+    // v1.4.28 P2-1：HTTP 代理真实应用（含账号密码）。
+    // 关键护栏（G4）：未显式配置代理时**绝不触碰** client 的 findProxy /
+    // authenticateProxy，保持与 v1.4.27 完全一致的网络路径；只有配置存在
+    // 且 enabled 时才设置回调。回调每次请求读取实时配置，改配置即时生效。
+    _applyProxyIfConfigured(c);
+    _client = c;
+    return c;
+  }
+
+  /// 读取 v1.4.28 代理配置（落在 config.extras.v1428.proxy）。
+  ProxyConfig? _proxyConfig() {
+    final e = store.config['extras'];
+    if (e is! Map) return null;
+    final v = e['v1428'];
+    if (v is! Map) return null;
+    return parseProxyConfig(v['proxy']);
+  }
+
+  void _applyProxyIfConfigured(HttpClient client) {
+    // 先看当前是否已配置：未配置直接返回，零回归（不覆盖环境默认代理）。
+    final initial = _proxyConfig();
+    if (initial == null || !initial.enabled) return;
+    client.findProxy = (Uri url) {
+      final cfg = _proxyConfig();
+      if (cfg == null || !cfg.enabled) return 'DIRECT';
+      if (shouldBypassProxy(cfg, url.host)) return 'DIRECT';
+      final uri = proxyUri(cfg);
+      if (uri == null) return 'DIRECT';
+      // Dart findProxy 期望 'PROXY host:port'；proxyUri 返回
+      // 'http://[user:pass@]host:port'，此处剥掉 scheme 与凭据。
+      final u = Uri.parse(uri);
+      return 'PROXY ${u.host}:${u.port}';
+    };
+    // HttpClient.authenticateProxy 的回调类型是 Future<bool> Function(...)。
+    client.authenticateProxy =
+        (String host, int port, String scheme, String? realm) async {
+      final cfg = _proxyConfig();
+      final auth = cfg == null ? null : basicAuthHeader(cfg);
+      if (cfg == null || auth == null) return false;
+      final u = Uri.parse(proxyUri(cfg) ?? '');
+      if (u.userInfo.isEmpty) return false;
+      final colon = u.userInfo.indexOf(':');
+      final user = Uri.decodeComponent(
+          colon < 0 ? u.userInfo : u.userInfo.substring(0, colon));
+      final pass = Uri.decodeComponent(
+          colon < 0 ? '' : u.userInfo.substring(colon + 1));
+      client.addProxyCredentials(host, port, realm ?? 'Proxy',
+          HttpClientBasicCredentials(user, pass));
+      return true;
+    };
+  }
 
   /// v1.4.2 路由游标（路由游标推进语义）：路由成功 +1，
   /// 与排序键组合实现「轮换-跳过冷却-按策略排序」。
@@ -1915,6 +1989,9 @@ class LlmService {
       // v1.4.27 P3「假 ✅ 清零」：深度搜索 / 引用 / 记忆 / 图表 / AskUser 等
       // 13 个工具，此前只在 REST 端点可用，模型无法自主调用，现注册进主循环。
       ...advancedToolSchemas(),
+      // v1.4.28 第 2 期：子 Agent 委派 / 记忆图谱 / 模型目录 / ToolPkg 校验 /
+      // Rust QR / 渲染配置 6 个工具，真实能力由 _runV1428Tool 回调注入。
+      ...v1428ToolSchemas(),
       // MCP_HOOK：主 agent 注入的动态工具（mcpDynamicTools）在此拼接。
       ...mcpDynamicTools,
     ];
@@ -2029,6 +2106,161 @@ class LlmService {
       );
       final failed = out.startsWith('错误：');
       return <String, dynamic>{'success': !failed, 'output': out};
+    } catch (e) {
+      return <String, dynamic>{'success': false, 'output': '执行失败: $e'};
+    }
+  }
+
+  // ==================== v1.4.28 第 2 期：主循环可自主调用 ====================
+
+  /// 6 个 v1.4.28 工具的真实能力注入。所有回调都接到真实实现：
+  /// delegate → delegateToSubAgent（真实上游）、qr → Rust agnQrMatrix、
+  /// memoryGraph → Store 中的图谱、catalog → 内置目录、validatePkg → ToolPkg
+  /// 校验、renderConfig → 落盘配置。绝不伪造结果。
+  Future<String> _runV1428Tool(String name, Map<String, dynamic> args) =>
+      runV1428Tool(
+        name,
+        args,
+        delegate: (agentId, task, depth, chain, context) =>
+            delegateToSubAgent(
+                agentId: agentId,
+                task: task,
+                depth: depth,
+                chain: chain,
+                context: context),
+        memoryGraph: _v1428GraphSnapshot,
+        catalogSearch: (q) => searchCatalog(q),
+        validatePkg: (m) => validateToolPkg(m),
+        qr: (text, ecc) => agnQrMatrix(text, ecc: ecc),
+        renderConfig: _v1428RenderConfig,
+      );
+
+  Map<String, dynamic> _v1428Extras() {
+    final e = store.config['extras'];
+    if (e is! Map) return <String, dynamic>{};
+    final v = e['v1428'];
+    return v is Map<String, dynamic> ? v : <String, dynamic>{};
+  }
+
+  Map<String, dynamic> _v1428GraphSnapshot() {
+    final v = _v1428Extras()['memory_graph'];
+    final g = v is Map<String, dynamic>
+        ? MemoryGraph.fromJson(v)
+        : MemoryGraph.fromMemories(store.memories);
+    return <String, dynamic>{'graph': g.toJson(), 'stats': g.stats()};
+  }
+
+  Map<String, dynamic> _v1428RenderConfig() {
+    final v = _v1428Extras()['render_config'];
+    return v is Map<String, dynamic>
+        ? <String, dynamic>{...v}
+        : <String, dynamic>{
+            'mermaid': true,
+            'citation_highlight': true,
+            'code_line_numbers': true,
+            'thinking_expand_lines': 5,
+          };
+  }
+
+  /// v1.4.28 P2-3：真实子 Agent 委派执行（供主循环 delegate_agent 工具与
+  /// ApiV1428 的 /api/agents/delegate 共用）。
+  ///
+  /// 流程：读注册表 → 选 Agent（显式 id 或 planDelegation 关键词匹配）→
+  /// validateDelegation 防循环/深度 → buildDelegationMessages 隔离上下文 →
+  /// _callUpstreamOnce 真实调用上游补全 → mergeDelegationResult 归并。
+  /// 任何一步失败都如实返回 ok:false，绝不伪造子 Agent 输出。
+  Future<Map<String, dynamic>> delegateToSubAgent({
+    required String agentId,
+    required String task,
+    required int depth,
+    List<String> chain = const <String>[],
+    String? context,
+    int maxDepth = 3,
+  }) async {
+    final started = DateTime.now().millisecondsSinceEpoch;
+    final specs = <SubAgentSpec>[];
+    final raw = _v1428Extras()['sub_agents'];
+    if (raw is List) {
+      for (final m in raw) {
+        final s = parseSubAgentSpec(m);
+        if (s != null) specs.add(s);
+      }
+    }
+    if (specs.isEmpty) {
+      return <String, dynamic>{
+        'ok': false,
+        'error': '尚未注册任何子 Agent（/api/agents 可新增）',
+      };
+    }
+    final chosenId = agentId.isNotEmpty ? agentId : (planDelegation(task, specs) ?? '');
+    if (chosenId.isEmpty) {
+      return <String, dynamic>{
+        'ok': false,
+        'error': '没有匹配到可处理该任务的子 Agent（未随机挑选、未伪造）',
+      };
+    }
+    final check = validateDelegation(
+        parentId: chain.isEmpty ? 'main' : chain.last,
+        childId: chosenId,
+        depth: depth,
+        maxDepth: maxDepth,
+        chain: chain);
+    if (check['ok'] != true) {
+      return <String, dynamic>{'ok': false, 'error': '委派被拒绝：${check['reason']}'};
+    }
+    final spec = specs.firstWhere(
+      (s) => s.id == chosenId,
+      orElse: () => specs.first,
+    );
+    // 权限裁剪：子 Agent 声明的 tools 必须在 permissions 允许范围内。
+    final allowed = spec.tools.where((t) => isToolAllowed(spec, t)).toList();
+    final messages = buildDelegationMessages(
+        task: task, spec: spec, context: context);
+    try {
+      final out = await _callUpstreamOnce(messages, 4096);
+      if (out == null || out.trim().isEmpty) {
+        return <String, dynamic>{
+          'ok': false,
+          'error': '子 Agent 上游补全失败：无可用模型 / Key 或调用出错（未伪造结果）',
+        };
+      }
+      return mergeDelegationResult(
+        agentId: chosenId,
+        task: task,
+        ok: true,
+        output: out,
+        elapsedMs: DateTime.now().millisecondsSinceEpoch - started,
+      )..addAll(<String, dynamic>{
+          'allowed_tools': allowed,
+          'depth': depth,
+          'chain': <String>[...chain, chosenId],
+        });
+    } catch (e) {
+      return <String, dynamic>{'ok': false, 'error': '子 Agent 执行异常：$e'};
+    }
+  }
+
+  /// v1.4.28 P2-12：工具测试器的公开真实执行入口。
+  /// 只分派「纯函数/只读」工具（v1.4.27 的 13 个 advanced + v1.4.28 的 6 个），
+  /// 明确拒绝有副作用的文件/终端/桥接工具——避免测试器误触发删除/执行。
+  /// 供 ApiV1428 的 `/api/tools/run` 调用；失败如实返回，不伪造结果。
+  Future<Map<String, dynamic>> runToolForTester(
+      String name, Map<String, dynamic> args) async {
+    try {
+      if (_advancedToolNames.contains(name)) {
+        return await _runAdvancedTool(name, args);
+      }
+      if (v1428ToolNames.contains(name)) {
+        final out = await _runV1428Tool(name, args);
+        return <String, dynamic>{
+          'success': !out.startsWith('错误'),
+          'output': out,
+        };
+      }
+      return <String, dynamic>{
+        'success': false,
+        'output': '工具测试器仅支持纯函数/只读工具；「$name」有副作用或未注册，拒绝试跑',
+      };
     } catch (e) {
       return <String, dynamic>{'success': false, 'output': '执行失败: $e'};
     }
@@ -2779,6 +3011,14 @@ class LlmService {
           // v1.4.27 P3：advanced 工具（13 个纯函数/只读工具 + 真实深度搜索）。
           if (_advancedToolNames.contains(name)) {
             return await _runAdvancedTool(name, args);
+          }
+          // v1.4.28 第 2 期：6 个工具接真实能力（上游委派 / Rust QR / 本地数据）。
+          if (v1428ToolNames.contains(name)) {
+            final out = await _runV1428Tool(name, args);
+            return <String, dynamic>{
+              'success': !out.startsWith('错误'),
+              'output': out,
+            };
           }
           // v1.4.23 MCP_HOOK：未知工具优先交给已注入的 MCP 调用回调。
           final invoker = mcpToolInvoker;

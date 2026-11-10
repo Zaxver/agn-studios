@@ -136,7 +136,8 @@ void main() {
       final rust = AgnCore.withLibrary(lib);
       expect(rust.available, isTrue, reason: 'load_error=${rust.loadError}');
       expect(rust.abiVersion, 1);
-      expect(rust.version, '1.4.27');
+      expect(rust.version, matches(RegExp(r'^1\.4\.\d+$')),
+        reason: 'Rust crate 版本随每版推进；此处校验系列格式');
 
       final health = rust.health();
       expect(health['engine'], 'agn-core');

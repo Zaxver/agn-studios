@@ -180,7 +180,7 @@
 
 ---
 
-## 11. 执行进度（v1.4.27，第 0 期验收后回填）
+## 11. 执行进度（v1.4.28 第 2 期首批验收后回填）
 
 > 对照 §9「第 0 期出口条件」逐条核验，全部达成；真实 `data/` 未触碰。完整变更见《AGN-交接说明.md》「二八」节。
 
@@ -199,12 +199,36 @@
 - **C3 后台任务通知**：`buildSystem()` 消费 `pendingNotifications()` 注入下一轮。
 - **C4 部分**：工具测试器经 `onRun` 真实调后端；Mermaid / QR 在无渲染器/编码库时如实标注源码视图/文本分享（**真渲染/真二维码仍属 P2-11/10 待办**）。
 
+### ✅ 第 2 期首批（v1.4.28，纯软件能力）已关闭
+
+> 用户「继续推进 P1、P2、P3，可分多版交付、自动继续」→ 本批只做纯 Dart/Rust 可完整验证的软件能力，不含需真机/原生权限的项。
+
+| 清单项 | 状态 | v1.4.28 落地 |
+|---|---|---|
+| P2 A-1 HTTP 代理 | ✅ | `http_proxy.dart` + `llm.dart` 真实 `findProxy`/`authenticateProxy`；回环强制直连，未配置不触碰网络路径 |
+| P2 A-3 子 Agent / A2A | ✅（软件层） | `sub_agent.dart` + `delegateToSubAgent()` 真实上游 + REST CRUD/Card/委派；无 Key 如实失败 |
+| P2 A-10 QR 真二维码 | ✅ | Rust `qr.rs` 零依赖编码器 + C ABI + FFI + 前端 `CustomPainter`；降级不伪造 |
+| P2 A-11 Mermaid 真渲染 | ✅（子集） | flowchart/graph TD\|LR 子集真渲染；时序/甘特如实回退源码 |
+| P2 A-12 工具测试器接线 | ✅ | 顶栏入口 → 真实 `/api/tools/run`，副作用工具拒绝 |
+| P2 A-13 记忆图谱 | ✅ | 节点/边/最短路径/聚类 + REST 写入读回 |
+| P2 A-14 ToolPkg | ✅（本地） | manifest 校验/注册计划/权限裁剪；在线分发字段拒绝（G8） |
+| §4.2-17 ko/zh_hant 全量 | ✅ | 168 → 918 条，覆盖 100%（覆盖非质量，译文如实标注） |
+| §4.2-18 翻译历史落盘 | ✅ | 写入 + 启动回填 |
+| §4.2-19 models.dev 快照 | ✅ | 内置 12 家 / 31 模型，标 `builtin-snapshot`，不伪造实时 |
+| §4.2-20 消息队列闭环 | ✅ | `/api/inbox/push` 入队 |
+| §4.2-21 渲染配置 | ⚠️ 部分 | 后端下发与 REST 写入已全；**前端真生效仍待核验**，不冒充完成 |
+| §4.2-22 WebUI v2 深度体验 | ⏳ | 留待 v1.4.30 |
+| P3 档 C | ✅ 部分 | 22 端点 + 6 主循环工具 + 前端真渲染/真二维码/测试器接线，假 ✅ 进一步清零 |
+
 ### ⏳ 仍待后续期（未实施，非遗漏）
 
-- **第 1 期**：P1 第二层 8 项（proot / 无障碍 / MediaProjection / 本地推理 / 无声媒体生成 / 浏览器 Agent / 可视化工作流 / Room-ObjectBox）+ B 类 10 项；依赖 Kotlin 平台通道与 Rust 重能力渐进落地。方案 B 当前 Rust 仅承担密码学/编码/流解析原语。
-- **第 2 期**：P2 A 类 16 项（HTTP 代理 / OAuth / 子 Agent-A2A / 并行对话 / SSH-SFTP / 代码编辑器 / 浏览器 Agent 化 / 多角色群聊 / 角色卡 AI 生成 / QR 真二维码 / Mermaid 真渲染 / 工具测试器接线导航 / 记忆图谱 / ToolPkg / 自定义 JS 搜索 / Material 3 细粒度主题）。
-- **第 3 期**：§4.2 六项收尾（ko/zh_hant 主字典全量 / 翻译历史落盘 / models.dev 快照目录 / 消息队列完整闭环 / 渲染配置全量生效 / WebUI v2 深度体验）、参照基线切到 Operit 当前版、文档 ✅ 口径全量修正。
+- **v1.4.29（第 1 期）**：P1 第二层 8 项（proot / 无障碍 / MediaProjection / 本地推理 / 无声媒体生成 / 浏览器 Agent / 可视化工作流 / Room-ObjectBox）+ B 类 10 项；依赖 Kotlin 平台通道与 Rust 重能力渐进落地，**需真机验证，非探测/降级冒充完成**。
+- **v1.4.30（第 2/3 期）**：P2 A 类剩余（OAuth / SSH-SFTP / 代码编辑器-Diff / 多角色群聊 / 角色卡 AI 生成 / 并行对话 / 自定义 JS 搜索 / Material 3 细粒度主题 / 内置浏览器 Agent 化 / 渲染配置前端真生效）、WebUI v2 深度体验、参照基线切 Operit 当前版、文档 ✅ 口径全量修正。
 
-### 全量验收（v1.4.27）
+### 全量验收（v1.4.28）
 
-Rust `cargo test` 14/14 + `clippy` 0 warning + C ABI smoke 16/16；后端 `dart analyze` 0 issue、`dart test` 550/1skip；前端 `flutter analyze` 0 error/0 warning、`flutter test` 161/161；AOT 冒烟 30/30；APK `versionCode=35` 且 `lib/arm64-v8a/libagn_core.so` 打入；源码包 226 文件含 `agn-core/`；`publish 1.4.27` 自动推送 + 文档二次 sync + 远端 tag/Release 核验。
+Rust `cargo test` 29/29 + `clippy` 0 warning + C ABI smoke 全 PASS（24 项）+ `build.sh` exit=0；后端 `dart analyze` 0 issue、`dart test` 723/1skip；前端 `flutter analyze` 0 error/0 warning（250 info）、`flutter test` 210/210；AOT 冒烟 `smoke_v1428.py` 51/51；AOT 10.4 MB；APK `versionCode=36 / versionName=1.4.28` 且 `lib/arm64-v8a/libagn_core.so` 打入；源码包含 `agn-core/src/qr.rs` 与全部 v1428 文件；`publish 1.4.28` 自动推送 + 文档二次 sync + 远端 tag/Release 核验。真实 `data/` 未触碰。
+
+### 全量验收（v1.4.27，历史）
+
+Rust `cargo test` 14/14 + `clippy` 0 warning + C ABI smoke 16/16；后端 `dart test` 550/1skip；前端 `flutter test` 161/161；AOT 冒烟 30/30；APK `versionCode=35` 且 `.so` 打入；源码包 226 文件含 `agn-core/`。

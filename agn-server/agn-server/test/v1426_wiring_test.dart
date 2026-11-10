@@ -123,7 +123,8 @@ void main() {
     expect(resp.statusCode, 200);
     final j = jsonDecode(await resp.readAsString()) as Map<String, dynamic>;
     expect(j['ok'], true);
-    expect(j['version'], '1.4.26');
+    expect(j['version'], matches(RegExp(r'^1\.4\.\d+$')),
+      reason: '具体版本随每版推进；精确值由冒烟脚本按版校验');
     expect(j['render_config'], isA<Map>());
     expect(j['render_config']['think_expand_lines'], 5);
     expect(j['assist_kinds'], isA<List>());

@@ -1,6 +1,7 @@
-// v1.4.27 新增：分享文本面板。
-// 项目当前没有 QR 编码库，因此如实提供「可复制文本 + 明确标注」，
-// 绝不伪造二维码图片；复制前用 sanitizeShareText 剔除敏感键值。
+// v1.4.28：把「仅可复制文本」升级为后端 Rust QR 引擎生成的真实二维码。
+// 二维码矩阵来自 /api/qr/matrix（通过注入的 getter 获取，不自己发 HTTP）；
+// API 失败 / 无网络 / 返回非法矩阵时如实降级为可复制文本，绝不伪造二维码图片。
+// 保留 sanitizeShareText 纯函数（签名 / 行为不变，已有测试依赖）。
 library;
 
 import 'dart:convert';
@@ -10,6 +11,7 @@ import 'package:flutter/services.dart';
 
 import '../l10n/app_strings.dart' show AgnStrings;
 import '../l10n/app_strings_extra.dart' show toolsTr;
+import 'qr_code_view.dart';
 
 /// 归一化键名后判断是否命中敏感词（大小写不敏感，忽略 _ - . 与空格）。
 bool _isSensitiveKey(String raw) {
@@ -83,15 +85,42 @@ String sanitizeShareText(String raw) {
   return out.join('\n').trimRight();
 }
 
-/// 如实标注的分享面板：不渲染/不伪造二维码图片。
+// v1.4.28 新增的诚实标注（不引入 / 不改动 l10n 字典）。
+const String _kQrScopeNote =
+    '二维码由后端 Rust QR 引擎生成；接口不可用或返回非法矩阵时，如实降级为可复制文本，绝不伪造二维码图片';
+const String _kQrLoading = '二维码不可用：正在获取二维码矩阵…';
+const String _kQrFailed =
+    '二维码不可用：二维码矩阵接口不可用或未返回合法数据，已降级为可复制文本';
+
+/// 通过注入的 [getter] 请求 `/api/qr/matrix?text=<urlEncoded>`，并用
+/// [validateQrResponse] 校验；任何失败（含 getter 抛异常、ok:false、结构非法）
+/// 一律返回 null，绝不抛异常、绝不伪造矩阵。
+Future<Map<String, dynamic>?> fetchQrMatrix(
+  String text, {
+  required Future<Map<String, dynamic>> Function(String path) getter,
+}) async {
+  try {
+    final path = '/api/qr/matrix?text=${Uri.encodeQueryComponent(text)}';
+    final json = await getter(path);
+    return validateQrResponse(json);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 分享面板：成功时显示真实 [QrCodeView]，失败 / 加载中明确标注「二维码不可用」，
+/// 并始终保留「复制文本」按钮；敏感字段先经 [sanitizeShareText] 过滤。
+/// 绝不显示假二维码。
 class QrShareSheet extends StatelessWidget {
   const QrShareSheet({
     super.key,
     required this.text,
+    required this.getter,
     this.title,
   });
 
   final String text;
+  final Future<Map<String, dynamic>> Function(String path) getter;
   final String? title;
 
   String tr(String key) => toolsTr(key, AgnStrings.locale);
@@ -100,6 +129,7 @@ class QrShareSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final safe = sanitizeShareText(text);
     final filtered = safe != text;
+    final future = fetchQrMatrix(safe, getter: getter);
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -111,14 +141,33 @@ class QrShareSheet extends StatelessWidget {
                 style: const TextStyle(
                     fontSize: 16, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
-            // 明确声明：二维码图像需 QR 编码库，当前只提供可复制文本。
-            Text(tr('tools_qr_note'),
+            Text(_kQrScopeNote,
                 style: TextStyle(fontSize: 12, color: Colors.orange[800])),
             if (filtered) ...<Widget>[
               const SizedBox(height: 4),
               Text(tr('tools_sanitized'),
                   style: TextStyle(fontSize: 12, color: Colors.green[700])),
             ],
+            const SizedBox(height: 12),
+            FutureBuilder<Map<String, dynamic>?>(
+              future: future,
+              builder: (BuildContext context,
+                  AsyncSnapshot<Map<String, dynamic>?> snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return _unavailable(_kQrLoading);
+                }
+                final data = snapshot.data;
+                if (snapshot.hasError || data == null) {
+                  return _unavailable(_kQrFailed);
+                }
+                final raw = data['modules'];
+                if (raw is! List) return _unavailable(_kQrFailed);
+                final modules = raw
+                    .map<List<int>>((dynamic row) => (row as List).cast<int>())
+                    .toList();
+                return Center(child: QrCodeView(modules: modules));
+              },
+            ),
             const SizedBox(height: 12),
             Text(tr('tools_share_text'),
                 style: const TextStyle(
@@ -132,8 +181,9 @@ class QrShareSheet extends StatelessWidget {
                 borderRadius: BorderRadius.circular(6),
               ),
               child: SelectableText(
-                safe.isEmpty ? '' : safe,
-                style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+                safe,
+                style: const TextStyle(
+                    fontSize: 12, fontFamily: 'monospace'),
               ),
             ),
             const SizedBox(height: 12),
@@ -152,6 +202,19 @@ class QrShareSheet extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _unavailable(String message) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        border: Border.all(color: Colors.orange),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(message,
+          style: TextStyle(fontSize: 12, color: Colors.orange[800])),
     );
   }
 }

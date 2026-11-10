@@ -38,6 +38,9 @@
 - **Rust 核心层与性能护栏（v1.4.27）**：`agn-core` 零依赖 C ABI，Dart FFI 优雅降级；`/api/rust` 状态、`/api/rust/bench` 微基准；每轮 `done` 带 `content_digest`（FNV-1a 64）与 `rust_engine`；`cargo test` / `clippy` 0 warning / 真实 C 程序链接 `.so` 冒烟。
 - **广播局域网与设备发现（v1.4.27）**：`/agn.json`（免鉴权服务元信息）、`/api/lan/status`（绑定地址 / 鉴权 / 可访问 URL / 自检 / Rust 状态 / 未鉴权告警）；网络探测带超时、吞异常、不阻塞冷启动；冷启动与「打不开」专项回归。
 - **Agent 主循环工具化（v1.4.27 假 ✅ 清零）**：13 个 advanced 工具（`deep_research` 真实联网 / `cite_text` / 记忆候选 / 合并 / 文档分块 / 图表 / 日历 / AskUser / 配置分享 / 项目模板 / Git 摘要 / 模式注入 / 时间）注册进模型可自主调用的 `_toolSchemas()` 与 `_runTool()`；后台任务通知由 `buildSystem()` 注入下一轮；Mermaid / QR / 工具测试器在无渲染器/编码库时如实标注源码视图或文本分享，不伪造图形。
+- **Rust QR 真二维码（v1.4.28）**：`agn-core/src/qr.rs` 零依赖手写编码器（版本 1~10 / GF(256) RS 纠错 / 8 掩码罚分择优），经 C ABI `agn_qr_matrix` + Dart FFI 返回真实 0/1 模块矩阵，前端 `CustomPainter` 真绘制；**纯 Dart 降级不伪造二维码**。与 Python `qrcode` 标准实现逐点一致 44/44，OpenCV 解码 11/13（2 例为解码器掩码缺陷，非 Rust 错误）。
+- **Agent 能力平台化（v1.4.28）**：`api_v1428.dart` 22 条路由（子 Agent/A2A CRUD + Agent Card + 真实委派、记忆图谱、ToolPkg 本地 manifest、代理配置、models.dev 内置目录、翻译历史、收件箱、渲染配置、工具试跑、QR 矩阵）；6 个工具注册进主循环可自主调用；`llm.dart` 真实 HTTP 代理（回环直连、未配置不触碰网络路径）与 `delegateToSubAgent()`（无 Key 如实失败）；ToolPkg 含 `url/downloadUrl/remoteUrl` 等在线分发字段一律拒绝（G8，在线市场永久排除）。
+- **前端真渲染与全量本地化（v1.4.28）**：Mermaid flowchart/graph 子集真渲染（时序/甘特等如实回退源码）、QR 配置分享真二维码、工具测试器顶栏入口接真实后端、翻译历史落盘、ko / zh_hant 主字典补到 918 条全量（覆盖 100% 指覆盖非质量；字表/机器辅助译文如实标注未经母语审校）。
 - **本地 Mock 服务端**：`tools/agn_mock_server.py`，12 种预设场景，可完整测试客户端（卡住、快速输出、模拟调用工具等）。
 
 ## 快速开始
@@ -103,7 +106,8 @@ cd agn-shell && flutter pub get && flutter build apk --release
 - `agn-core/README.md` —— Rust 核心层的 C ABI / 降级语义 / 双平台构建
 - `tools/agn_gitlab_push.py` —— 每版交付末尾自动同步源码 + 建 tag/Release
 - `tools/agn_mock_server.py` —— 本地 Mock 服务端
-- `tools/smoke_v1427.py` —— AOT 冒烟（Rust 接入 / 局域网 / WebUI v2 / 降级 / 零回归）
+- `tools/smoke_v1427.py` / `tools/smoke_v1428.py` —— AOT 冒烟（Rust 接入 / 局域网 / WebUI v2 / 降级 / 零回归；v1428 追加 QR 真实矩阵 / 22 端点 / 委派如实失败 / 远程下载被拒 / 工具试跑，51/51）
+- `tools/pack_source_v1428.py` —— v1.4.28 源码打包（Dart 双工程 + `agn-core/` Rust crate）
 
 ## License
 

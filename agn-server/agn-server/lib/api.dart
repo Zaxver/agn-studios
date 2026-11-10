@@ -26,7 +26,7 @@ class Api {
     final r = Router();
 
     // ---- 健康（AgnApi.ping）----
-    r.get('/health', (_) => _json({'ok': true, 'service': 'agn-server', 'version': '1.4.27'}));
+    r.get('/health', (_) => _json({'ok': true, 'service': 'agn-server', 'version': '1.4.28'}));
 
     // ---- 会话（getConversations/createConversation/...）----
     r.get('/conversations', (_) => _json({

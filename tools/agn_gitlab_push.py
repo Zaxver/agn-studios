@@ -245,10 +245,13 @@ def sync_source():
     tools = os.path.join(REPO, "tools")
     os.makedirs(tools, exist_ok=True)
     shutil.copy2(os.path.abspath(__file__), os.path.join(tools, "agn_gitlab_push.py"))
-    for name in ("agn_mock_server.py", "smoke_v1427.py"):
-        p = os.path.join(HANDOFF, "tools", name)
-        if os.path.exists(p):
-            shutil.copy2(p, os.path.join(tools, name))
+    # v1.4.28：自动同步 tools/ 下全部 .py（Mock 服务端 / 每版 AOT 冒烟 / 源码打包脚本），
+    # 不再逐版手工维护名单，避免漏推 smoke_v1428.py / pack_source_v1428.py 等新脚本。
+    for name in sorted(os.listdir(os.path.join(HANDOFF, "tools"))):
+        if name.endswith(".py"):
+            p = os.path.join(HANDOFF, "tools", name)
+            if os.path.isfile(p):
+                shutil.copy2(p, os.path.join(tools, name))
 
     subprocess.run(["git", "add", "-A"], cwd=REPO, check=True)
     diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=REPO)

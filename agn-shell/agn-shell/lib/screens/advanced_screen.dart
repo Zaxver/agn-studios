@@ -16,6 +16,7 @@ import '../l10n/app_strings.dart' show AgnStrings;
 import '../l10n/app_strings_extra.dart' show advancedTr;
 import '../services/agn_api.dart';
 import '../services/agn_theme.dart';
+import '../widgets/qr_share_sheet.dart' show QrShareSheet;
 
 // ===================== 纯函数（配置解析 / 本地预览） =====================
 // 与 UI 解耦，便于单元测试；不依赖 Flutter binding、不访问网络或文件。
@@ -1210,6 +1211,32 @@ class _AdvancedScreenState extends State<AdvancedScreen> {
               padding: const EdgeInsets.all(12),
               child: Text(_assistResult.isEmpty ? '-' : _assistResult,
                   style: TextStyle(fontSize: 12, color: AgC.textPrimary)),
+            ),
+          ),
+          // v1.4.28 P2-10：把辅助工具结果用后端 Rust QR 引擎生成真实二维码。
+          // 注入 getter 走 /api/qr/matrix；接口不可用/无网络时组件如实降级为文本，
+          // 绝不伪造二维码图片。敏感值先经 sanitizeShareText 过滤。
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerRight,
+            child: OutlinedButton.icon(
+              icon: const Icon(Icons.qr_code_2, size: 16),
+              label: const Text('二维码分享'),
+              onPressed: _assistResult.isEmpty
+                  ? null
+                  : () => showModalBottomSheet<void>(
+                        context: context,
+                        isScrollControlled: true,
+                        builder: (_) => QrShareSheet(
+                          text: _assistResult,
+                          getter: (String path) async {
+                            final d = await _api.httpRaw('GET', path);
+                            return d is Map<String, dynamic>
+                                ? d
+                                : <String, dynamic>{'ok': false};
+                          },
+                        ),
+                      ),
             ),
           ),
         ],

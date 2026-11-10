@@ -35,6 +35,9 @@ typedef _BenchC = Uint64 Function(Pointer<Utf8>, Uint64);
 typedef _BenchD = int Function(Pointer<Utf8>, int);
 typedef _FreeC = Void Function(Pointer<Utf8>);
 typedef _FreeD = void Function(Pointer<Utf8>);
+// v1.4.28 追加：agn_qr_matrix(const char* text, int ecc) -> char* (JSON)
+typedef _QrC = Pointer<Utf8> Function(Pointer<Utf8>, Int32);
+typedef _QrD = Pointer<Utf8> Function(Pointer<Utf8>, int);
 
 /// Rust 核心层入口。单例，进程内只 dlopen 一次。
 class AgnCore {
@@ -359,6 +362,31 @@ class AgnCore {
       'fallback_active': !available,
     };
   }
+
+  /// 生成真实 QR 二维码矩阵（字节模式 UTF-8，版本 1~10 自动选择）。
+  /// 成功返回 `{"ok":true,"version":..,"size":..,"ecc":..,"modules":[[0,1,..],..]}`，
+  /// `modules` 为 0/1 整数二维数组，不含 quiet zone（前端绘制时补 4 模块白边）。
+  /// Rust 引擎就绪 → 调 `agn_qr_matrix` 解析 JSON；缺库 / ABI 不匹配 / 符号缺失 /
+  /// 任意异常一律优雅降级到纯 Dart `_dartQrMatrix`（如实报错，绝不伪造二维码）。
+  Map<String, dynamic> qrMatrix(String text, {int ecc = 0}) {
+    if (!available) return _dartQrMatrix(text, ecc);
+    try {
+      // 懒绑定：QR 符号缺失时只降级 QR 能力，不影响其它已绑定的 Rust 能力（别修坏）。
+      final fn = _lib!.lookupFunction<_QrC, _QrD>('agn_qr_matrix');
+      final p = _native(text);
+      try {
+        final j = _take(fn(p, ecc));
+        if (j.isEmpty) return _dartQrMatrix(text, ecc);
+        final v = jsonDecode(j);
+        return v is Map<String, dynamic> ? v : _dartQrMatrix(text, ecc);
+      } finally {
+        calloc.free(p);
+      }
+    } catch (_) {
+      // 优雅降级：仅 QR 能力降级，不调用 _degrade 拖垮其它能力。
+      return _dartQrMatrix(text, ecc);
+    }
+  }
 }
 
 // ---------------------------------------------------------------- 纯 Dart 回退
@@ -468,7 +496,7 @@ Map<String, dynamic> _dartSseCollect(String sse) {
 Map<String, dynamic> _dartHealth() => <String, dynamic>{
       'ok': true,
       'engine': 'dart-fallback',
-      'version': '1.4.27',
+      'version': '1.4.28',
       'abi': 0,
       'capabilities': const <String>[
         'token_estimate',
@@ -482,6 +510,15 @@ Map<String, dynamic> _dartHealth() => <String, dynamic>{
       'note': 'Rust .so 未加载，已自动降级为纯 Dart 实现；功能一致，性能略低',
     };
 
+/// 纯 Dart 降级：**如实报错，绝不伪造二维码**（G7「不冒充完成」）。
+/// `text` / `ecc` 保留以与 Rust 路径签名统一；纯 Dart 不提供 QR 编码能力。
+Map<String, dynamic> _dartQrMatrix(String text, int ecc) => <String, dynamic>{
+      'ok': false,
+      'error':
+          'Rust QR 引擎不可用；纯 Dart 降级不提供 QR 编码（请检查 libagn_core.so）',
+      'engine': 'dart-fallback',
+    };
+
 // ---------------------------------------------------------------- 顶层便捷函数
 
 int agnTokenEstimate(String text) => AgnCore.instance.tokenEstimate(text);
@@ -490,3 +527,7 @@ Map<String, dynamic> agnSseCollect(String sse) =>
 String agnSha256Hex(String text) => AgnCore.instance.sha256Hex(text);
 String agnFnv1a64Hex(String text) => AgnCore.instance.fnv1a64Hex(text);
 Map<String, dynamic> agnCoreStatus() => AgnCore.instance.status();
+
+/// 顶层便捷函数：生成真实 QR 矩阵（引擎不可用时优雅降级为如实报错的纯 Dart 实现）。
+Map<String, dynamic> agnQrMatrix(String text, {int ecc = 0}) =>
+    AgnCore.instance.qrMatrix(text, ecc: ecc);

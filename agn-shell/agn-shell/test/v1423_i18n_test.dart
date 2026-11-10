@@ -1,5 +1,11 @@
 /// v1.4.23 第 3 期多语言回归：5 语 tr / 回退链 / trParams / zh-en-ja 不回归。
 /// 纯 Dart 逻辑测试（无 widget、无 Flutter binding）。
+///
+/// v1.4.28 维护说明：koStrings / zhHantStrings 由「渐进补全 168 条」升级为主字典
+/// 全量 918 条。原 3 个依赖「字典仅 120~200 条 / 某些主字典 key 未覆盖需回退」的
+/// 断言已随产品决策失效，本版更新为新事实（全量覆盖 + 真译文命中）；回退链鲁棒性
+/// 改由「真正不存在的 key」用例继续保证。全量译文质量由
+/// test/v1428_i18n_full_test.dart 单独严格校验（韩文字符 / 繁体特征字 / tr 行为）。
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:agn_app/l10n/app_strings.dart';
@@ -57,31 +63,37 @@ void main() {
       }
     });
 
-    test('ko 未覆盖 key 回退到 ja（与 ja 结果一致）', () {
-      // 该长串在 _ja / _en 字典里，但不在 koStrings 核心词条里。
+    test('全量字典后主字典长 key 在 ko 下命中韩语译文（v1.4.28）', () {
+      // v1.4.23 时此长串仅在 _en/_ja 主字典、koStrings 未覆盖 → 回退 ja；
+      // v1.4.28 起 koStrings 覆盖主字典全量，此 key 已收录真韩语译文（含韩文）。
       const key =
           'AGN Studios Terminal — 后端未连接：命令无法执行，请到「设置 → 后端」检查';
-      expect(koStrings.containsKey(key), isFalse);
-      AgnStrings.locale = 'ja';
-      final jaResult = tr(key);
+      expect(koStrings.containsKey(key), isTrue);
       AgnStrings.locale = 'ko';
-      expect(tr(key), jaResult);
-      expect(tr(key).trim(), isNotEmpty);
+      final koResult = tr(key);
+      expect(koResult.trim(), isNotEmpty);
+      expect(koResult, isNot(key), reason: '不应回落简体中文原文');
+      expect(RegExp(r'[\uAC00-\uD7A3]').hasMatch(koResult), isTrue,
+          reason: '应含韩文字符而非 ja/中文照抄');
     });
 
-    test('ko 未覆盖且 ja/en 也无 → 回落中文原文', () {
+    test('ko 完全未知 key → 回落中文原文', () {
       expect(koStrings.containsKey(unknown), isFalse);
       AgnStrings.locale = 'ko';
       expect(tr(unknown), unknown);
     });
 
-    test('zh_hant 未覆盖 key 回落简体中文原文', () {
+    test('全量字典后主字典长 key 在 zh_hant 下命中繁体（v1.4.28）', () {
+      // v1.4.23 时此长串未覆盖 → 回落简体；v1.4.28 全量后返回繁体译文。
       const key =
           'AGN Studios Terminal — 后端未连接：命令无法执行，请到「设置 → 后端」检查';
-      expect(zhHantStrings.containsKey(key), isFalse);
+      expect(zhHantStrings.containsKey(key), isTrue);
       AgnStrings.locale = 'zh_hant';
-      expect(tr(key), key);
-      expect(tr(key).trim(), isNotEmpty);
+      final r = tr(key);
+      expect(r.trim(), isNotEmpty);
+      expect(r, isNot(key), reason: '不应回落简体中文原文');
+      expect(RegExp(r'[後連無執請設檢]').hasMatch(r), isTrue,
+          reason: '应含繁体特征字');
     });
 
     test('en / ja 字典缺失 key 回退中文原文', () {
@@ -178,9 +190,10 @@ void main() {
     });
   });
 
-  group('新语言字典覆盖（渐进补全）', () {
-    test('koStrings / zhHantStrings 覆盖 120~200 条且 key 集合一致', () {
-      expect(koStrings.length >= 120 && koStrings.length <= 200, isTrue,
+  group('新语言字典覆盖（v1.4.28 全量）', () {
+    test('koStrings / zhHantStrings 覆盖主字典全量（≥900 条且 key 集合一致）', () {
+      // v1.4.23 渐进补全为 120~200 条；v1.4.28 起补齐到主字典全量（918 条）。
+      expect(koStrings.length, greaterThanOrEqualTo(900),
           reason: 'koStrings.length=${koStrings.length}');
       expect(zhHantStrings.length, koStrings.length);
       expect(koStrings.keys.toSet(), zhHantStrings.keys.toSet());

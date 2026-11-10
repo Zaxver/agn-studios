@@ -271,6 +271,145 @@ class AgnApi {
     return d;
   }
 
+  // ===================== v1.4.28 第 2/3 期新增端点 =====================
+  // 全部走 _ensure() + _http()；失败抛异常由调用方处理，绝不伪造数据。
+  // 对应后端 ApiV1428（lib/api_v1428.dart）。
+
+  /// GET /api/qr/matrix —— Rust QR 真二维码矩阵；ok:false 时调用方如实降级为文本。
+  Future<Map<String, dynamic>> qrMatrix(String text, {int ecc = 0}) async {
+    _ensure();
+    final q = Uri.encodeQueryComponent(text);
+    final d = await _http('GET', '/api/qr/matrix?text=$q&ecc=$ecc')
+        as Map<String, dynamic>;
+    return d;
+  }
+
+  /// GET /api/agents —— 本地子 Agent 注册表。
+  Future<Map<String, dynamic>> listSubAgents() async {
+    _ensure();
+    return await _http('GET', '/api/agents') as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> saveSubAgent(Map<String, dynamic> body) async {
+    _ensure();
+    return await _http('POST', '/api/agents', body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> deleteSubAgent(String id) async {
+    _ensure();
+    return await _http('DELETE', '/api/agents/${Uri.encodeComponent(id)}')
+        as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> a2aAgentCard() async {
+    _ensure();
+    return await _http('GET', '/api/agents/card') as Map<String, dynamic>;
+  }
+
+  /// POST /api/agents/delegate —— 真实委派（走上游），失败如实返回 ok:false。
+  Future<Map<String, dynamic>> delegateSubAgent(Map<String, dynamic> body) async {
+    _ensure();
+    return await _http('POST', '/api/agents/delegate', body)
+        as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> memoryGraph() async {
+    _ensure();
+    return await _http('GET', '/api/memory/graph') as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> saveMemoryGraph(Map<String, dynamic> graph) async {
+    _ensure();
+    return await _http('POST', '/api/memory/graph', {'graph': graph})
+        as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> listToolPkgs() async {
+    _ensure();
+    return await _http('GET', '/api/tool-pkgs') as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> validateToolPkg(Map<String, dynamic> manifest) async {
+    _ensure();
+    return await _http('POST', '/api/tool-pkgs/validate', {'manifest': manifest})
+        as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> toolPkgInstallPlan(
+      Map<String, dynamic> manifest) async {
+    _ensure();
+    return await _http('POST', '/api/tool-pkgs/install-plan',
+        {'manifest': manifest}) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> getProxyConfigV28() async {
+    _ensure();
+    return await _http('GET', '/api/proxy/config') as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> setProxyConfigV28(
+      Map<String, dynamic> config) async {
+    _ensure();
+    return await _http('POST', '/api/proxy/config', {'config': config})
+        as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> modelCatalogV28(
+      {String query = '', String provider = ''}) async {
+    _ensure();
+    final q = query.isEmpty ? '' : '&q=${Uri.encodeQueryComponent(query)}';
+    final p = provider.isEmpty
+        ? ''
+        : '&provider=${Uri.encodeQueryComponent(provider)}';
+    return await _http('GET', '/api/models/catalog?_=1$q$p')
+        as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> translateHistoryV28({int limit = 50}) async {
+    _ensure();
+    return await _http('GET', '/api/translate/history?limit=$limit')
+        as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> addTranslateHistoryV28(
+      String text, String translated, String target) async {
+    _ensure();
+    return await _http('POST', '/api/translate/history', {
+      'text': text,
+      'translated': translated,
+      'target': target,
+    }) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> clearTranslateHistoryV28() async {
+    _ensure();
+    return await _http('DELETE', '/api/translate/history')
+        as Map<String, dynamic>;
+  }
+
+  /// POST /api/tools/run —— 工具测试器真实试跑（P2-12 收口）。
+  /// 返回 {ok, output, ...}；失败显示错误，不吞、不伪造。
+  Future<Map<String, dynamic>> runToolV28(
+      String tool, Map<String, dynamic> args) async {
+    _ensure();
+    return await _http('POST', '/api/tools/run', {
+      'tool': tool,
+      'args': args,
+    }) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> getRenderConfigV28() async {
+    _ensure();
+    return await _http('GET', '/api/render/config') as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> setRenderConfigV28(
+      Map<String, dynamic> config) async {
+    _ensure();
+    return await _http('POST', '/api/render/config', {'config': config})
+        as Map<String, dynamic>;
+  }
+
   /// 远程会话 JSON → Conversation（服务端 camelCase → 模型字段）
   Conversation _convFromRemote(Map<String, dynamic> j) => Conversation(
         id: (j['id'] ?? '') as String,

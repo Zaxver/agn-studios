@@ -1,13 +1,14 @@
-// v1.4.27 新增：Mermaid 源码视图组件。
-// 项目当前没有 WebView / mermaid.js 依赖，因此如实提供「源码 + 可读文本」视图，
-// 并明确标注「当前为源码视图，图形渲染需 WebView + mermaid.js」，
-// 绝不假装已经渲染出图形。
+// v1.4.28：把「源码视图」升级为纯 Dart 解析 + Flutter CustomPainter 真渲染。
+// 不引入 WebView / mermaid.js（重量级、易卡顿）；只支持 flowchart/graph
+// TD|TB|LR|BT|RL 子集，时序图 / 甘特图等如实回退源码视图，绝不冒充全量 Mermaid。
+// 保留 mermaidFallbackText 纯函数（签名 / 行为不变，已有测试依赖）与源码切换。
 library;
 
 import 'package:flutter/material.dart';
 
 import '../l10n/app_strings.dart' show AgnStrings;
 import '../l10n/app_strings_extra.dart' show toolsTr;
+import 'mermaid_graph.dart';
 
 /// 把 mermaid 源码转成可读行：识别 flowchart/graph 声明、节点声明与连线。
 /// 这是纯文本降级，不是渲染；未知语法原样保留，绝不编造图形。
@@ -91,8 +92,17 @@ String _nodeText(String raw, Map<String, String> labels) {
   return labels[plain] ?? plain;
 }
 
-/// 如实标注的 Mermaid 源码视图（非图形渲染）。
-class MermaidView extends StatelessWidget {
+// v1.4.28 新增的诚实标注（不引入 / 不改动 l10n 字典）。
+const String _kUnsupportedNote =
+    '当前 Mermaid 类型暂不支持图形渲染，显示源码';
+const String _kScopeNote =
+    '支持 flowchart / graph TD|LR 子集，不支持时序图 / 甘特图等；其余回退源码视图';
+const String _kSourceChosenNote =
+    '当前显示 Mermaid 源码视图（可切回「图形」）';
+
+/// 真渲染视图：支持的子集用 [MermaidPainter] 画节点图，其余如实回退源码视图，
+/// 并提供「图形 / 源码」切换。绝不显示伪造的图形 / 图片。
+class MermaidView extends StatefulWidget {
   const MermaidView({
     super.key,
     required this.code,
@@ -105,50 +115,58 @@ class MermaidView extends StatelessWidget {
   String tr(String key) => toolsTr(key, AgnStrings.locale);
 
   @override
+  State<MermaidView> createState() => _MermaidViewState();
+}
+
+class _MermaidViewState extends State<MermaidView> {
+  bool _showGraph = true;
+
+  @override
   Widget build(BuildContext context) {
-    final source = code;
-    final readable = mermaidFallbackText(code);
-    final empty = tr('tools_mermaid_empty');
+    final graph = parseMermaid(widget.code);
+    final canRender = graph.supported && !graph.isEmpty;
+    final renderGraph = canRender && _showGraph;
+    final source = widget.code;
+    final readable = mermaidFallbackText(widget.code);
+    final empty = widget.tr('tools_mermaid_empty');
+    final note = renderGraph
+        ? _kScopeNote
+        : (canRender ? _kSourceChosenNote : _kUnsupportedNote);
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: SizedBox(
-          height: height,
+          height: widget.height,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Text(tr('tools_mermaid_title'),
-                  style: const TextStyle(
-                      fontSize: 15, fontWeight: FontWeight.bold)),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(widget.tr('tools_mermaid_title'),
+                        style: const TextStyle(
+                            fontSize: 15, fontWeight: FontWeight.bold)),
+                  ),
+                  TextButton(
+                    onPressed: canRender
+                        ? () => setState(() => _showGraph = true)
+                        : null,
+                    child: const Text('图形'),
+                  ),
+                  TextButton(
+                    onPressed: () => setState(() => _showGraph = false),
+                    child: const Text('源码'),
+                  ),
+                ],
+              ),
               const SizedBox(height: 4),
-              // 明确声明：这是源码视图，图形渲染需要 WebView + mermaid.js。
-              Text(tr('tools_mermaid_note'),
+              Text(note,
                   style: TextStyle(fontSize: 12, color: Colors.orange[800])),
               const Divider(height: 12),
               Expanded(
-                child: SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(tr('tools_mermaid_source'),
-                          style: const TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 4),
-                      SelectableText(
-                        source.trim().isEmpty ? empty : source,
-                        style: const TextStyle(
-                            fontSize: 12, fontFamily: 'monospace'),
-                      ),
-                      const SizedBox(height: 12),
-                      Text(tr('tools_mermaid_readable'),
-                          style: const TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 4),
-                      SelectableText(readable.isEmpty ? empty : readable,
-                          style: const TextStyle(fontSize: 12)),
-                    ],
-                  ),
-                ),
+                child: renderGraph
+                    ? _graphArea(graph)
+                    : _sourceArea(source, readable, empty),
               ),
             ],
           ),
@@ -156,4 +174,158 @@ class MermaidView extends StatelessWidget {
       ),
     );
   }
+
+  Widget _graphArea(MermaidGraph graph) {
+    return CustomPaint(
+      painter: MermaidPainter(graph),
+      child: const SizedBox.expand(),
+    );
+  }
+
+  Widget _sourceArea(String source, String readable, String empty) {
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(widget.tr('tools_mermaid_source'),
+              style: const TextStyle(
+                  fontSize: 12, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          SelectableText(
+            source.trim().isEmpty ? empty : source,
+            style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+          ),
+          const SizedBox(height: 12),
+          Text(widget.tr('tools_mermaid_readable'),
+              style: const TextStyle(
+                  fontSize: 12, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          SelectableText(readable.isEmpty ? empty : readable,
+              style: const TextStyle(fontSize: 12)),
+        ],
+      ),
+    );
+  }
+}
+
+/// 按 [layoutGraph] 分层坐标绘制节点框、箭头、边标签与方向。
+/// 纯 CustomPainter：不依赖 Theme / 网络 / 字体引擎；文字绘制失败时静默跳过，
+/// 空图安全，可在测试环境直接调用 [paint] 而不崩。
+class MermaidPainter extends CustomPainter {
+  MermaidPainter(this.graph, {
+    this.nodeW = 120,
+    this.nodeH = 48,
+    this.gapX = 60,
+    this.gapY = 40,
+  });
+
+  final MermaidGraph graph;
+  final double nodeW;
+  final double nodeH;
+  final double gapX;
+  final double gapY;
+
+  static const Color _stroke = Color(0xFF3949AB);
+  static const Color _fill = Color(0xFFE8EAF6);
+  static const Color _dark = Color(0xFF212121);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRect(
+        Offset.zero & size, Paint()..color = const Color(0xFFFFFFFF));
+    if (graph.isEmpty) return;
+    final pos = layoutGraph(graph,
+        nodeW: nodeW, nodeH: nodeH, gapX: gapX, gapY: gapY);
+    final stroke = Paint()
+      ..color = _stroke
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    final fill = Paint()
+      ..color = _fill
+      ..style = PaintingStyle.fill;
+
+    _paintText(canvas, '方向：${graph.direction}', const Offset(8, 6),
+        size.width - 16);
+
+    // 先画边，避免压住节点。
+    for (final e in graph.edges) {
+      final a = pos[e.from];
+      final b = pos[e.to];
+      if (a == null || b == null) continue;
+      final from = Offset(a.x, a.y);
+      final to = Offset(b.x, b.y);
+      canvas.drawLine(from, to, stroke);
+      _arrowHead(canvas, from, to, stroke);
+      if (e.label != null && e.label!.isNotEmpty) {
+        _paintText(canvas, e.label!,
+            Offset((from.dx + to.dx) / 2, (from.dy + to.dy) / 2 - 8), 80);
+      }
+    }
+
+    for (final n in graph.nodes) {
+      final p = pos[n.id];
+      if (p == null) continue;
+      final center = Offset(p.x, p.y);
+      final rect =
+          Rect.fromCenter(center: center, width: nodeW, height: nodeH);
+      if (n.shape == 'round') {
+        final rrect =
+            RRect.fromRectAndRadius(rect, const Radius.circular(12));
+        canvas.drawRRect(rrect, fill);
+        canvas.drawRRect(rrect, stroke);
+      } else if (n.shape == 'diamond') {
+        final path = Path()
+          ..moveTo(center.dx, rect.top)
+          ..lineTo(rect.right, center.dy)
+          ..lineTo(center.dx, rect.bottom)
+          ..lineTo(rect.left, center.dy)
+          ..close();
+        canvas.drawPath(path, fill);
+        canvas.drawPath(path, stroke);
+      } else if (n.shape == 'circle') {
+        canvas.drawOval(rect, fill);
+        canvas.drawOval(rect, stroke);
+      } else {
+        canvas.drawRect(rect, fill);
+        canvas.drawRect(rect, stroke);
+      }
+      _paintText(canvas, n.label, center, nodeW - 10);
+    }
+  }
+
+  void _arrowHead(Canvas canvas, Offset from, Offset to, Paint paint) {
+    final d = to - from;
+    final len = d.distance;
+    if (len < 1) return;
+    final u = d / len;
+    final perp = Offset(-u.dy, u.dx);
+    final base = to - u * 9;
+    canvas.drawLine(to, base + perp * 4, paint);
+    canvas.drawLine(to, base - perp * 4, paint);
+  }
+
+  void _paintText(
+      Canvas canvas, String text, Offset center, double maxWidth) {
+    if (text.isEmpty) return;
+    try {
+      final tp = TextPainter(
+        text: TextSpan(
+            text: text,
+            style: const TextStyle(fontSize: 11, color: _dark)),
+        textDirection: TextDirection.ltr,
+        textAlign: TextAlign.center,
+      )..layout(maxWidth: maxWidth);
+      tp.paint(canvas, center - Offset(tp.width / 2, tp.height / 2));
+      tp.dispose();
+    } catch (_) {
+      return; // 字体引擎不可用时只跳过文字，节点与箭头仍可绘制。
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant MermaidPainter oldDelegate) =>
+      oldDelegate.graph.nodes.length != graph.nodes.length ||
+      oldDelegate.graph.edges.length != graph.edges.length ||
+      oldDelegate.graph.direction != graph.direction ||
+      oldDelegate.graph.supported != graph.supported;
 }

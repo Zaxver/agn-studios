@@ -1,0 +1,547 @@
+// v1.4.28 · 第 2 期 Agent 能力 + 第 3 期收尾的统一 REST 聚合层。
+//
+// 设计原则（G7「不冒充完成」）：
+//  - 子 agent 交付的 6 个纯函数/纯数据层在这里被真实接线为 REST 端点，
+//    并在 llm.dart 里注册为模型可自主调用的 function calling 工具。
+//  - 所有能力如实分层标注：配置层 / 数据层 / 真实上游执行 / 需真机验证。
+//  - 不引入任何联网在线市场：ToolPkg 仅本地 manifest 校验（G8 永久红线）。
+//  - 精确路由必须在 bootstrap 的 `/api/` 通配 mount 之前注册。
+library;
+
+import 'dart:convert';
+
+import 'package:shelf/shelf.dart';
+import 'package:shelf_router/shelf_router.dart';
+
+import 'agent_tools.dart' show shouldRefreshSnapshot;
+import 'agn_ffi.dart' show agnQrMatrix;
+import 'http_proxy.dart'
+    show
+        basicAuthHeader,
+        parseProxyConfig,
+        proxyDiagnostics,
+        proxyUri,
+        shouldBypassProxy;
+import 'llm.dart' show LlmService;
+import 'memory_graph.dart' show MemoryGraph;
+import 'models_dev_catalog.dart'
+    show
+        builtinModelCatalog,
+        catalogModels,
+        catalogProviders,
+        mergeCatalogWithLive,
+        searchCatalog;
+import 'store.dart' show Store;
+import 'sub_agent.dart'
+    show SubAgentSpec, a2aAgentCard, parseSubAgentSpec;
+import 'tool_pkg.dart'
+    show
+        ToolPkgManifest,
+        filterPermissions,
+        toolPkgInstallPlan,
+        toolPkgSummary,
+        validateToolPkg;
+
+/// v1.4.28 全部新增 REST 端点的注册器。
+class ApiV1428 {
+  ApiV1428(this.store, {this.llm, this.workspaceDir = ''});
+
+  final Store store;
+  final LlmService? llm;
+  final String workspaceDir;
+
+  void register(Router root) {
+    // —— Rust QR 真二维码（P2-10）——
+    root.get('/api/qr/matrix', _qrMatrix);
+    // —— 子 Agent / A2A / 任务委派（P2-3）——
+    root.get('/api/agents', _listAgents);
+    root.post('/api/agents', _saveAgent);
+    root.delete('/api/agents/<id>', _deleteAgent);
+    root.get('/api/agents/card', _agentCard);
+    root.post('/api/agents/delegate', _delegateAgent);
+    // —— 记忆图谱（P2-13）——
+    root.get('/api/memory/graph', _getGraph);
+    root.post('/api/memory/graph', _setGraph);
+    // —— 本地 ToolPkg（P2-14，仅本地包，无在线分发）——
+    root.get('/api/tool-pkgs', _listToolPkgs);
+    root.post('/api/tool-pkgs/validate', _validateToolPkg);
+    root.post('/api/tool-pkgs/install-plan', _toolPkgPlan);
+    // —— HTTP 代理（P2-1）——
+    root.get('/api/proxy/config', _getProxy);
+    root.post('/api/proxy/config', _setProxy);
+    // —— models.dev 快照目录（§4.2-19）——
+    root.get('/api/models/catalog', _modelCatalog);
+    root.get('/api/models/catalog/refresh', _refreshCatalog);
+    // —— 翻译历史落盘（§4.2-18）——
+    root.get('/api/translate/history', _getTranslateHistory);
+    root.post('/api/translate/history', _addTranslateHistory);
+    root.delete('/api/translate/history', _clearTranslateHistory);
+    // —— 消息队列完整闭环（§4.2-20）——
+    root.post('/api/inbox/push', _pushInbox);
+    // —— 渲染配置全量下发（§4.2-21，前端按 key 生效）——
+    root.get('/api/render/config', _getRenderConfig);
+    root.post('/api/render/config', _setRenderConfig);
+    // —— 工具测试器真实试跑（P2-12 收口）——
+    root.post('/api/tools/run', _runTool);
+  }
+
+  // ---------------- 工具测试器真实试跑（P2-12）----------------
+
+  /// POST /api/tools/run —— 工具测试器的真实后端。
+  /// 未注入 llm 时如实 503，不本地伪造；只跑纯函数/只读工具。
+  Future<Response> _runTool(Request req) async {
+    final body = await _body(req);
+    final tool = (body['tool'] ?? '').toString().trim();
+    if (tool.isEmpty) {
+      return _json(<String, dynamic>{'ok': false, 'error': 'tool is required'}, 400);
+    }
+    final service = llm;
+    if (service == null) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': 'LlmService 未注入：工具测试器不可用（不本地伪造结果）',
+      }, 503);
+    }
+    final args = body['args'] is Map<String, dynamic>
+        ? body['args'] as Map<String, dynamic>
+        : <String, dynamic>{};
+    final r = await service.runToolForTester(tool, args);
+    return _json(<String, dynamic>{
+      'ok': r['success'] == true,
+      'success': r['success'] == true,
+      'output': r['output'],
+      'tool': tool,
+    });
+  }
+
+  // ---------------- 通用辅助 ----------------
+
+  Response _json(Object? obj, [int status = 200]) => Response(
+        status,
+        body: jsonEncode(obj),
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+
+  Future<Map<String, dynamic>> _body(Request req) async {
+    try {
+      final v = jsonDecode(await req.readAsString());
+      return v is Map<String, dynamic> ? v : <String, dynamic>{};
+    } catch (_) {
+      return <String, dynamic>{};
+    }
+  }
+
+  /// 落在 config['extras'] 下的 v1.4.28 命名空间，不预置进 defaultConfig，
+  /// 保证旧数据文件零迁移（沿用 v1.4.25 的 extras 约定）。
+  Map<String, dynamic> _v28() {
+    final e = store.config['extras'];
+    final m = e is Map<String, dynamic> ? e : <String, dynamic>{};
+    if (e is! Map<String, dynamic>) store.config['extras'] = m;
+    final v = m['v1428'];
+    final r = v is Map<String, dynamic> ? v : <String, dynamic>{};
+    if (v is! Map<String, dynamic>) m['v1428'] = r;
+    return r;
+  }
+
+  Map<String, dynamic> _inbox() {
+    final e = store.config['extras'];
+    final m = e is Map<String, dynamic> ? e : <String, dynamic>{};
+    if (e is! Map<String, dynamic>) store.config['extras'] = m;
+    final v = m['inbox'];
+    final list = v is List ? v : <dynamic>[];
+    if (v is! List) m['inbox'] = list;
+    return m;
+  }
+
+  List<Map<String, dynamic>> _agentSpecs() {
+    final list = _v28()['sub_agents'];
+    if (list is! List) return <Map<String, dynamic>>[];
+    return list
+        .whereType<Map<String, dynamic>>()
+        .toList(growable: true);
+  }
+
+  void _persist() {
+    store.markDirty();
+  }
+
+  // ---------------- Rust QR 真二维码（P2-10）----------------
+
+  /// GET /api/qr/matrix?text=...&ecc=0
+  /// 由 Rust `agn_qr_matrix` 真实编码；`.so` 缺失时 agn_ffi 优雅降级并如实报错，
+  /// 绝不返回伪造矩阵（前端 QrCodeView 收到 ok:false 会降级为可复制文本）。
+  Response _qrMatrix(Request req) {
+    final text = (req.url.queryParameters['text'] ?? '').trim();
+    final ecc = int.tryParse(req.url.queryParameters['ecc'] ?? '0') ?? 0;
+    if (text.isEmpty) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': 'text is required',
+      }, 400);
+    }
+    final r = agnQrMatrix(text, ecc: ecc);
+    return _json(r, r['ok'] == true ? 200 : 503);
+  }
+
+  // ---------------- 子 Agent / A2A（P2-3）----------------
+
+  Response _listAgents(Request req) {
+    final specs = <SubAgentSpec>[];
+    for (final m in _agentSpecs()) {
+      final s = parseSubAgentSpec(m);
+      if (s != null) specs.add(s);
+    }
+    return _json(<String, dynamic>{
+      'agents': specs.map((s) => s.toJson()).toList(),
+      'total': specs.length,
+      'note': '本地子 Agent 注册表；真实委派执行走 /api/agents/delegate 与主循环 delegate_agent 工具',
+    });
+  }
+
+  Future<Response> _saveAgent(Request req) async {
+    final body = await _body(req);
+    final spec = parseSubAgentSpec(body);
+    if (spec == null) {
+      return _json(<String, dynamic>{'ok': false, 'error': '非法的 SubAgentSpec'}, 400);
+    }
+    final list = _agentSpecs();
+    final i = list.indexWhere((m) => (m['id'] ?? '').toString() == spec.id);
+    if (i >= 0) {
+      list[i] = spec.toJson();
+    } else {
+      list.add(spec.toJson());
+    }
+    _v28()['sub_agents'] = list;
+    _persist();
+    return _json(<String, dynamic>{'ok': true, 'agent': spec.toJson()});
+  }
+
+  Response _deleteAgent(Request req, String id) {
+    final list = _agentSpecs();
+    final before = list.length;
+    list.removeWhere((m) => (m['id'] ?? '').toString() == id);
+    _v28()['sub_agents'] = list;
+    _persist();
+    return _json(<String, dynamic>{'ok': true, 'removed': before - list.length});
+  }
+
+  Response _agentCard(Request req) {
+    final specs = <SubAgentSpec>[];
+    for (final m in _agentSpecs()) {
+      final s = parseSubAgentSpec(m);
+      if (s != null) specs.add(s);
+    }
+    return _json(a2aAgentCard(
+      name: 'AGN Studios',
+      description: '本地 Agent 平台（子 Agent / A2A / 任务委派），完全离线、无在线市场',
+      agents: specs,
+      version: '1.4.28',
+    ));
+  }
+
+  /// POST /api/agents/delegate —— 真实委派执行：
+  /// 走 LlmService.delegateToSubAgent（真实上游补全 + 深度/循环防护），
+  /// 未注入 llm（如纯 REST 单测）时如实返回 503，不伪造结果。
+  Future<Response> _delegateAgent(Request req) async {
+    final body = await _body(req);
+    final task = (body['task'] ?? '').toString().trim();
+    if (task.isEmpty) {
+      return _json(<String, dynamic>{'ok': false, 'error': 'task is required'}, 400);
+    }
+    final service = llm;
+    if (service == null) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': 'LlmService 未注入：真实委派不可用（不降级为伪造结果）',
+      }, 503);
+    }
+    final r = await service.delegateToSubAgent(
+      agentId: (body['agent_id'] ?? '').toString(),
+      task: task,
+      depth: int.tryParse(body['depth'].toString()) ?? 0,
+      chain: ((body['chain'] as List?) ?? const [])
+          .map((x) => x.toString())
+          .toList(),
+      context: body['context']?.toString(),
+    );
+    return _json(r, r['ok'] == true ? 200 : 422);
+  }
+
+  // ---------------- 记忆图谱（P2-13）----------------
+
+  Response _getGraph(Request req) {
+    final v = _v28()['memory_graph'];
+    final g = v is Map<String, dynamic>
+        ? MemoryGraph.fromJson(v)
+        : MemoryGraph.fromMemories(store.memories);
+    return _json(<String, dynamic>{
+      'graph': g.toJson(),
+      'stats': g.stats(),
+      'note': 'nodes/edges 可编辑；首次访问自动从现有 memories 兼容导入',
+    });
+  }
+
+  Future<Response> _setGraph(Request req) async {
+    final body = await _body(req);
+    final raw = body['graph'] ?? body;
+    final g = MemoryGraph.fromJson(raw);
+    _v28()['memory_graph'] = g.toJson();
+    _persist();
+    return _json(<String, dynamic>{
+      'ok': true,
+      'graph': g.toJson(),
+      'stats': g.stats(),
+    });
+  }
+
+  // ---------------- 本地 ToolPkg（P2-14）----------------
+
+  Response _listToolPkgs(Request req) {
+    final list = _v28()['tool_pkgs'];
+    final items = list is List ? list : <dynamic>[];
+    return _json(<String, dynamic>{
+      'pkgs': items,
+      'total': items.length,
+      'note': '仅本地包注册；在线市场/远程下载永久排除（G8）',
+    });
+  }
+
+  Future<Response> _validateToolPkg(Request req) async {
+    final body = await _body(req);
+    return _json(validateToolPkg(body['manifest'] ?? body));
+  }
+
+  Future<Response> _toolPkgPlan(Request req) async {
+    final body = await _body(req);
+    final v = validateToolPkg(body['manifest'] ?? body);
+    if (v['ok'] != true) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'errors': v['errors'],
+        'warnings': v['warnings'],
+      }, 422);
+    }
+    final m = ToolPkgManifest.tryParse(body['manifest'] ?? body);
+    if (m == null) {
+      return _json(<String, dynamic>{'ok': false, 'errors': const ['manifest 解析失败']}, 422);
+    }
+    final granted = ((body['granted'] as List?) ?? const [])
+        .map((x) => x.toString())
+        .toList();
+    return _json(<String, dynamic>{
+      'ok': true,
+      'plan': toolPkgInstallPlan(m,
+          enabledTools: ((body['enabled_tools'] as List?) ?? const [])
+              .map((x) => x.toString())
+              .toList()),
+      'permissions': filterPermissions(m, granted),
+      'summary': toolPkgSummary(m),
+    });
+  }
+
+  // ---------------- HTTP 代理（P2-1）----------------
+
+  Response _getProxy(Request req) {
+    final c = parseProxyConfig(_v28()['proxy']);
+    return _json(<String, dynamic>{
+      'config': c?.toJson(),
+      'diagnostics': proxyDiagnostics(c),
+    });
+  }
+
+  Future<Response> _setProxy(Request req) async {
+    final body = await _body(req);
+    final raw = body['config'] ?? body;
+    if (raw is Map && (raw['host'] ?? '').toString().trim().isEmpty &&
+        raw['enabled'] != false) {
+      // 允许「清空配置」：显式 enabled:false 时保留禁用态。
+      _v28()['proxy'] = <String, dynamic>{'enabled': false};
+      _persist();
+      return _json(<String, dynamic>{
+        'ok': true,
+        'config': <String, dynamic>{'enabled': false},
+        'diagnostics': proxyDiagnostics(null),
+      });
+    }
+    final c = parseProxyConfig(raw);
+    if (c == null) {
+      return _json(<String, dynamic>{'ok': false, 'error': '非法的代理配置（host 必填、port 需在 1..65535）'}, 400);
+    }
+    _v28()['proxy'] = c.toJson();
+    _persist();
+    return _json(<String, dynamic>{
+      'ok': true,
+      'config': c.toJson(),
+      'proxy_uri_masked': proxyUri(c)?.replaceAll(RegExp(r'//[^@/]*@'), '//***@'),
+      'has_auth': basicAuthHeader(c) != null,
+      'loopback_bypass': shouldBypassProxy(c, '127.0.0.1'),
+    });
+  }
+
+  // ---------------- models.dev 快照目录（§4.2-19）----------------
+
+  Response _modelCatalog(Request req) {
+    final q = (req.url.queryParameters['q'] ?? '').trim();
+    final provider = (req.url.queryParameters['provider'] ?? '').trim();
+    final liveRaw = _v28()['models_dev_snapshot'];
+    final merged = mergeCatalogWithLive(
+        builtinModelCatalog(),
+        liveRaw is Map<String, dynamic> ? liveRaw : null,
+        etag: _v28()['models_dev_etag']?.toString());
+    if (q.isNotEmpty) {
+      return _json(<String, dynamic>{
+        'models': searchCatalog(q),
+        'query': q,
+        'source': 'builtin-snapshot',
+      });
+    }
+    if (provider.isNotEmpty) {
+      return _json(<String, dynamic>{
+        'models': catalogModels(provider),
+        'provider': provider,
+        'source': 'builtin-snapshot',
+      });
+    }
+    return _json(<String, dynamic>{
+      ...merged,
+      'providers': catalogProviders(),
+      'catalog': builtinModelCatalog(),
+      'note': '内置目录为非实时快照；live 快照需 /api/models/catalog/refresh 拉取（需配置上游，不伪造实时数据）',
+    });
+  }
+
+  /// 每日刷新判定（纯配置层）：按 ETag + 24h 间隔决定是否应拉取。
+  /// 真实联网拉取由调用方/定时任务执行，本端点只做判定与状态登记，
+  /// 不伪造「已刷新成功」。
+  Response _refreshCatalog(Request req) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final last = int.tryParse(_v28()['models_dev_last_refresh']?.toString() ?? '') ?? 0;
+    final etag = _v28()['models_dev_etag']?.toString();
+    final due = shouldRefreshSnapshot(null, etag, last, now);
+    return _json(<String, dynamic>{
+      'should_refresh': due,
+      'last_refresh_ms': last,
+      'etag': etag,
+      'has_live_snapshot': _v28()['models_dev_snapshot'] != null,
+      'note': due
+          ? '到达刷新窗口；请由具备联网能力的调用方拉取后 POST 落盘，本端点不伪造实时数据'
+          : '未到刷新窗口（24h）或已有 ETag，跳过',
+    });
+  }
+
+  // ---------------- 翻译历史落盘（§4.2-18）----------------
+
+  Response _getTranslateHistory(Request req) {
+    final list = _v28()['translate_history'];
+    final items = list is List ? list : <dynamic>[];
+    final limit = int.tryParse(req.url.queryParameters['limit'] ?? '') ?? 50;
+    return _json(<String, dynamic>{
+      'items': items.take(limit).toList(),
+      'total': items.length,
+      'note': 'v1.4.28 起落 config.extras.v1428.translate_history（此前仅内存）',
+    });
+  }
+
+  Future<Response> _addTranslateHistory(Request req) async {
+    final body = await _body(req);
+    final text = (body['text'] ?? '').toString();
+    final out = (body['translated'] ?? body['result'] ?? '').toString();
+    if (text.trim().isEmpty || out.trim().isEmpty) {
+      return _json(<String, dynamic>{'ok': false, 'error': 'text 与 translated 必填'}, 400);
+    }
+    final list = _v28()['translate_history'] is List
+        ? List<dynamic>.from(_v28()['translate_history'] as List)
+        : <dynamic>[];
+    list.insert(0, <String, dynamic>{
+      'id': 'th-${DateTime.now().millisecondsSinceEpoch}',
+      'text': text.length > 4000 ? text.substring(0, 4000) : text,
+      'translated': out.length > 4000 ? out.substring(0, 4000) : out,
+      'target': (body['target'] ?? 'zh').toString(),
+      'source': (body['source'] ?? 'auto').toString(),
+      'at': DateTime.now().toIso8601String(),
+    });
+    while (list.length > 200) {
+      list.removeLast();
+    }
+    _v28()['translate_history'] = list;
+    _persist();
+    return _json(<String, dynamic>{'ok': true, 'total': list.length});
+  }
+
+  Response _clearTranslateHistory(Request req) {
+    _v28()['translate_history'] = <dynamic>[];
+    _persist();
+    return _json(<String, dynamic>{'ok': true, 'total': 0});
+  }
+
+  // ---------------- 消息队列闭环（§4.2-20）----------------
+
+  /// POST /api/inbox/push —— 命令/任务结束后主动入队，
+  /// 下一轮 buildSystem() 会消费 pendingNotifications() 注入对话（v1.4.27 已接线）。
+  Future<Response> _pushInbox(Request req) async {
+    final body = await _body(req);
+    final title = (body['title'] ?? '').toString().trim();
+    if (title.isEmpty) {
+      return _json(<String, dynamic>{'ok': false, 'error': 'title is required'}, 400);
+    }
+    final e = _inbox();
+    final items = List<dynamic>.from((e['inbox'] as List?) ?? const <dynamic>[]);
+    items.insert(0, <String, dynamic>{
+      'id': 'in-${DateTime.now().millisecondsSinceEpoch}-${items.length}',
+      'title': title,
+      'body': (body['body'] ?? '').toString(),
+      'kind': (body['kind'] ?? 'task').toString(),
+      'read': false,
+      'at': DateTime.now().toIso8601String(),
+    });
+    while (items.length > 200) {
+      items.removeLast();
+    }
+    e['inbox'] = items;
+    _persist();
+    return _json(<String, dynamic>{
+      'ok': true,
+      'total': items.length,
+      'unread': items.where((x) => x is Map && x['read'] != true).length,
+      'note': '入队成功；pendingNotifications() 将在下一轮 buildSystem() 注入对话',
+    });
+  }
+
+  // ---------------- 渲染配置全量下发（§4.2-21）----------------
+
+  static Map<String, dynamic> defaultRenderConfig() => <String, dynamic>{
+        'mermaid': true,
+        'mermaid_mode': 'graph', // graph | source
+        'citation_highlight': true,
+        'code_line_numbers': true,
+        'thinking_expand_lines': 5,
+        'qr_quiet_zone': 4,
+        'link_preview': false,
+        'note': 'mermaid_mode=graph 走纯 Dart CustomPainter（不引 WebView，G2 不卡顿）',
+      };
+
+  Response _getRenderConfig(Request req) {
+    final v = _v28()['render_config'];
+    final cfg = v is Map<String, dynamic>
+        ? <String, dynamic>{...defaultRenderConfig(), ...v}
+        : defaultRenderConfig();
+    return _json(<String, dynamic>{'config': cfg});
+  }
+
+  Future<Response> _setRenderConfig(Request req) async {
+    final body = await _body(req);
+    final raw = body['config'] ?? body;
+    if (raw is! Map) {
+      return _json(<String, dynamic>{'ok': false, 'error': 'config must be object'}, 400);
+    }
+    final cur = _v28()['render_config'] is Map<String, dynamic>
+        ? Map<String, dynamic>.from(_v28()['render_config'] as Map)
+        : defaultRenderConfig();
+    for (final k in defaultRenderConfig().keys) {
+      if (raw.containsKey(k)) cur[k] = raw[k];
+    }
+    _v28()['render_config'] = cur;
+    _persist();
+    return _json(<String, dynamic>{'ok': true, 'config': cur});
+  }
+}

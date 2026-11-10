@@ -302,6 +302,35 @@ v1.4.25 已把 §6 主线（P0 三项 / P1 ④~⑩ / P2 ⑪~⑮）全部打勾�
 
 ---
 
+## 五·补四、v1.4.28 自动推进第 1 批（P2 可软件化项 + 六项收尾 + 档 C 清零）
+
+> 用户「继续推进 P1、P2、P3，可以分多个版本交付，每完成一些交付一个版本，也就是自动继续」。本版为第 1 批：**纯 Dart/Rust 可完整验证**的软件能力。完整清单见 `/workspace/AGN-路线转向-完整待办清单.md` §11。
+
+| 清单项 | 状态 | v1.4.28 落地 |
+|---|---|---|
+| P2 A-1 HTTP 代理 | ✅ | `http_proxy.dart` 配置层 + `llm.dart` 真实 `findProxy`/`authenticateProxy`；回环强制直连；未配置不触碰网络路径 |
+| P2 A-3 子 Agent / A2A | ✅（软件层） | `sub_agent.dart` 纯逻辑 + `delegateToSubAgent()` 真实上游 + REST CRUD/Card/委派；无 Key 如实失败 |
+| P2 A-10 QR 真二维码 | ✅ | Rust `qr.rs` 零依赖编码器 + C ABI + Dart FFI + 前端 `CustomPainter`；纯 Dart 降级不伪造 |
+| P2 A-11 Mermaid 真渲染 | ✅（子集） | `mermaid_graph.dart` + `mermaid_view.dart` flowchart/graph TD\|LR 子集；不支持时序/甘特如实回退 |
+| P2 A-12 工具测试器接线 | ✅ | `main_screen.dart` 顶栏入口 → 真实 `/api/tools/run`，副作用工具拒绝 |
+| P2 A-13 记忆图谱 | ✅ | `memory_graph.dart` 节点/边/最短路径/聚类 + REST 写入读回 |
+| P2 A-14 ToolPkg | ✅（本地） | `tool_pkg.dart` manifest 校验/注册计划/权限裁剪；在线分发字段拒绝（G8） |
+| §4.2-17 ko/zh_hant 主字典全量 | ✅ | 168 → 918 条，覆盖 100%（覆盖非质量），字表/机器辅助译文如实标注 |
+| §4.2-18 翻译历史落盘 | ✅ | `extras_screen.dart` 写入 + 启动回填 |
+| §4.2-19 models.dev 快照 | ✅ | 内置 12 家 / 31 模型，标 `builtin-snapshot`，不伪造实时 |
+| §4.2-20 消息队列闭环 | ✅ | `/api/inbox/push` 入队（+ 原有 `buildSystem()` 通知注入） |
+| §4.2-21 渲染配置 | ⚠️ 部分 | 后端下发与 REST 写入已全；**前端真生效仍需后续核验**，不冒充完成 |
+| §4.2-22 WebUI v2 深度体验 | ⏳ | 留待 v1.4.30 |
+| P3 档 C | ✅ 部分 | 22 端点 + 6 主循环工具 + 前端真渲染/真二维码/测试器接线，假 ✅ 进一步清零 |
+
+**全量验收**：Rust `cargo test` 29/29 + `clippy` 0 warning + C ABI smoke 全 PASS + `build.sh` exit=0；后端 `dart analyze` 0 issue、`dart test` 723/1skip；前端 `flutter analyze` 0 error/0 warning（250 info）、`flutter test` 210/210；AOT 冒烟 51/51；APK `versionCode=36` 且 arm64 `.so` 打入；AOT 10.4 MB。真实 `data/` 未触碰。
+
+**旧测试口径修正**：`v1423_i18n_test.dart` 的 3 个「渐进补全」断言随全量字典升级失效，已更新为新事实；新测试 `v1428_i18n_full_test.dart` 严格校验译文质量（韩文字符 / 繁体特征字 / tr 行为）。前端全量重跑 210/210、0 失败。
+
+**仍待后续期**：P1 第二层 8 项 + B 类 10 项（需 Kotlin 平台通道 / 真机权限，v1.4.29）、P2 A 类剩余（OAuth / SSH-SFTP / 代码编辑器-Diff / 多角色群聊 / 角色卡 AI 生成 / 并行对话 / 自定义 JS 搜索 / Material 3 细粒度主题 / 内置浏览器 Agent 化 / 渲染配置前端真生效，v1.4.30）、参照基线切 Operit 当前版。**🔴 永久排除边界（在线市场 / 一切发声 / 虚拟形象）继续生效。**
+
+---
+
 ## 六、每期统一验收口径
 
 沿用既有交付闭环，任何一期完成都必须满足：

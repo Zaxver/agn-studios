@@ -145,6 +145,35 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
   void initState() {
     super.initState();
     _load();
+    // v1.4.28 §4.2-18：翻译历史落盘后重启回填；独立拉取，失败不影响整页。
+    _loadTranslateHistory();
+  }
+
+  /// 拉取后端 config.extras.v1428.translate_history 并回填内存列表。
+  /// 端点不存在（旧后端）或网络失败时静默保留内存历史，不弹错、不伪造。
+  Future<void> _loadTranslateHistory() async {
+    try {
+      final r = await _api.translateHistoryV28(limit: 50);
+      final items = r['items'];
+      if (items is! List) return;
+      final texts = <String>[];
+      for (final it in items) {
+        if (it is Map) {
+          final t = (it['translated'] ?? '').toString();
+          if (t.isNotEmpty) texts.add(t);
+        } else {
+          texts.add(it.toString());
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        _translationHistory
+          ..clear()
+          ..addAll(texts);
+      });
+    } catch (_) {
+      // 旧后端无该端点：如实保留「仅内存」现状，不吞主流程、不伪造。
+    }
   }
 
   @override
@@ -849,7 +878,8 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
           ),
           const Divider(),
           _section(tr('extras_history')),
-          // 如实标注：仅本次会话内存，重启清空。
+          // v1.4.28 §4.2-18：翻译历史落盘到后端 config.extras.v1428，
+          // 重启后由 initState 拉取回填；此前仅内存（如实修正旧标注）。
           _note(tr('extras_history_note')),
           if (_translationHistory.isEmpty) _empty(),
           for (final t in _translationHistory)
@@ -886,6 +916,12 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
         _translated = r;
         _translationHistory.insert(0, r);
       });
+      // v1.4.28 §4.2-18：真实落盘（异步、失败不影响本次翻译结果展示）。
+      try {
+        await _api.addTranslateHistoryV28(text, r, _targetLang);
+      } catch (_) {
+        // 旧后端/网络失败：内存历史仍可见，如实保留，不弹错打扰。
+      }
     } catch (e) {
       if (!mounted) return;
       _snack('${tr('extras_failed')}: $e');

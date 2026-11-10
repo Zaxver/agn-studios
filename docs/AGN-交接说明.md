@@ -31,6 +31,82 @@
 
 ---
 
+## 二九、v1.4.28 变更记录（自动推进第 1 批：Agent 平台化 + Rust QR 真二维码 + P2/P3 假 ✅ 清零）
+
+> **用户授权**：「继续推进 P1、P2、P3，你可以分多个版本交付，每完成一些交付一个版本。也就是自动继续」。本版是该授权下第 1 个交付版，仍是方案 B（**rust + flutter**）。
+>
+> **本批边界（如实标注）**：只做**纯 Dart/Rust 可完整验证的软件能力**——P2 A 类里可软件化项、§4.2 六项收尾、部分档 C 假 ✅ 清零；**不含需真机/原生权限的 P1 第二层 8 项与 B 类 10 项**（proot 真实执行 / 无障碍 / MediaProjection / 本地 MNN-GGUF 推理 / 无声媒体生成 / 浏览器 Agent / 可视化工作流 / Room-ObjectBox、Shizuku / 悬浮窗 / Tasker / 蓝牙 / SAF / 前台服务 / QuickJS-JNI / PTY / 桌面小组件 / MCP stdio 真可执行），留待 v1.4.29~v1.4.30 的 Kotlin 平台通道骨架，**非遗漏、按分期**。Skill/插件在线市场、TTS/STT 及一切发声、虚拟形象维持「不做/暂缓」。
+
+### 二九·一 Rust QR 真二维码（`agn-core` 零外部 crate 手写编码器）
+
+| 文件 | 内容 |
+|---|---|
+| `agn-core/src/qr.rs` | 约 805 行，**继续零依赖**：字节模式 UTF-8、版本 1~10 自动选择、GF(256) RS 纠错、码字交织、finder/timing/alignment、format/version BCH、8 掩码 N1~N4 罚分择优、zigzag 放置 |
+| `agn-core/src/lib.rs` | 新增 `agn_qr_matrix(text, ecc)` C ABI；`agn_health_json()` capabilities 追加 `qr`；crate 版本 `1.4.28` |
+| `agn-core/tests/smoke.c` | 追加 8 项真实 C 链接 QR 用例（成功矩阵尺寸 / 失败 JSON / 字符串释放安全），与原有 16 项一并 PASS；版本断言改 `1.4.x` 系列格式校验（精确值由冒烟按版校验） |
+| `lib/agn_ffi.dart` | 新增 `qrMatrix()` / `agnQrMatrix()`；**纯 Dart 降级不伪造二维码**，如实返回「Rust QR 引擎不可用，请检查 libagn_core.so」 |
+
+- 返回真实 0/1 模块矩阵 JSON（`{ok,version,size,ecc,modules}`）；前端 `QrCodeView` / `QrShareSheet` 用 `CustomPainter` 真绘制，配置分享从「文本」升级为真二维码，失败/加载中如实显示「二维码不可用」并始终保留复制文本。
+- **独立校验口径（如实）**：临时 C 驱动按行读取含空格文本（避免 `scanf("%s")` 截断）后，与 Python `qrcode` 标准实现在 11 文本 × 4 纠错档固定版本/掩码下逐点一致 **44/44（diff=0）**；OpenCV `QRCodeDetector` 解码 **11/13**，2 例为解码器对特定掩码的检测缺陷（Python 原图同掩码同样解不出），非 Rust 编码错误；**不声称 OpenCV 100% 解码**，校验脚本为验证期临时产物、未落盘。`agn-core/README.md` 的旧「53/53」表述已按此修正。
+
+### 二九·二 REST 聚合层 `api_v1428.dart`（22 条路由）+ 主循环工具
+
+新增 `lib/api_v1428.dart`，由 `bootstrap.dart` 挂载 `ApiV1428(...).register(root)`；配置/数据统一落 `store.config['extras']['v1428']`，不预置进 `defaultConfig()`，旧数据零迁移。
+
+| 分组 | 端点 | 行为 |
+|---|---|---|
+| QR | `GET /api/qr/matrix` | 调 `agnQrMatrix()`；`.so` 缺失返回 503 + `ok:false`，不伪造矩阵 |
+| 子 Agent / A2A | `GET/POST /api/agents`、`DELETE /api/agents/<id>`、`GET /api/agents/card`、`POST /api/agents/delegate` | CRUD + Agent Card + 真实委派；未注入 llm 503，无 Key/上游失败如实 `ok:false`（冒烟 422 验证） |
+| 记忆图谱 | `GET/POST /api/memory/graph` | 节点/边写入读回，`stats()` 含 `nodes/edges/isolated/by_kind` |
+| ToolPkg | `GET /api/tool-pkgs`、`POST /api/tool-pkgs/validate`、`POST /api/tool-pkgs/install-plan` | 仅本地 manifest 校验/注册计划/权限裁剪；含 `url/downloadUrl/remoteUrl` 等在线分发字段一律拒绝（**G8 红线**） |
+| 代理 | `GET/POST /api/proxy/config` | 配置解析 + 回环强制直连诊断 |
+| 模型目录 | `GET /api/models/catalog`、`GET /api/models/catalog/refresh` | 内置快照 12 家 / 31 模型，全部标 `source:'builtin-snapshot'`，**不伪造实时数据** |
+| 收尾 | `GET/POST/DELETE /api/translate/history`、`POST /api/inbox/push`、`GET/POST /api/render/config`、`POST /api/tools/run` | 翻译历史落盘、收件箱入队、渲染配置、工具试跑（未注入 llm 503） |
+
+`lib/agent_tools_v1428.dart` 把 6 个工具（`delegate_agent / memory_graph_query / model_catalog_search / tool_pkg_validate / qr_matrix / render_config_get`）注册进 `_toolSchemas()` 并接进 `_runTool()`，由模型自主调用；`test/v1428_tools_wiring_test.dart` 27/27。
+
+### 二九·三 纯逻辑层与 `llm.dart` 主循环真接线
+
+| 文件 | 内容 | 测试 |
+|---|---|---|
+| `lib/sub_agent.dart` | 子 Agent/A2A 纯逻辑：`SubAgentSpec`、Agent Card、工具权限隔离、深度上限/循环/自委派/chain 防护、上下文裁剪、委派消息构造、结果归并 | 50/50 |
+| `lib/memory_graph.dart` + `lib/tool_pkg.dart` | 图谱节点/边（无向、占位节点、最短路径、聚类）+ 本地 ToolPkg manifest 校验 | 52/52 |
+| `lib/http_proxy.dart` + `lib/models_dev_catalog.dart` | 代理配置/Basic Auth/noProxy/回环直连 + 内置模型快照目录/搜索/live 合并判定 | 44 用例 |
+
+- **`llm.dart` 真实 HTTP 代理**：`HttpClient.findProxy` / `authenticateProxy`（`Future<bool>` async 回调）按实时配置应用；**未配置时代理逻辑完全不触碰网络路径**。
+- **`delegateToSubAgent()`**：真实调 `_callUpstreamOnce()`，无可用模型/Key 或上游失败如实 `ok:false`，不伪造补全；`runToolForTester()` 只分派纯函数/只读工具，**拒绝有副作用的文件/终端/桥接工具**。
+
+### 二九·四 前端真渲染、国际化全量、落盘收尾
+
+- **Mermaid 真渲染**：`mermaid_graph.dart` 纯 Dart 解析 flowchart/graph TD|LR 子集 + `mermaid_view.dart` 的 `MermaidPainter`（`CustomPainter`）绘制；**如实标注**不支持时序图/甘特图等，其余回退源码视图。不引入 WebView/mermaid.js。
+- **QR 真二维码**：`qr_code_view.dart` / `qr_share_sheet.dart`（见二九·一）；`advanced_screen.dart` 接入 QR 分享入口。
+- **工具测试器接线导航**：`main_screen.dart` 顶栏入口 → `tool_tester_screen.dart` → `agn_api.runToolV28()` 真实后端；`agn_api.dart` 新增 21 个 v1.4.28 API 方法。
+- **翻译历史落盘**：`extras_screen.dart` 翻译成功后写 `/api/translate/history`、启动回填，注释从「仅内存」修正。
+- **ko / zh_hant 主字典全量**：`app_strings_extra.dart` 两字典由 168 条补到 **918 条**，按主字典 key 集合覆盖 100%（指覆盖，不指翻译质量）；zh_hant 为 zhconv 字表确定性逐字转换 + 少量台湾惯用词校正，ko 为逐条机器辅助译文，均**未经母语者逐条审校**，文件头如实标注。`test/v1428_i18n_full_test.dart` 严格校验韩文字符/繁体特征字/tr 行为。
+- **旧测试口径修正**：`test/v1423_i18n_test.dart` 原 3 个断言依赖「渐进补全 120~200 条 / 特定长 key 未覆盖需回退」，随全量字典升级失效；已更新为新事实（全量覆盖 + 真译文命中），回退链鲁棒性改由「真正不存在的 key」用例保证。前端全量重跑 **210/210 全绿、0 失败**。
+
+### 二九·五 全量验收（真实 `data/` 全程未触碰）
+
+| 检查 | 结果 |
+|---|---|
+| Rust `cargo test` | **29/29**（QR 新增 15 项） |
+| Rust `cargo clippy --release` | **0 warning** |
+| C ABI smoke（真实 C 程序链接 `.so`） | **全部 PASS**（原 16 项 + QR 8 项 = 24 项）；`build.sh` exit=0，导出 15 个 `agn_*` 符号，双平台 `.so` 重建 |
+| 后端 `dart analyze` | **No issues found** |
+| 后端 `dart test`（全量） | **723 通过 / 1 skip，零回归** |
+| 前端 `flutter analyze` | **0 error / 0 warning**（250 项均为历史 info 级 lint） |
+| 前端 `flutter test` | **210/210**（修正旧 i18n 断言后全量重跑） |
+| AOT 冒烟 `tools/smoke_v1428.py` | **51/51**：QR 真实矩阵 / 22 端点 / 无 Key 委派如实失败 / 远程下载被拒 / 代理回环直连 / 工具试跑副作用拒绝 / 旧端点零回归 / **`.so` 缺失降级不崩** |
+| AOT 二进制 | `dart compile exe` 成功，10.4 MB（linux-x64，10411088 B） |
+| APK | `agn-shell-v1.4.28.apk` 84.0 MB；`versionCode=36 / versionName=1.4.28 / minSdk 33 / targetSdk 36 / compileSdk 37`；`lib/arm64-v8a/libagn_core.so` 确认打入（364856 B） |
+| 顶层 linux `.so` | `libagn_core.so` 376384 B（AOT 后端加载）；arm64 364864 B |
+| 源码包 | `AGN-source-v1.4.28.zip`（含 `agn-core/src/qr.rs`、7 个后端新文件、4 组后端测试、4 个前端组件、2 个前端测试、全量字典、冒烟与打包脚本） |
+| 真实 `data/` | 冒烟/测试全用临时目录，未触碰 |
+
+> **如实标注**：本版是自动推进「纯软件能力首批」，不代表 P1/P2/P3 全部完成。P1 第二层 8 项、B 类 10 项、OAuth 账号态 / SSH-SFTP / 代码编辑器-Diff / 多角色群聊 / 角色卡 AI 生成 / 并行对话 / Material 3 细粒度主题 / 自定义 JS 搜索 / 内置浏览器 Agent 化、渲染配置前端真生效、WebUI v2 深度体验、参照基线切 Operit 当前版仍为 v1.4.29~v1.4.30 及后续路线任务。ToolPkg 只做本地 manifest，在线市场永久排除。
+
+---
+
 ## 二八、v1.4.27 变更记录（路线转向第 0 期：Rust 核心层 + 广播局域网 + WebUI v2 + 假 ✅ 清零）
 
 > **本版是重大路线转向的第一版**。用户 2026-11-10 拍板：技术栈**必须 rust + flutter**（采纳方案 **B · Rust 核心层 + Dart 编排**），可转向原生 Agent 平台，定位「完全模仿 Operit 并在其基础上优化和引入功能」；除 TTS/STT 及一切发声功能永久不做、虚拟形象暂缓、Skill/插件在线市场仍永久排除外，其余都要做；广播局域网「这个得做，但别修坏，自己也得能用」；WebUI 从「就一个输入框」改为完全可用；引入新语言/套件不得导致卡顿。用户授权「B，其他有问题也可自行决定最优即可。开始执行（直接一步步执行所有操作，中途如中断就可直接当中场休息，不需要分阶段执行）」。
