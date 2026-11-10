@@ -105,6 +105,14 @@
 
 > **如实标注**：本版是自动推进「纯软件能力首批」，不代表 P1/P2/P3 全部完成。P1 第二层 8 项、B 类 10 项、OAuth 账号态 / SSH-SFTP / 代码编辑器-Diff / 多角色群聊 / 角色卡 AI 生成 / 并行对话 / Material 3 细粒度主题 / 自定义 JS 搜索 / 内置浏览器 Agent 化、渲染配置前端真生效、WebUI v2 深度体验、参照基线切 Operit 当前版仍为 v1.4.29~v1.4.30 及后续路线任务。ToolPkg 只做本地 manifest，在线市场永久排除。
 
+### 二九·六 GitLab 自动推送与远端核验（2026-11-11）
+
+- **`publish 1.4.28`**：`sync` + APK/源码包上传 + tag + Release 一键完成。`sync` 提交 **`3e09b24`**（`596b695 → 3e09b24`，**52 文件变更 / 10025 insertions / 109 deletions**），新增 `agn-core/src/qr.rs`、7 个后端新文件、4 组后端测试、前端 3 组件 + 2 测试、`tools/smoke_v1428.py` / `tools/pack_source_v1428.py` 及全部更新文档。`sync_source()` 自本版起把 `tools/` 下**全部 `.py` 脚本自动纳入同步**，不再逐版手工维护名单，避免漏推新冒烟/打包脚本。
+- **tag / Release**：tag `v1.4.28` 基于本版真实源码提交 `3e09b24`；Release `AGN Studios v1.4.28`，notes 含 29/29 / 723 通过 / 210/210 / 51/51 冒烟 / versionCode=36；4 条 Assets 链接（APK [388663645](https://gitlab.com/tshe3806/agn-studios/-/package_files/388663645/download) / 源码 zip [388663731](https://gitlab.com/tshe3806/agn-studios/-/package_files/388663731/download) × 浏览器 / API）均已创建并可解析。
+- **远端核验**：推送前 26 tag / 26 Release、无 `v1.4.28`、main HEAD `596b695`；推送后 **27 / 27**，main HEAD 与 tag 均为 `3e09b24`，与本地一致。
+- **文档二次 sync**：本补记与发布清单表格行写完后执行第二次 `sync`（源码无变化、仅文档变更），产生独立文档提交；HEAD hash 以仓库 `git log -1` 为准，不在此写死。
+- **真实 `data/` 全程未触碰**：所有测试、冒烟、源码包与推送均不读取真实数据目录。
+
 ---
 
 ## 二八、v1.4.27 变更记录（路线转向第 0 期：Rust 核心层 + 广播局域网 + WebUI v2 + 假 ✅ 清零）
