@@ -1,6 +1,7 @@
 # AGN Studios — 项目交付包（Handoff）
 
-**版本：v1.4.26 ｜ 交接日期：2026-11-10 ｜ 平台：Android (arm64) + 服务端全平台**
+**版本：v1.4.27 ｜ 交接日期：2026-11-11 ｜ 平台：Android (arm64) + 服务端全平台**
+**技术栈：Flutter (Dart) 客户端 + Dart/shelf 编排后端 + Rust (`agn-core`) 核心层（方案 B：FFI/C ABI）**
 
 ---
 
@@ -15,11 +16,11 @@
 | `AGN_GITLAB_TOKEN=… python3 tools/agn_gitlab_push.py upload 1.4.13 …` | 只上传资产（可后台预热，已上传自动跳过） |
 | `python3 tools/agn_gitlab_push.py sync` | 把 `src/` 源码同步进 git 副本、commit、push main |
 | `python3 tools/agn_gitlab_push.py release 1.4.13 …` | 建 tag + Release（资产未传会自动先传） |
-| **`python3 tools/agn_gitlab_push.py publish 1.4.26 --notes "…"`** | **以后每版交付用这一条：sync + 单版本 Release 一键完成** |
+| **`python3 tools/agn_gitlab_push.py publish 1.4.27 --notes "…"`** | **以后每版交付用这一条：sync + 单版本 Release 一键完成** |
 
 凭据从环境变量 `AGN_GITLAB_TOKEN` 或 `~/.agn_gitlab_token` 读取。Tag 基于 `main` HEAD，Release 名 `AGN Studios vX.Y.Z`，Assets 同时附 APK 与源码 zip（浏览器链接 + API 链接）。脚本自身随 `sync` 进仓库 `tools/`，从仓库也能推送。
 
-**资产约定**：`AGN-source-vX.Y.Z.zip` 沿用 v1.4.12 起的历史结构，**只含 `agn-shell/` 与 `agn-server/` 两个可构建源码根目录**（内含各自的 `tools/` 子目录，如服务端 `fake_provider.dart`）；推送脚本、交接文档、规划文件属于交付工具链，放在 Handoff 根目录 `tools/` 与 `src/` 旁，并随 `sync` 进入 git 仓库的 `tools/` / `docs/`，**不塞进源码 zip**，以保持与历史 19 个源码包结构一致。
+**资产约定**：`AGN-source-vX.Y.Z.zip` 沿用 v1.4.12 起的历史结构（v1.4.27 起新增第 3 个源码根）：**含 `agn-shell/`、`agn-server/` 两个 Dart 源码根目录 + `agn-core/` Rust crate 源码根目录**（Rust 的 `target/` 构建产物排除）；其中 `agn-shell/.../jniLibs/arm64-v8a/libagn_core.so` 是让源码包离线构建出带 Rust 引擎 APK 的必要预编译产物，如实保留并标注，**不是源码、也不含真实 data**。推送脚本、交接文档、规划文件属于交付工具链，放在 Handoff 根目录 `tools/` 与 `src/` 旁，并随 `sync` 进入 git 仓库的 `tools/` / `docs/`；`sync_source()` 自 v1.4.27 起同步 `agn-core/`、冒烟脚本与全部文档，保证推送源码与交付包一致。
 
 **推送结果（2026-11-08 23:57 已核验，v1.4.23）**：
 - `sync` 成功：main 从 `ba0f15d`（v1.4.12）连续同步到 v1.4.23 源码（本版 32 文件变更），`docs/` 全部文档与 `tools/` 脚本一并入库；v1.4.23 的 tag 基于源码提交 `ef067c1`。
@@ -27,6 +28,79 @@
 - **截至 v1.4.23：GitLab 22 个 tag、22 个 Release**（v1.1.0 … v1.4.23）；v1.4.24 起为 23 / 23，见「二五」节；每个版本 Assets 同时附 APK 与源码 zip 的浏览器链接 + API 链接。清单见 `/workspace/AGN-Studios-GitLab-发布清单.md`。
 - **截至 v1.4.25：GitLab 24 个 tag、24 个 Release**（v1.1.0 … v1.4.25），见「二六」节。
 - **如实标注**：v1.4.13~v1.4.21 这 9 个 tag 均基于 main HEAD `fca9368`（v1.4.21 源码快照），因本地未留存中间源码提交，**其精确源码以对应 Release 的 `AGN-source-vX.Y.Z.zip` 为准**；v1.4.22 起 tag 基于真实源码提交 `6d86f8d`，与该版源码一致。
+
+---
+
+## 二八、v1.4.27 变更记录（路线转向第 0 期：Rust 核心层 + 广播局域网 + WebUI v2 + 假 ✅ 清零）
+
+> **本版是重大路线转向的第一版**。用户 2026-11-10 拍板：技术栈**必须 rust + flutter**（采纳方案 **B · Rust 核心层 + Dart 编排**），可转向原生 Agent 平台，定位「完全模仿 Operit 并在其基础上优化和引入功能」；除 TTS/STT 及一切发声功能永久不做、虚拟形象暂缓、Skill/插件在线市场仍永久排除外，其余都要做；广播局域网「这个得做，但别修坏，自己也得能用」；WebUI 从「就一个输入框」改为完全可用；引入新语言/套件不得导致卡顿。用户授权「B，其他有问题也可自行决定最优即可。开始执行（直接一步步执行所有操作，中途如中断就可直接当中场休息，不需要分阶段执行）」。
+>
+> 本版完成 **P0 架构地基全部 4 项 + P3 假 ✅ 主循环接线 + P2 后台通知闭环**，属第 0 期。P1 第二层 8 项、B 类 10 项、P2 A 类 16 项等仍为长期路线任务，见 `/workspace/AGN-路线转向-完整待办清单.md`，**未在本版冒充完成**。
+
+### 二八·一 P0-1：`agn-core` Rust 核心层 + Dart FFI（方案 B 落地）
+
+新增 `agn-core/` Rust crate（`cdylib + rlib`，零外部 crate，release `lto=true / panic=abort / strip=true`），通过稳定 **C ABI** `agn_*` 暴露密码学/编码/流解析原语；Dart 侧 `agn_ffi.dart` 用 `ffi` 包 `dlopen` 加载，`.so` 缺失或 ABI 不匹配时**永久降级为纯 Dart 实现，绝不导致应用打不开**。
+
+| 文件 | 内容 |
+|---|---|
+| `agn-core/Cargo.toml` / `Cargo.lock` | crate 配置，零依赖，`version = 1.4.27` |
+| `agn-core/src/crypto.rs` | 手写 SHA-256 / HMAC-SHA256（标准向量测试）、hex |
+| `agn-core/src/text.rs` | token 估算、SSE 归并（未闭合字符串跳过不返半截）、base64（非法输入 `None`）、FNV-1a 64、CRC32、JSON 转义 |
+| `agn-core/src/lib.rs` | 15 个 `#[no_mangle]` C ABI 函数 + thread-local `LAST_ERROR` + `agn_string_free`；所有 unsafe extern 补齐 `# Safety` 契约；clippy 0 warning |
+| `agn-core/tests/smoke.c` | 真实 C 程序链接 `.so`（视角同 Dart FFI / JNI），16/16 PASS |
+| `agn-core/build.sh` | 6 步：cargo test → host release → `nm -D` 校验导出符号 → C ABI smoke → NDK 交叉编译 arm64 → 产物清单 |
+| `agn-core/README.md` | 方案 B、零依赖理由、C ABI、降级语义、双平台产物 |
+| `lib/agn_ffi.dart` | `AgnCore` 单例（`dlopen` + ABI 校验 + 优雅降级），公开 `tokenEstimate/sseCollect/sha256Hex/hmacSha256Hex/base64/fnv1a64Hex/crc32/health/bench/status`，纯 Dart 回退用 BigInt 精确模拟 Rust `u64` wrapping |
+| `test/v1427_ffi_test.dart` | 双路径验证：无 `.so` 回退 15/15 + 1 skip；设 `AGN_CORE_LIB` 指向真 `.so` 时 16/16，Rust 与 Dart 结果逐项一致 |
+
+**双平台产物**：linux-x64 `libagn_core.so`（350536 B，顶层供 AOT 后端加载）；`aarch64-linux-android` `libagn_core.so`（339312 B）落 `jniLibs/arm64-v8a/`，**真实打进 APK**。ABI 版本 `1`（`agn_abi_version`），Dart 侧 `expectedAbi=1` 不匹配即降级。
+
+### 二八·二 P0-2 / P0-3：性能护栏 + 广播局域网重做（守住「别修坏」）
+
+`bootstrap.dart` 新增端点与后台自检，所有网络探测带超时、吞异常、`unawaited` 不阻塞冷启动：
+
+| 端点 | 用途 |
+|---|---|
+| `GET /api/rust` | Rust 引擎状态（`available/engine/abi/capabilities/fallback_active`）+ health |
+| `POST /api/rust/bench` | 微基准（`name ∈ token/sha256/sse/base64`，`iters` 收敛到 1..2,000,000），供性能基线对比；非法 body 400 |
+| `GET /api/lan/status` | 绑定地址 / 鉴权状态 / 可访问 URL 列表 / 自检结果 / Rust 状态 / 未鉴权告警 |
+| `GET /agn.json` | 根级设备发现（免鉴权），仅服务元信息不含密钥，声明 `rust_core` 能力 |
+
+- **性能护栏 G2**：Rust 只在后端 isolate 热路径，UI isolate 不碰 FFI；每轮 `done` 事件新增 `content_digest`（FNV-1a 64）+ `rust_engine`，让 Rust 原语进入真实业务路径；启动日志如实记录 `engine/available/abi/fallback`。
+- **冷启动专项回归**：`test/v1427_lan_wiring_test.dart` 5/5（回环冷启动、`/agn.json`、LAN 状态、全网卡模式、自检完成、局域网 URL 真实访问 health、连续 start/stop、bench 200/400）。
+- **诚实降级**：`.so` 缺失时启动日志显示 `engine=dart-fallback available=false abi=0 fallback=true (libagn_core.so 未找到)`，服务照常可用。
+
+### 二八·三 P0-4：WebUI v2 完整可用
+
+`lib/web_ui_v2.dart`（`miniWebUiV2` 常量，36 KB 单页），`bootstrap.dart` 以 `const String _miniWebUi = miniWebUiV2;` 零改动 `root.get('/')` 切换。**不另立 React/Vite 工程**，同源相对路径直连真实 REST + `/ws`：会话列表/新建/切换/改名/删除、WebSocket 流式输出、停止保留已生成内容、Markdown **先 `escapeHtml` 再渲染**、思考/工具块、模型与连接/设置面板、错误可见、断线重连、深浅色自适应；附件不支持时如实禁用并说明原因（`/ws` 的 attachments 仅为服务端已存在文件名，浏览器无法上传，不伪造成功）。`test/v1427_webui_test.dart` 14/14。
+
+### 二八·四 P3 假 ✅ 清零 + P2 后台通知闭环（主循环真接线）
+
+`lib/agent_tools.dart` 纯函数层（48/48 测试）+ `llm.dart` 主循环接线：
+
+- **13 个 advanced 工具注册进 `_toolSchemas()` 并接进 `_runTool()`**：`deep_research / cite_text / memory_candidates / consolidate_memories / chunk_document / render_chart / calendar_info / ask_user_card / share_provider_config / project_template / git_status_hint / mode_injection / time_info`。v1.4.26 这些只在 REST 端点、模型不能自主调用，本版清零。
+- **`deep_research` 走真实 `webSearch()` 联网**，无命中/未配置搜索服务时如实返回失败原因，**不伪造结果**。
+- **后台任务通知闭环**：`buildSystem()` 消费 `BackgroundTaskBoard.pendingNotifications()` → `renderPendingNotifications()` 注入下一轮 system，空列表严格 no-op（此前 `pendingNotifications()` 未被消费，档案 C3 关闭）。
+- **前端三处假开关如实降级**：`tool_tester_screen.dart`（`onRun` 回调真实调后端，不自造结果）、`mermaid_view.dart`（无 WebView 依赖，明确「源码视图，图形渲染需 WebView + mermaid.js」）、`qr_share_sheet.dart`（无 QR 编码库，明确「当前提供可复制文本，不伪造图片」）；`toolsStrings` 28 键 × 8 语。前端组件测试 `v1427_ui_tools_test.dart` 27/27。
+
+### 二八·五 全量验收（真实 `data/` 全程未触碰）
+
+| 检查 | 结果 |
+|---|---|
+| Rust `cargo test` | **14/14**（+ doc-tests 0） |
+| Rust `cargo clippy --release` | **0 warning**（补齐 9 处 `# Safety` + 2 处惯用法 `div_ceil`/`is_multiple_of`） |
+| C ABI smoke（真实 C 程序链接 `.so`） | **16/16 PASS**（含 null 参数、`agn_last_error`、`agn_string_free(NULL)`） |
+| 后端 `dart analyze` | **No issues found** |
+| 后端 `dart test`（接线后全量） | **550 通过 / 1 skip，零回归** |
+| 前端 `flutter analyze` | **0 error / 0 warning**（237 项均为历史 info 级 lint） |
+| 前端 `flutter test` | **161/161** |
+| AOT 冒烟 `tools/smoke_v1427.py` | **30/30**：Rust 引擎真实接入（`engine=agn-core abi=1`）、bench 200/400/clamp、LAN 3 个 URL 真实可访问、自检收敛、`/agn.json` 能力、WebUI v2、advanced/旧端点零回归、**`.so` 缺失降级不崩** |
+| AOT 二进制 | `dart compile exe` 成功，10.2 MB（linux-x64） |
+| APK | `agn-shell-v1.4.27.apk` 83.2 MB；`versionCode=35 / versionName=1.4.27 / minSdk 33 / targetSdk 36 / compileSdk 37`；`lib/arm64-v8a/libagn_core.so` 确认打入（ELF ARM aarch64 stripped） |
+| 源码包 | `AGN-source-v1.4.27.zip` 226 文件 / 1.72 MB，含 `agn-core/`，与 v1.4.26 结构对比新增 25 项、0 缺失 |
+| 真实 `data/` | 冒烟/测试全用临时目录，未触碰 |
+
+> **如实标注**：本版是第 0 期地基。P1 第二层 8 项（proot 真实执行 / 无障碍 / MediaProjection / 本地推理 / 无声媒体生成 / 浏览器 Agent / 可视化工作流 / Room-ObjectBox）、B 类 10 项（Shizuku ADB / 悬浮窗 / Tasker / 蓝牙 / SAF / 前台服务 / QuickJS-JNI / PTY / 桌面小组件 / MCP stdio 真可执行）、P2 A 类 16 项与六项收尾**仍未实施**，非遗漏而是分期；Skill/插件在线市场、TTS/STT 及一切发声、虚拟形象维持「不做/暂缓」。方案 B 已落地，但「重能力全走 Rust」是渐进过程，本版 Rust 承担的是密码学/编码/流解析原语，PTY/JS/proot 等重能力待第 1 期。
 
 ---
 

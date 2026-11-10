@@ -14,6 +14,7 @@ import 'package:shelf/shelf_io.dart' as io;
 import 'package:shelf/shelf.dart' show Request;
 import 'package:shelf_router/shelf_router.dart';
 
+import 'package:agn_server/agn_ffi.dart';
 import 'package:agn_server/api.dart';
 import 'package:agn_server/api_advanced.dart';
 import 'package:agn_server/api_extras.dart';
@@ -23,6 +24,7 @@ import 'package:agn_server/gateway.dart';
 import 'package:agn_server/exec.dart';
 import 'package:agn_server/mcp_api.dart';
 import 'package:agn_server/store.dart';
+import 'package:agn_server/web_ui_v2.dart';
 
 class AgnServer {
   static HttpServer? _instance;
@@ -33,6 +35,15 @@ class AgnServer {
   static McpRegistry? _lastMcp;
   // v1.4.25：定时触发检查（每分钟扫描 config.extras.triggers，命中写收件箱）
   static Timer? _triggerTimer;
+  // v1.4.27：局域网状态（供 /api/lan/status 与 /agn.json 供局域网设备发现）
+  static String _boundHost = '';
+  static bool _boundLoopback = false;
+  static int _boundPort = 0;
+  static List<String> _lanUrls = const <String>[];
+  static Map<String, dynamic> _lanSelfCheck = <String, dynamic>{
+    'ok': false,
+    'note': '尚未执行',
+  };
 
   static bool get running => _instance != null;
   static int get port => _instance?.port ?? 0;
@@ -45,6 +56,17 @@ class AgnServer {
     bool loopbackOnly = false,
   }) async {
     if (_instance != null) return _instance!.port;
+
+    // v1.4.27：Rust 核心层状态只记录日志，加载失败绝不阻断启动（纯 Dart 降级）。
+    try {
+      final r = AgnCore.instance.status();
+      stdout.writeln('[agn-core] engine=${r['engine']} '
+          'available=${r['available']} abi=${r['abi']} '
+          'fallback=${r['fallback_active']}'
+          '${r['load_error'] != null ? ' (${r['load_error']})' : ''}');
+    } catch (_) {
+      // 极端环境下连 FFI 初始化都失败：忽略，业务层全量纯 Dart 回退
+    }
 
     final store = Store(dataDir)..seed();
     _store = store;
@@ -73,6 +95,12 @@ class AgnServer {
     // 深度搜索 / 记忆 / 辅助工具）。同样注册在 /api/ 通配 mount 之前。
     // chat.llm 为同进程单例，统计与任务板与真实工具循环共享。
     ApiAdvanced(store, llm: chat.llm, workspaceDir: workspaceDir).register(root);
+    // v1.4.27：Rust 核心层状态/基准 + 局域网状态（精确路由须在 /api/ 通配 mount 前）
+    root.get('/api/rust', _rustStatus);
+    root.post('/api/rust/bench', _rustBench);
+    root.get('/api/lan/status', (Request req) => _lanStatus(store));
+    // v1.4.27：局域网设备发现端点（根级，不经 /api/ 鉴权前缀，返回服务元信息）
+    root.get('/agn.json', (Request req) => _agnDiscovery(store));
     // v1.4.25 §3-A9#72：定时触发（纯 Dart Timer + 收件箱落库）
     _triggerTimer?.cancel();
     _triggerTimer = Timer.periodic(
@@ -147,8 +175,14 @@ class AgnServer {
           bindPort,
         );
         final actual = _instance!.port; // port=0（测试）时返回真实分配端口
+        _boundHost = loopbackOnly
+            ? InternetAddress.loopbackIPv4.address
+            : InternetAddress.anyIPv4.address;
+        _boundLoopback = loopbackOnly;
+        _boundPort = actual;
         store.log('info', 'boot',
-            'AGN Server v1.4.24 已启动: port=$actual loopback=$loopbackOnly');
+            'AGN Server v1.4.27 已启动: port=$actual host=$_boundHost '
+            'loopback=$loopbackOnly');
         // v1.4.21 P0：对外监听但没开鉴权 → 明确告警（不改变行为，避免
         // 破坏 v1.4.4 验收过的「OOBE 完成即可局域网访问」体验）。
         if (!loopbackOnly && store.gatewayConfig['auth_enabled'] != true) {
@@ -156,6 +190,12 @@ class AgnServer {
               '服务正监听所有网卡但未开启网关鉴权：局域网设备可访问 /api 与 /v1。'
               '建议在网关设置中开启鉴权并配置访问令牌。');
         }
+        // v1.4.27 P0-3：广播局域网「真实可用」。
+        // 枚举本机 IPv4 是毫秒级本地操作，同步完成；HTTP 自检放后台执行，
+        // 绝不让网络探测拖慢冷启动或让「打不开」的历史故障复现。
+        _lanUrls = await _detectLanUrls(actual, loopbackOnly);
+        _lanSelfCheck = <String, dynamic>{'ok': false, 'note': '自检进行中'};
+        unawaited(_probeLan(store));
         return actual;
       } on SocketException catch (e) {
         if (e.osError?.errorCode == 98 || e.osError?.errorCode == 13) {
@@ -180,6 +220,183 @@ class AgnServer {
       }
     }
     throw StateError('无法绑定端口（$port 起 20 个端口均被占用）');
+  }
+
+  // ==================== v1.4.27 · Rust 核心层 / 广播局域网 ====================
+
+  static shelf.Response _jsonResponse(Map<String, dynamic> body,
+          [int status = 200]) =>
+      shelf.Response(status,
+          body: jsonEncode(body),
+          headers: {'content-type': 'application/json; charset=utf-8'});
+
+  /// `GET /api/rust` —— 引擎状态、ABI、能力清单与降级原因（如实暴露，不粉饰）。
+  static shelf.Response _rustStatus(Request req) => _jsonResponse(
+      <String, dynamic>{
+        'ok': true,
+        'version': '1.4.27',
+        'core': AgnCore.instance.status(),
+        'health': AgnCore.instance.health(),
+      });
+
+  /// `POST /api/rust/bench` —— 微基准，供性能护栏对比。
+  static Future<shelf.Response> _rustBench(Request req) async {
+    try {
+      final j = jsonDecode(await req.readAsString());
+      final name = (j is Map ? j['name'] : null) as String? ?? 'token';
+      final rawIters = (j is Map && j['iters'] is num)
+          ? (j['iters'] as num).toInt()
+          : 1000;
+      final iters = rawIters.clamp(1, 2000000);
+      final micros = AgnCore.instance.bench(name, iters);
+      return _jsonResponse(<String, dynamic>{
+        'ok': true,
+        'name': name,
+        'iters': iters,
+        'micros': micros,
+        'available': AgnCore.instance.available,
+      });
+    } catch (e) {
+      return _jsonResponse(<String, dynamic>{'ok': false, 'error': '$e'}, 400);
+    }
+  }
+
+  /// `GET /api/lan/status` —— 绑定地址、鉴权状态、可访问 URL 列表、自检结果。
+  static shelf.Response _lanStatus(Store store) {
+    final authEnabled = store.gatewayConfig['auth_enabled'] == true;
+    return _jsonResponse(<String, dynamic>{
+      'ok': true,
+      'listening': _instance != null,
+      'host': _boundHost,
+      'port': _boundPort,
+      'loopback_only': _boundLoopback,
+      'auth_enabled': authEnabled,
+      'urls': _lanUrls,
+      'self_check': _lanSelfCheck,
+      'rust_core': AgnCore.instance.status(),
+      'warning': (!_boundLoopback && !authEnabled)
+          ? '监听所有网卡但未开启鉴权：局域网设备可访问 /api 与 /v1。'
+              '建议开启鉴权并配置访问令牌；/agn.json 与 /api/health 保持免鉴权以便发现。'
+          : null,
+    });
+  }
+
+  /// `GET /agn.json` —— 局域网设备发现（根级，不经 /api/ 鉴权前缀）。
+  /// 只返回服务元信息，不含任何密钥或会话数据。
+  static shelf.Response _agnDiscovery(Store store) =>
+      _jsonResponse(<String, dynamic>{
+        'service': 'agn-server',
+        'version': '1.4.27',
+        'port': _boundPort,
+        'host': _boundHost,
+        'loopback_only': _boundLoopback,
+        'auth_required': store.gatewayConfig['auth_enabled'] == true,
+        'urls': _lanUrls,
+        'endpoints': const <String>[
+          '/api/health',
+          '/api/lan/status',
+          '/agn.json',
+          '/api/conversations',
+          '/ws',
+          '/v1/chat/completions',
+        ],
+        'capabilities': const <String>[
+          'chat',
+          'gateway',
+          'mcp',
+          'files',
+          'advanced',
+          'rust_core',
+        ],
+        'rust_engine': AgnCore.instance.status()['engine'],
+      });
+
+  /// 枚举本机可用于局域网访问的 IPv4 地址；失败一律回退到回环地址。
+  static Future<List<String>> _detectLanUrls(
+      int port, bool loopbackOnly) async {
+    final urls = <String>['http://${InternetAddress.loopbackIPv4.address}:$port'];
+    if (loopbackOnly) return urls;
+    try {
+      final ifaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      ).timeout(const Duration(seconds: 1));
+      for (final iface in ifaces) {
+        for (final addr in iface.addresses) {
+          if (addr.isLoopback || addr.address.startsWith('127.')) continue;
+          final u = 'http://${addr.address}:$port';
+          if (!urls.contains(u)) urls.add(u);
+        }
+      }
+    } catch (_) {
+      // 网卡枚举失败不影响启动，仅保留回环地址
+    }
+    return urls;
+  }
+
+  /// 后台自检：回环 + 每个局域网地址各打一次 /api/health（该端点免鉴权）。
+  /// 全程带超时、吞掉所有异常、只写状态与日志，绝不抛到启动链路。
+  static Future<void> _probeLan(Store store) async {
+    final result = <String, dynamic>{
+      'ok': false,
+      'checked_at': DateTime.now().toUtc().toIso8601String(),
+    };
+    try {
+      final loopback = await _probeUrl(
+          'http://${InternetAddress.loopbackIPv4.address}:$_boundPort/api/health');
+      result['loopback'] = loopback;
+      final lan = <Map<String, dynamic>>[];
+      for (final u in _lanUrls) {
+        if (u.contains('127.0.0.1')) continue;
+        lan.add(await _probeUrl('$u/api/health'));
+      }
+      result['lan'] = lan;
+      result['ok'] = loopback['ok'] == true && lan.every((e) => e['ok'] == true);
+      if (!_boundLoopback && lan.isEmpty) {
+        result['note'] = '未发现可用局域网 IPv4 地址（仅回环可用）';
+      }
+    } catch (e) {
+      result['error'] = '自检异常: $e';
+    }
+    _lanSelfCheck = result;
+    try {
+      store.log(result['ok'] == true ? 'info' : 'warn', 'lan',
+          '局域网自检 ${result['ok'] == true ? '通过' : '未完全通过'}: '
+          '${jsonEncode(result)}');
+    } catch (_) {}
+  }
+
+  static Future<Map<String, dynamic>> _probeUrl(String url) async {
+    final sw = Stopwatch()..start();
+    HttpClient? client;
+    try {
+      client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+      final req = await client
+          .getUrl(Uri.parse(url))
+          .timeout(const Duration(seconds: 2));
+      final resp = await req.close().timeout(const Duration(seconds: 2));
+      final body = await resp
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 2));
+      sw.stop();
+      return <String, dynamic>{
+        'url': url,
+        'ok': resp.statusCode == 200 && body.contains('"ok"'),
+        'status': resp.statusCode,
+        'latency_ms': sw.elapsedMilliseconds,
+      };
+    } catch (e) {
+      sw.stop();
+      return <String, dynamic>{
+        'url': url,
+        'ok': false,
+        'error': e.toString(),
+        'latency_ms': sw.elapsedMilliseconds,
+      };
+    } finally {
+      client?.close(force: true);
+    }
   }
 
   /// 每分钟检查一次定时触发；命中后写 `config.extras.inbox`（最多 100 条）
@@ -331,79 +548,6 @@ shelf.Middleware authMiddleware(Store store) => (inner) => (req) async {
 
 
 // ============ 内置迷你 WebUI（会话列表 + 聊天，直连 REST/WS） ============
-const String _miniWebUi = '''<!DOCTYPE html>
-<html lang="zh"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AGN WebUI</title>
-<style>
-body{background:#0b0b0d;color:#e0e0e0;font-family:system-ui;max-width:760px;margin:0 auto;padding:16px}
-h1{font-size:18px;color:#a5b4fc}
-.bar{display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap}
-select,input,button{font:inherit;border-radius:10px;border:1px solid #333;background:#151517;color:#fff;padding:8px}
-select{flex:1;min-width:180px}
-.msg{padding:10px;border-radius:12px;margin:8px 0;max-width:85%;line-height:1.55;overflow-wrap:anywhere}
-.user{background:#a5b4fc22;margin-left:auto}.ai{background:#1e1e22}
-.msg code{background:#2a2a30;padding:1px 5px;border-radius:4px;font-size:.9em}
-.msg pre{background:#111114;padding:10px;border-radius:8px;overflow-x:auto}
-.msg pre code{background:none;padding:0}
-.msg a{color:#a5b4fc}
-.msg h1,.msg h2,.msg h3{font-size:1.05em;margin:6px 0}
-.msg blockquote{border-left:3px solid #555;padding-left:10px;color:#aaa;margin:6px 0}
-#in{width:100%;padding:10px;border-radius:10px;border:1px solid #333;background:#151517;color:#fff;box-sizing:border-box}
-button{padding:10px 18px;border-radius:10px;border:0;background:#a5b4fc;color:#111;font-weight:700;cursor:pointer}
-button.ghost{background:#333;color:#ccc}
-#st{font-size:12px;color:#888;margin:6px 0}
-.note{font-size:11px;color:#666;margin-top:10px}
-</style></head><body>
-<h1>AGN WebUI</h1><div id="st">连接中…</div>
-<div class="bar"><select id="convs"><option value="">（新会话）</option></select>
-<button class="ghost" onclick="loadConvs()">刷新会话</button>
-<button class="ghost" onclick="newConv()">新会话</button></div>
-<div id="log"></div>
-<input id="in" placeholder="输入消息…" onkeydown="if(event.key==='Enter')send()">
-<button onclick="send()">发送</button>
-<div class="note">迷你 WebUI：Markdown 基础渲染 · 附件 / 图片 / 思考过程请在 App 内查看 · 会话由后端持久化</div>
-<script>
-const log=document.getElementById('log'),st=document.getElementById('st'),sel=document.getElementById('convs');
-let ws,convId=null,buf='';
-function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
-function inline(s){return s
- .replace(/`([^`]+)`/g,function(m,p1){return '<code>'+p1+'</code>'})
- .replace(/\\*\\*([^*]+)\\*\\*/g,function(m,p1){return '<strong>'+p1+'</strong>'})
- .replace(/\\[([^\\]]+)\\]\\((https?:[^)\\s]+)\\)/g,function(m,p1,p2){return '<a href="'+p2+'" target="_blank" rel="noopener">'+p1+'</a>'})
- .replace(/^### (.+)\$/gm,function(m,p1){return '<h3>'+p1+'</h3>'})
- .replace(/^## (.+)\$/gm,function(m,p1){return '<h2>'+p1+'</h2>'})
- .replace(/^# (.+)\$/gm,function(m,p1){return '<h1>'+p1+'</h1>'})
- .replace(/^&gt; (.+)\$/gm,function(m,p1){return '<blockquote>'+p1+'</blockquote>'})
- .replace(/\\n/g,'<br>');}
-function md(src){const parts=esc(src).split(/```/);let out='';
- for(let i=0;i<parts.length;i++){if(i%2){out+='<pre><code>'+parts[i].replace(/^\\n/,'')+'</code></pre>';}else{out+=inline(parts[i]);}}
- return out;}
-function add(t,c){const d=document.createElement('div');d.className='msg '+c;d.innerHTML=md(t);log.appendChild(d);window.scrollTo(0,9e9)}
-fetch('/api/health').then(r=>r.json()).then(function(d){st.textContent='已连接 '+location.host+' · 后端 '+d.version}).catch(function(){st.textContent='后端离线'});
-function loadConvs(){fetch('/api/conversations').then(r=>r.json()).then(function(d){
-  const list=d.conversations||[];sel.innerHTML='<option value="">（新会话）</option>';
-  list.forEach(function(c){const o=document.createElement('option');o.value=c.id;o.textContent=(c.title||'未命名')+' · '+String(c.id).slice(0,8);sel.appendChild(o)});
-  sel.value=convId||'';st.textContent='共 '+list.length+' 个会话';
- }).catch(function(){st.textContent='会话列表读取失败（若开启鉴权请带 ?token= 访问）'})}
-function loadMessages(id){fetch('/api/conversations/'+encodeURIComponent(id)).then(r=>r.json()).then(function(c){
-  log.innerHTML='';(c.messages||[]).forEach(function(m){add(m.content||'',m.role==='user'?'user':'ai')});
- }).catch(function(){st.textContent='消息读取失败'})}
-sel.onchange=function(){convId=sel.value||null;log.innerHTML='';if(convId)loadMessages(convId)};
-function conn(){ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');
-ws.onmessage=function(e){const v=JSON.parse(e.data);
- if(v.type==='text_chunk')buf+=v.content;
- if(v.type==='done'){add(buf||v.content||'(空回复)','ai');buf='';}
- if(v.type==='error')add('错误：'+(v.content||v.message||'未知'),'ai');};
-ws.onopen=function(){st.textContent=convId?('WS 已连接 · 会话 '+convId.slice(0,8)):'WS 已连接'};
-ws.onclose=function(){setTimeout(conn,2000)}}
-conn();loadConvs();
-function send(){const i=document.getElementById('in');const t=i.value.trim();if(!t)return;
- add(t,'user');i.value='';buf='';
- const go=function(id){ws.send(JSON.stringify({type:'chat',conversation_id:id,content:t}))};
- if(convId){go(convId);return;}
- fetch('/api/conversations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:''})})
- .then(r=>r.json()).then(function(c){convId=c.id;st.textContent='WS 已连接 · 会话 '+convId.slice(0,8);go(convId);loadConvs()})
- .catch(function(){st.textContent='创建会话失败（若开启了鉴权，请带 ?token= 访问）'})}
-function newConv(){convId=null;buf='';log.innerHTML='';sel.value='';st.textContent='WS 已连接 · 新会话'}
-</script></body></html>''';
+// v1.4.27 P0-4：WebUI 完整可用版（会话列表/流式/设置/错误可见，走真实 REST+WS）。
+// 旧迷你版 HTML 已移除，统一由 web_ui_v2.dart 提供；此处保留别名以零改动 root.get('/')。
+const String _miniWebUi = miniWebUiV2;

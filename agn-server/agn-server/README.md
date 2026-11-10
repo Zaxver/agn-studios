@@ -1,6 +1,8 @@
 # AGN Server
 
-AGN Studios 后端服务（**v1.4.26**，Dart / shelf，无 Rust / Cargo 依赖）。
+AGN Studios 后端服务（**v1.4.27**，Dart / shelf 编排 + **Rust `agn-core` 核心层（C ABI `.so`，经 `ffi` 加载）**）。
+
+> **方案 B · rust + flutter**：Rust 只承担性能敏感 / 密码学 / 编码 / 流解析原语，跑在后端 isolate 热路径；Dart shelf 继续负责 REST / WS / SSE 编排。`.so` 由顶层 `agn-core/build.sh` 产出（linux-x64 放本服务同级目录、android arm64 放 `jniLibs`）；**`.so` 缺失 / ABI 不匹配 / 运行期异常一律自动降级为纯 Dart 实现，绝不阻断启动**。详见 `agn-core/README.md`。
 
 **两种运行方式：**
 1. **App 内嵌（自给自足）**：Flutter 端 `AgnApi.embeddedEnabled = true`（main.dart 默认开启），
@@ -23,8 +25,10 @@ dart run bin/server.dart 11828
 - REST：`http://0.0.0.0:11828/api/*`
 - 对外网关：`http://0.0.0.0:11828/v1/*`（OpenAI 兼容 + Anthropic 互译）
 - WebSocket 聊天：`ws://0.0.0.0:11828/ws`
-- 内置迷你 WebUI：`http://0.0.0.0:11828/`
-- 数据目录：`./data/agn_data.json`（首次启动自动种子）
+- 内置 WebUI v2（会话 / 流式 / 设置 / 错误可见）：`http://0.0.0.0:11828/`
+- Rust 状态 / 微基准：`GET /api/rust`、`POST /api/rust/bench`
+- 局域网状态 / 设备发现：`GET /api/lan/status`、`GET /agn.json`
+- 数据目录：`./data/agn_data.json`（首次启动自动种子；测试/冒烟一律临时目录，不触碰真实数据）
 
 ## 与前端的对应关系
 
@@ -66,14 +70,31 @@ bin/server.dart          入口（端口/数据目录/静态 WebUI 托管）
 lib/store.dart           存储层（原子写 + 损坏备份 + 深合并配置 + Key 轻量混淆）
 lib/api.dart             REST 路由
 lib/chat.dart            WS 聊天（流式生成 / 工具循环 / usage 统计）
-lib/bootstrap.dart       启动引导、鉴权 / CORS 中间件、MCP 路由、迷你 WebUI
+lib/bootstrap.dart       启动引导、鉴权 / CORS、MCP 路由、WebUI v2、Rust/LAN 端点
 lib/llm.dart             Agent 主循环、工具声明与执行、上下文压缩、Skills/MCP 注入
 lib/gateway.dart         对外 OpenAI / Anthropic 网关
 lib/search_service.dart  联网搜索执行（ddg/bing/Tavily/Exa/Jina/Brave/SearXNG/custom）
 lib/web_scraper.dart     网页正文抓取
 lib/skill_md.dart        本地 SKILL.md frontmatter 解析
 lib/mcp_*.dart           MCP 协议 / 传输 / 客户端 / REST 管理
+lib/agn_ffi.dart         v1.4.27：Rust C ABI dlopen 封装 + 纯 Dart 优雅降级
+lib/web_ui_v2.dart       v1.4.27：完整可用 WebUI 单页（会话/WS 流式/设置/错误可见）
+lib/agent_tools.dart      v1.4.27：13 个 advanced 工具纯函数层（接进主循环）
+lib/api_advanced.dart    高级设置 REST 聚合层
+lib/transformers.dart / tool_runtime.dart / research_kit.dart   v1.4.26 能力层
 ```
+
+> Rust 源码在仓库根 `agn-core/`（不在本 Dart 包内）；`pubspec.yaml` 仅需 `ffi: ^2.1.3`。
+
+## v1.4.27 新增（路线转向第 0 期：Rust 核心层 + 广播局域网 + WebUI v2 + 假 ✅ 清零）
+
+- **Rust 核心层接线**：`agn_ffi.dart` 的 `AgnCore` 单例 `dlopen` 加载 `agn-core` C ABI `.so`（ABI 版本 1，不匹配即降级）；`bootstrap.dart` 启动日志记录 `engine/available/abi/fallback`，新增 `GET /api/rust`（状态 + health）与 `POST /api/rust/bench`（微基准，非法 body 400）。所有返回字符串由 `agn_string_free` 释放，null / 非法 UTF-8 安全拒绝。
+- **性能护栏**：Rust 只在后端 isolate 热路径，UI isolate 不碰 FFI；`llm.dart` 的每轮 `done` 事件新增 `content_digest`（FNV-1a 64）与 `rust_engine`；`agn-core/build.sh` 用真实 C 程序链接 `.so` 做 C ABI 冒烟（16/16）。
+- **广播局域网重做（守住「别修坏」）**：`GET /agn.json`（根级免鉴权设备发现，仅服务元信息、声明 `rust_core` 能力）、`GET /api/lan/status`（绑定 / 鉴权 / URL / 自检 / Rust 状态 / 未鉴权告警）；`_detectLanUrls()` 枚举 IPv4、`_probeLan()` 后台带超时自检，全部 `unawaited` 不阻塞冷启动。冷启动 e2e `v1427_lan_wiring_test.dart` 5/5。
+- **WebUI v2**：`web_ui_v2.dart`（`miniWebUiV2`）替代旧迷你版，会话 CRUD / WS 流式 / 停止 / 思考工具块 / 设置 / 错误可见 / 重连 / 先 `escapeHtml` 再渲染 Markdown；附件不支持时如实禁用。`v1427_webui_test.dart` 14/14。
+- **Agent 主循环假 ✅ 清零**：`agent_tools.dart` 的 13 个 advanced 工具注册进 `_toolSchemas()` 并接进 `_runTool()`（`deep_research` 走真实 `webSearch()`，不伪造命中）；`buildSystem()` 消费 `BackgroundTaskBoard.pendingNotifications()` 注入下一轮。`v1427_agent_tools_test.dart` 48/48。
+- **纯 Dart 优雅降级**：`.so` 缺失时 `/api/rust` 显示 `engine=dart-fallback available=false fallback_active=true`，功能一致、性能略低，服务照常可用。
+- 回归：后端 `dart analyze` 0 issue、`dart test` **550 通过 / 1 skip**；`cargo test` 14/14 + `clippy` 0 warning + C ABI smoke 16/16；前端 `flutter test` 161/161；AOT 冒烟 `tools/smoke_v1427.py` **30/30**（含 `.so` 缺失降级不崩、局域网 3 个 URL 真实可访问）。
 
 ## v1.4.26 新增
 

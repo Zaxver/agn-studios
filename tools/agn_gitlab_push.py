@@ -201,11 +201,17 @@ def sync_source():
     pairs = [
         (os.path.join(SRC, "agn-shell"), os.path.join(REPO, "agn-shell")),
         (os.path.join(SRC, "agn-server"), os.path.join(REPO, "agn-server")),
+        # v1.4.27 方案 B：Rust 核心层源码（agn-core/）也进仓库，target/ 构建产物排除。
+        (os.path.join(HANDOFF, "agn-core"), os.path.join(REPO, "agn-core")),
     ]
     excludes = {"build", ".dart_tool", ".gradle", ".idea", ".git",
                 "ios", "macos", "windows", "linux", "web",
+                # v1.4.27：Rust 构建产物（target/ 内含两个平台的 .so，体积大且不属源码）
+                "target",
                 "local.properties", ".flutter-plugins", ".flutter-plugins-dependencies"}
     for src_root, dst_root in pairs:
+        if not os.path.isdir(src_root):
+            continue
         for root, dirs, files in os.walk(src_root):
             dirs[:] = [d for d in dirs if d not in excludes]
             rel = os.path.relpath(root, src_root)
@@ -215,21 +221,34 @@ def sync_source():
                 if f in excludes or f.endswith(".iml"):
                     continue
                 shutil.copy2(os.path.join(root, f), os.path.join(dst, f))
-    # docs + 交付文档
+    # docs + 交付文档（仓库内 docs/）
     docs = os.path.join(REPO, "docs")
     os.makedirs(docs, exist_ok=True)
-    for name in ("AGN-交接说明.md",):
+    for name in ("AGN-交接说明.md", "AGN-下一步规划-深度思考与Todolist.md",
+                 "AGN-AI自动测试提示词.md", "AGN-Mock服务端-使用说明.md",
+                 "AGN-路线转向-完整待办清单.md"):
         p = os.path.join(HANDOFF, name)
         if os.path.exists(p):
             shutil.copy2(p, os.path.join(docs, name))
-    for name in ("AGN-下一步规划-深度思考与Todolist.md", "AGN-AI自动测试提示词.md"):
-        p = os.path.join(HANDOFF, name)
+    # workspace 顶层文档（发布清单 / 路线清单）→ 仓库 docs/
+    for name in ("AGN-Studios-GitLab-发布清单.md", "AGN-路线转向-完整待办清单.md"):
+        p = os.path.join("/workspace", name)
         if os.path.exists(p):
             shutil.copy2(p, os.path.join(docs, name))
-    # 工具脚本自身也进仓库（以后从仓库即可推送）
+    # 根 README（技术栈已改为 rust + flutter 方案 B）
+    readme = os.path.join(HANDOFF, "README.md")
+    if not os.path.exists(readme):
+        readme = os.path.join(REPO, "README.md")  # 已在仓库就地更新的情形
+    if os.path.exists(readme) and os.path.abspath(readme) != os.path.abspath(os.path.join(REPO, "README.md")):
+        shutil.copy2(readme, os.path.join(REPO, "README.md"))
+    # 工具脚本自身 + Mock 服务端 + 每版 AOT 冒烟脚本进仓库
     tools = os.path.join(REPO, "tools")
     os.makedirs(tools, exist_ok=True)
     shutil.copy2(os.path.abspath(__file__), os.path.join(tools, "agn_gitlab_push.py"))
+    for name in ("agn_mock_server.py", "smoke_v1427.py"):
+        p = os.path.join(HANDOFF, "tools", name)
+        if os.path.exists(p):
+            shutil.copy2(p, os.path.join(tools, name))
 
     subprocess.run(["git", "add", "-A"], cwd=REPO, check=True)
     diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=REPO)

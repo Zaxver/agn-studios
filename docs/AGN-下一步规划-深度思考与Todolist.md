@@ -208,6 +208,8 @@ _tick = Timer.periodic(const Duration(seconds: 1), (_) async {
 
 > 若你希望 AGN 向「原生 Android Agent 平台」演进，那是一次架构重置（新项目级决策），应先单独立项评估，而不是往现有分期里塞。
 
+> **⚠️ 本段已被 2026-11-10 路线转向推翻（保留原文仅为决策留痕，不再作为排期依据）**：用户明确「第二层……是项目意义的存在，除 tts、stt 语音类（整个应用程式完全静音，任何有声音的都可不做）其他我觉得都得做，虚拟形象暂时不做」「可转向原生 agent 平台，应用定位完全就是模仿 operit 并在他基础上优化和引入功能」「我的要求只是必须用 rust+flutter」。即上列 proot / 无障碍 / MediaProjection / 本地推理 / 无声媒体生成 / 浏览器 Agent / 可视化工作流 / Room-ObjectBox 等**全部解禁为待办**（见 `/workspace/AGN-路线转向-完整待办清单.md` P1），仅 **TTS/STT 及一切发声、虚拟形象、Skill/插件在线市场**维持不做/暂缓。**`🔴 永久排除边界`（在线市场）继续生效、未被推翻。**
+
 ---
 
 ## 五、需要你拍板的分叉点
@@ -279,6 +281,27 @@ v1.4.25 已把 §6 主线（P0 三项 / P1 ④~⑩ / P2 ⑪~⑮）全部打勾�
 
 ---
 
+## 五·补三、v1.4.27 路线转向第 0 期（Rust 核心层 + 广播局域网 + WebUI v2 + 假 ✅ 清零）
+
+> **用户拍板**：方案 **B · Rust 核心层 + Dart 编排**（`agn-core` 以 C ABI `.so` 提供性能/密码学/编码原语，Dart/shelf 继续做 REST/WS/SSE 编排，Flutter 继续做 UI）；「直接一步步执行所有操作，中途如中断就可直接当中场休息，不需要分阶段执行」。完整新待办基线见 `/workspace/AGN-路线转向-完整待办清单.md`。
+
+**第 0 期（P0 架构地基）出口条件全部达成**：
+
+| P0 项 | 状态 | 关键产物 |
+|---|---|---|
+| P0-1 Rust 形态定型 | ✅ 方案 B 落地 | `agn-core/`（零依赖 C ABI）、`agn_ffi.dart`（dlopen + 优雅降级）、双平台 `.so` 打进 APK |
+| P0-2 性能护栏 | ✅ 建立 | Rust 入后端 isolate 热路径、`/api/rust`+`/api/rust/bench` 微基准、`done.content_digest`/`rust_engine`、启动日志 |
+| P0-3 广播局域网重做 | ✅ 且「别修坏」 | `/agn.json` 发现、`/api/lan/status`、IPv4 枚举、带超时后台自检；冷启动 e2e 5/5、冒烟局域网 URL 真实可访问 |
+| P0-4 WebUI 完整可用 | ✅（简要但对齐） | `web_ui_v2.dart`：会话 CRUD / WS 流式 / 停止 / 思考工具块 / 设置 / 错误可见 / 重连 / 先转义再渲染；14/14 |
+
+**顺带关闭的部分 P2/P3**（不冒充全部）：13 个 advanced 工具注册进主循环 `_toolSchemas()`/`_runTool()`（档案 C1 清零）、`deep_research` 真实联网不伪造命中、后台任务 `pendingNotifications()` 注入 `buildSystem()`（C3 闭环）、工具测试器/Mermaid/QR 三处假开关如实降级。Mermaid 真渲染、QR 真二维码、记忆图谱、ToolPkg、ko/zh_hant 主字典全量、翻译历史落盘等仍属 P2 待办。
+
+**全量验收**：Rust `cargo test` 14/14 + `clippy` 0 warning + C ABI smoke 16/16；后端 `dart analyze` 0 issue、`dart test` **550/1skip**；前端 `flutter analyze` 0 error/0 warning、`flutter test` **161/161**；AOT 冒烟 **30/30**（含 `.so` 缺失降级不崩）；APK `versionCode=35`、源码包 226 文件含 `agn-core/`。真实 `data/` 未触碰。
+
+**🔴 永久排除边界（在线市场）继续生效**；TTS/STT 及一切发声、虚拟形象维持不做/暂缓。**P1 第二层 8 项 + B 类 10 项 + P2 A 类 16 项 + 六项收尾为第 1~3 期长期任务，本版未实施**（非遗漏，按新待办清单分期）。
+
+---
+
 ## 六、每期统一验收口径
 
 沿用既有交付闭环，任何一期完成都必须满足：
@@ -286,8 +309,10 @@ v1.4.25 已把 §6 主线（P0 三项 / P1 ④~⑩ / P2 ⑪~⑮）全部打勾�
 | 检查 | 标准 |
 |---|---|
 | 后端 `dart analyze` / `dart test` | 0 issue / 全通过（新增功能必须带回归用例） |
+| **Rust `cargo test` / `cargo clippy` / C ABI smoke**（v1.4.27 起） | 全通过 / 0 warning / 真实 C 程序链接 `.so` 验证导出符号；双平台 `.so` 构建成功 |
 | 前端 `flutter analyze` / `flutter test` | 0 error / 0 warning / 全通过 |
-| AOT 冒烟 | `/api/health` 的 version 与 pubspec 一致 |
-| APK（aapt） | versionCode / versionName 与版本号一致 |
-| 交付物 | 成品 APK + 完整源码 zip + AOT 二进制 + 交接说明新增变更节 |
+| AOT 冒烟 | `/api/health` 的 version 与 pubspec 一致；**Rust 引擎真实接入 + `.so` 缺失降级不崩 + 局域网 URL 真实可访问** |
+| APK（aapt） | versionCode / versionName 与版本号一致；**`lib/arm64-v8a/libagn_core.so` 确认打入** |
+| 交付物 | 成品 APK + 完整源码 zip（含 `agn-core/`）+ AOT 二进制 + 顶层 linux `.so` + 交接说明新增变更节 |
+| 性能基线 | 每期发布前 C ABI bench / 冷启动 / 局域网自检基线对比，无回归才允许 publish（G2 不卡顿） |
 | 数据安全红线 | **任何改动不得触碰 `data/` 真实用户数据；测试一律用临时目录** |

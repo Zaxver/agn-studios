@@ -11,6 +11,9 @@ import 'dart:math' as math;
 
 import 'package:archive/archive_io.dart';
 
+import 'agent_tools.dart'
+    show advancedToolSchemas, renderPendingNotifications, runAdvancedTool;
+import 'agn_ffi.dart' show AgnCore;
 import 'attachment_cache.dart';
 import 'document_parser.dart';
 import 'ids.dart';
@@ -18,6 +21,17 @@ import 'memory_rank.dart';
 import 'message_index.dart';
 import 'model_registry.dart';
 import 'provider_spec.dart';
+import 'research_kit.dart'
+    show
+        askUserCard,
+        buildDeepSearchQueries,
+        chartAsMarkdown,
+        chunkDocument,
+        consolidateMemories,
+        extractMemoryCandidates,
+        formatCitations,
+        mergeSearchRounds,
+        providerConfigShareText;
 import 'search_service.dart';
 import 'skill_repo.dart';
 import 'store.dart';
@@ -377,7 +391,12 @@ class LlmService {
           '${(s['desc'] ?? '').toString().isNotEmpty ? '（${s['desc']}）' : ''}\n'
           '${s['prompt']}').join('\n\n')}');
     }
-    final base = parts.join('\n\n');
+    var base = parts.join('\n\n');
+    // v1.4.27 P3：消费后台任务板的结束通知，注入下一轮对话。
+    // 无待通知项时 renderPendingNotifications 返回空串 → 严格 no-op，
+    // 历史 system 提示词逐字不变；通知只注入一次（pendingNotifications 消费型）。
+    final pending = renderPendingNotifications(taskBoard.pendingNotifications());
+    if (pending.isNotEmpty) base = '$base\n\n$pending';
     // v1.4.26 §3-A2#23：提示词 transformer 链（config.advanced.transformers）。
     // 未配置 / 空链 → 严格 no-op，历史 system 提示词逐字不变。
     final rules = _transformerRules();
@@ -1893,9 +1912,126 @@ class LlmService {
         'text': {'type': 'string'},
         'target': {'type': 'string', 'description': '目标语言，如 zh / en / ja'},
       }, req: ['text', 'target']),
+      // v1.4.27 P3「假 ✅ 清零」：深度搜索 / 引用 / 记忆 / 图表 / AskUser 等
+      // 13 个工具，此前只在 REST 端点可用，模型无法自主调用，现注册进主循环。
+      ...advancedToolSchemas(),
       // MCP_HOOK：主 agent 注入的动态工具（mcpDynamicTools）在此拼接。
       ...mcpDynamicTools,
     ];
+  }
+
+  /// v1.4.27：advanced 工具是否启用（默认启用；未配置时主循环仍可用，
+  /// 因为这些都是纯函数/只读工具，不产生副作用）。
+  static const Set<String> _advancedToolNames = <String>{
+    'deep_research',
+    'cite_text',
+    'memory_candidates',
+    'consolidate_memories',
+    'chunk_document',
+    'render_chart',
+    'calendar_info',
+    'ask_user_card',
+    'share_provider_config',
+    'project_template',
+    'git_status_hint',
+    'mode_injection',
+    'time_info',
+  };
+
+  /// v1.4.27：执行 advanced 工具。`deep_research` 走真实联网（复用
+  /// webSearch，逐轮执行、失败如实列出原因），其余 12 个走纯函数层。
+  Future<Map<String, dynamic>> _runAdvancedTool(
+      String name, Map<String, dynamic> args) async {
+    try {
+      if (name == 'deep_research') {
+        final query = (args['query'] ?? '').toString().trim();
+        if (query.isEmpty) {
+          return {'success': false, 'output': '错误：缺少参数「query」'};
+        }
+        final rounds =
+            (int.tryParse((args['rounds'] ?? 3).toString()) ?? 3).clamp(1, 5);
+        final queries = buildDeepSearchQueries(query, rounds: rounds);
+        final allRounds = <List<Map<String, dynamic>>>[];
+        final errors = <String>[];
+        for (final q in queries) {
+          final text = await webSearch(q);
+          if (text.trim().isEmpty) continue;
+          // webSearch 返回可见文本；按行拆成结构化命中，供去重与引用编号。
+          final hits = <Map<String, dynamic>>[];
+          for (final line in const LineSplitter().convert(text)) {
+            final t = line.trim();
+            if (t.isEmpty) continue;
+            if (t.startsWith('- ')) {
+              final body = t.substring(2).trim();
+              final m = RegExp(r'^(.*?)（(https?://[^）]+)）\s*$').firstMatch(body);
+              if (m != null) {
+                hits.add(<String, dynamic>{
+                  'title': m.group(1) ?? body,
+                  'url': m.group(2),
+                  'snippet': '',
+                });
+              } else {
+                hits.add(<String, dynamic>{
+                  'title': body,
+                  'url': '',
+                  'snippet': '',
+                });
+              }
+            } else if (!t.startsWith('搜索失败') &&
+                !t.startsWith('错误') &&
+                !t.startsWith('未找到')) {
+              errors.add(t);
+            }
+          }
+          allRounds.add(hits);
+        }
+        final merged = mergeSearchRounds(allRounds,
+            maxResults:
+                (int.tryParse((args['max_results'] ?? 12).toString()) ?? 12)
+                    .clamp(1, 50));
+        final cites = formatCitations(merged);
+        if (merged.isEmpty) {
+          final note = errors.isEmpty
+              ? '未配置搜索服务或本轮无命中'
+              : errors.join(' / ');
+          return <String, dynamic>{
+            'success': false,
+            'output': '深度搜索未获得可用命中：$note。'
+                '生成了 ${queries.length} 条检索查询，但未伪造任何结果。',
+          };
+        }
+        return <String, dynamic>{
+          'success': true,
+          'output': '深度搜索完成（${queries.length} 轮 / ${merged.length} 条命中）'
+              '${errors.isEmpty ? '' : '\n部分轮次失败：${errors.join(" / ")}'}\n\n$cites',
+        };
+      }
+      final out = runAdvancedTool(
+        name,
+        args,
+        deepSearch: (q, r) => <Map<String, dynamic>>[
+          for (final s in buildDeepSearchQueries(q, rounds: r))
+            <String, dynamic>{'title': s, 'url': '', 'snippet': ''},
+        ],
+        mergeRounds: (rounds, max) =>
+            mergeSearchRounds(rounds, maxResults: max),
+        formatCites: formatCitations,
+        chart: (type, data) => chartAsMarkdown(type, data),
+        askUser: (q, opts) => askUserCard(q, opts),
+        share: (cfg) => <String, dynamic>{
+          'text': providerConfigShareText(cfg),
+        },
+        chunk: (text, cc, ov) =>
+            chunkDocument(text, chunkChars: cc, overlap: ov),
+        memoryCandidates: (conv, max) =>
+            extractMemoryCandidates(conv, maxCandidates: max),
+        consolidate: consolidateMemories,
+      );
+      final failed = out.startsWith('错误：');
+      return <String, dynamic>{'success': !failed, 'output': out};
+    } catch (e) {
+      return <String, dynamic>{'success': false, 'output': '执行失败: $e'};
+    }
   }
 
   /// v1.4.0：桥接工具执行（发前端 MethodChannel，等待 bridge_result）
@@ -2640,6 +2776,10 @@ class LlmService {
           return {'success': true, 'output': out};
         }
         default:
+          // v1.4.27 P3：advanced 工具（13 个纯函数/只读工具 + 真实深度搜索）。
+          if (_advancedToolNames.contains(name)) {
+            return await _runAdvancedTool(name, args);
+          }
           // v1.4.23 MCP_HOOK：未知工具优先交给已注入的 MCP 调用回调。
           final invoker = mcpToolInvoker;
           if (invoker != null) return await invoker(name, args);
@@ -2832,6 +2972,11 @@ class LlmService {
       if (outParts != null && outParts.isNotEmpty) 'parts': outParts,
       // v1.4.26：渲染配置下发（前端高级设置页可回填/预览）
       'render_config': renderCfg,
+      // v1.4.27：Rust 核心层真实进入每轮业务路径——内容指纹（FNV-1a 64）
+      // 供前端去重/缓存；引擎状态如实标注（.so 缺失时为 dart-fallback）。
+      // 纯新增字段，不改写正文、parts 与 usage，历史契约零回归。
+      'content_digest': AgnCore.instance.fnv1a64Hex(outReply),
+      'rust_engine': AgnCore.instance.status()['engine'],
       'conversation_id': convId,
       // v1.4.2：取消路径的 done 带 cancelled（单一 done，前端只提示一次）
       if (cancelled) 'cancelled': true,

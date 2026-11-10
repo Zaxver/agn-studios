@@ -127,7 +127,7 @@ class ApiAdvanced {
     final renderCfg = normalizeRenderConfig(a['render_config']);
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.26',
+      'version': '1.4.27',
       'transformers': _rules('transformers'),
       'default_transformers': defaultTransformers(),
       'render_config': renderCfg,

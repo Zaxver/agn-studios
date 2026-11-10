@@ -1,0 +1,81 @@
+# AGN Studios — GitLab 发布清单
+
+> 仓库：https://gitlab.com/tshe3806/agn-studios ｜ 项目显示名：**AGN-Studios** ｜ 项目 ID `87869674`
+> 首次发布：2026-11-04 21:30 (GMT+8) ｜ **积压补推：2026-11-07 21:19** ｜ **v1.4.21 起每版自动推送（本版 1.4.27）**
+
+## 一、代码提交
+
+| 项目 | 结果 |
+|---|---|
+| main 分支 | 已同步 v1.4.27 源码（`agn-shell/` + `agn-server/` + **`agn-core/` Rust crate**）、`docs/` 全部文档与 `tools/` 脚本。精确 HEAD 以仓库为准——文档自身也会产生提交，不在本表写死 hash |
+| v1.4.27 的 tag 基准 | 路线转向第 0 期源码提交（Rust 核心层 + 广播局域网 + WebUI v2 + 假 ✅ 清零），tag 与源码一致 |
+| v1.4.13~v1.4.21 的 tag 基准 | `fca9368` — 首次同步（21:11），这 9 个 tag 均基于此提交 |
+| v1.4.22 的 tag 基准 | `6d86f8d` — 该版真实源码提交，tag 与源码一致 |
+| v1.4.23 的 tag 基准 | `ef067c1` — 本版真实源码提交（32 文件变更，第 2/3 期 11 项），tag 与源码一致 |
+| v1.4.24 的 tag 基准 | `0e6c6eb` — 本版真实源码提交（28 文件变更，复比报告 P0 + P1 第一批），tag 与源码一致 |
+| v1.4.25 的 tag 基准 | `34a7819` — 本版真实源码提交（41 文件变更，复比报告 P1 第二批 + P2），tag 与源码一致 |
+| v1.4.26 的 tag 基准 | `f055176` — 本版真实源码提交（26 文件变更 / 5963 insertions / 11 deletions；§3 A 类散项收口），tag 与源码一致 |
+| 上一 HEAD | `ba0f15d` — feat: 更新至 v1.4.12 最新源码（Flutter App + Dart/shelf 后端） |
+| 历史 | 保留（父提交 `c63ca62`），旧 Rust 文件整体替换为最新源码 |
+| 顶层结构 | `agn-shell/`、`agn-server/`、**`agn-core/`（v1.4.27 新增 Rust crate）**、`docs/`、`tools/`、`README.md`、`LICENSE`、`.gitignore` |
+| 本次新增 | `tools/agn_gitlab_push.py`（自动发布脚本）、`docs/AGN-下一步规划-深度思考与Todolist.md`、`docs/AGN-AI自动测试提示词.md`、4 个后端回归测试文件、`android/key.properties.example`、全套模型图标资源 |
+| 根 README | v1.4.24 重写为真实技术栈；v1.4.25 更新功能清单；v1.4.26 增补高级设置；**v1.4.27 改为真实「rust + flutter（方案 B）」技术栈，删除旧「不是 Rust/Cargo 项目」表述，新增 Rust 核心层 / 局域网发现 / WebUI v2 / 假 ✅ 清零说明** |
+
+## 二、历史版本 Release（11 个，一版一 Release）
+
+所有版本均附对应 APK，托管于本项目 GitLab 通用包仓库；登录 GitLab 后点击 Assets 下载。发布过程采用慢速节流（版本间隔 20s + 大文件上传间隔），全程约 46 分钟，未触发限流。
+
+| 版本 | 发布页 | 安装包 | 大小 | 下载 |
+|---|---|---|---|---|
+| v1.1.0 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.1.0) | `agn-shell-v1.1.0.apk` | 53.7 MB | [下载](https://gitlab.com/tshe3806/agn-studios/-/package_files/384030356/download) |
+| v1.2.0 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.2.0) | `agn-shell-v1.2.0.apk` | 55.1 MB | [下载](https://gitlab.com/tshe3806/agn-studios/-/package_files/384051313/download) |
+| v1.3.0 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.3.0) | `agn-shell-v1.3.0.apk` | 55.5 MB | [下载](https://gitlab.com/tshe3806/agn-studios/-/package_files/384054879/download) |
+| v1.4.0 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.0) | `agn-shell-v1.4.0.apk` | 57.9 MB | [下载](https://gitlab.com/tshe3806/agn-studios/-/package_files/384058364/download) |
+| v1.4.1 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.1) | `agn-shell-v1.4.1.apk` | 57.9 MB | [下载](https://gitlab.com/tshe3806/agn-studios/-/package_files/384061291/download) |
+| v1.4.7 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.7) | `agn-shell-v1.4.7.apk` | 59.1 MB | [下载](https://gitlab.com/tshe3806/agn-studios/-/package_files/384064903/download) |
+| v1.4.8 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.8) | `agn-shell-v1.4.8.apk` | 74.7 MB | [下载](https://gitlab.com/tshe3806/agn-studios/-/package_files/384067822/download) |
+| v1.4.9 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.9) | `agn-shell-v1.4.9.apk` | 74.7 MB | [下载](https://gitlab.com/tshe3806/agn-studios/-/package_files/384076141/download) |
+| v1.4.10 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.10) | `agn-shell-v1.4.10.apk` | 74.7 MB | [下载](https://gitlab.com/tshe3806/agn-studios/-/package_files/384081451/download) |
+| v1.4.11 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.11) | `agn-shell-v1.4.11.apk` | 74.8 MB | [下载](https://gitlab.com/tshe3806/agn-studios/-/package_files/384086287/download) |
+| v1.4.12 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.12) | `agn-shell-v1.4.12.apk` | 74.9 MB | [下载](https://gitlab.com/tshe3806/agn-studios/-/package_files/384096205/download) |
+
+## 三、补推 Release 与自动推送版本（14 个，v1.4.13 ~ v1.4.26）
+
+补推前 GitLab `main` 停在 v1.4.12，本地已迭代到 v1.4.21。按用户指令「推送 gitlab。以后也自动推送」一次性补齐 9 个版本；随后 v1.4.22、v1.4.23、v1.4.24、v1.4.26 均以 `publish` 一键自动推送（v1.4.23 为第 2/3 期 11 项施工版，v1.4.24 为复比报告 P0 + P1 第一批施工版，v1.4.25 为 P1 第二批 + P2 收口版，v1.4.26 为 §3 A 类散项收口版）。**每个 Release 同时附 APK 与对应源码 zip**（历史 11 个版本只附 APK，这是本次新增的交付口径）。
+
+| 版本 | 发布页 | 安装包 | 大小 | 下载 |
+|---|---|---|---|---|
+| v1.4.13 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.13) | `agn-shell-v1.4.13.apk` | 75.7 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/386471527/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/386471661/download) |
+| v1.4.14 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.14) | `agn-shell-v1.4.14.apk` | 75.5 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/386473614/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/386473808/download) |
+| v1.4.15 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.15) | `agn-shell-v1.4.15.apk` | 75.5 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/386475984/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/386476196/download) |
+| v1.4.16 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.16) | `agn-shell-v1.4.16.apk` | 75.9 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/386478029/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/386478210/download) |
+| v1.4.17 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.17) | `agn-shell-v1.4.17.apk` | 75.9 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/386479363/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/386479489/download) |
+| v1.4.18 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.18) | `agn-shell-v1.4.18.apk` | 75.9 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/386481243/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/386481370/download) |
+| v1.4.19 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.19) | `agn-shell-v1.4.19.apk` | 75.9 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/386482872/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/386483024/download) |
+| v1.4.20 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.20) | `agn-shell-v1.4.20.apk` | 75.9 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/386484841/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/386484930/download) |
+| v1.4.21 | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.21) | `agn-shell-v1.4.21.apk` | 75.9 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/386497064/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/386497117/download) |
+| **v1.4.22** | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.22) | `agn-shell-v1.4.22.apk` | 75.9 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/386520029/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/386520120/download) |
+| **v1.4.23** | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.23) | `agn-shell-v1.4.23.apk` | 76.3 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/386850142/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/386850191/download) |
+| **v1.4.24** | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.24) | `agn-shell-v1.4.24.apk` | 76.7 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/387490439/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/387491067/download) |
+| **v1.4.25** | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.25) | `agn-shell-v1.4.25.apk` | 78.0 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/387779124/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/387779198/download) |
+| **v1.4.26** | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.26) | `agn-shell-v1.4.26.apk` | 78.7 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/387795499/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/387796607/download) |
+
+**核验结果（2026-11-10 推送后）**：tags **25** 个、Releases **25** 个（v1.1.0 … v1.4.26），main 已同步 v1.4.26 源码与文档（`270cb95→f055176`，26 文件变更 / 5963 insertions / 11 deletions），v1.4.26 Release 的 4 条 Assets 链接（APK / 源码 zip × 浏览器 / API）均已创建并可解析；v1.4.26 tag 基于真实源码提交 `f055176`。
+
+## 四、自动推送机制（v1.4.21 起固化）
+
+工具：`tools/agn_gitlab_push.py`（幂等、断点续跑、输出脱敏）。**以后每版交付末尾固定执行**：
+
+```bash
+AGN_GITLAB_TOKEN=… python3 tools/agn_gitlab_push.py publish 1.4.26 --notes "本版变更…"
+```
+
+`publish` = `sync`（源码 + 文档 + 脚本 → commit → push main）+ 单版本资产上传 + tag + Release。也可分步用 `upload` / `sync` / `release`。凭据只从环境变量 `AGN_GITLAB_TOKEN` 或 `~/.agn_gitlab_token` 读取，**不写入 `.git/config`，不出现在任何交付物中**；push 用临时拼 token 的 URL 并脱敏输出。
+
+## 五、说明
+
+- **项目改名**：仅修改显示名为 `AGN-Studios`（按要求「就是改仓库名而已」），路径 `agn-studios` 与访问地址保持不变。
+- **Tag 指向（如实标注）**：历史 11 个 tag 基于发布前的历史提交；v1.4.13~v1.4.21 这 9 个 tag 均基于 push 后的 `main` HEAD `fca9368`（v1.4.21 源码快照）——因为本地未留存中间源码提交。**v1.4.22 的 tag 基于 `6d86f8d`、v1.4.23 的 tag 基于 `ef067c1`、v1.4.24 的 tag 基于 `0e6c6eb`、v1.4.25 的 tag 基于 `34a7819`、v1.4.26 的 tag 基于 `f055176`，均与该版源码一致**；自动推送后每个新版 tag 都对应真实源码提交。历史 9 版的精确源码以对应 Release 附带的 `AGN-source-vX.Y.Z.zip` 为准。若需要每个历史 tag 精确对应源码提交，须另建历史提交链。
+- **中间版本**：v1.2.1–v1.2.5、v1.4.2–v1.4.6 无独立 APK，其变更已归并写入相邻 Release 的说明中。
+- **完整变更记录**：仓库 `docs/AGN-交接说明.md`；分期路线见 `docs/AGN-下一步规划-深度思考与Todolist.md`。
+- **Token 安全**：首次发布（2026-11-04）使用的 Personal Access Token 曾在对话中明文出现，**建议尽快在 GitLab 撤销并重新签发**，改用环境变量或 `~/.agn_gitlab_token` 注入。

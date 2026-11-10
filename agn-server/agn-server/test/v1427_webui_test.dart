@@ -1,0 +1,247 @@
+// v1.4.27 WebUI 完整性静态校验：纯 Dart，不启服务、不写文件。
+// 校验 miniWebUiV2 这个内嵌单页的结构、真实端点接线、XSS 防护、
+// 停止 / 错误保留 / 重连 标识，以及 Dart 三引号字符串的 $ / 反斜杠转义。
+import 'dart:io';
+
+import 'package:agn_server/web_ui_v2.dart';
+import 'package:test/test.dart';
+
+int _count(String haystack, String needle) {
+  var n = 0;
+  var i = 0;
+  while ((i = haystack.indexOf(needle, i)) >= 0) {
+    n++;
+    i += needle.length;
+  }
+  return n;
+}
+
+/// 从包根目录健壮定位 lib/web_ui_v2.dart（dart test 默认 cwd 即包根）。
+String? _findSource() {
+  final direct = File('lib/web_ui_v2.dart');
+  if (direct.existsSync()) return direct.path;
+  var dir = Directory.current;
+  for (var i = 0; i < 6; i++) {
+    final f = File('${dir.path}/lib/web_ui_v2.dart');
+    if (f.existsSync()) return f.path;
+    dir = dir.parent;
+  }
+  return null;
+}
+
+void main() {
+  final html = miniWebUiV2;
+
+  test('1. miniWebUiV2 非空且体量完整', () {
+    expect(html, isNotEmpty);
+    expect(html.length, greaterThan(10000));
+  });
+
+  test('2. 含标准 HTML 文档结构（DOCTYPE / html / head / body）', () {
+    expect(html.contains('<!DOCTYPE'), isTrue);
+    expect(html.contains('<html'), isTrue);
+    expect(html.contains('</html>'), isTrue);
+    expect(html.contains('<meta charset="utf-8">'), isTrue);
+    expect(html.contains('AGN WebUI · 简要版'), isTrue);
+  });
+
+  test('3. 会话侧栏 id 与函数齐全（列表/切换/新建/改名/删除）', () {
+    for (final k in [
+      'convList',
+      'loadConversations',
+      'selectConversation',
+      'newConversation',
+      'renameConversation',
+      'deleteConversation',
+      'createConversation',
+      '/api/conversations',
+    ]) {
+      expect(html.contains(k), isTrue, reason: '缺少会话相关标识: $k');
+    }
+    expect(html.contains('PATCH'), isTrue);
+    expect(html.contains('DELETE'), isTrue);
+  });
+
+  test('4. XSS 防护：先 escapeHtml 再渲染 Markdown（含 &lt; 转义痕迹）', () {
+    for (final k in [
+      'escapeHtml',
+      'mdToHtml',
+      'inlineMd',
+      '&amp;',
+      '&lt;',
+      '&gt;',
+      'thinkBlock',
+      'toolBlock',
+      'errBlock',
+      'renderHistoryMessage',
+    ]) {
+      expect(html.contains(k), isTrue, reason: '缺少渲染/转义标识: $k');
+    }
+    // escapeHtml 必须在 mdToHtml 之前调用（先转义再渲染，防注入）
+    final escAt = html.indexOf('function escapeHtml');
+    final mdAt = html.indexOf('var safe = escapeHtml');
+    expect(escAt, greaterThanOrEqualTo(0));
+    expect(mdAt, greaterThan(escAt));
+  });
+
+  test('5. 发送 / 停止 / 流式解析 相关函数与 DOM id', () {
+    for (final k in [
+      'sendMessage',
+      'sendBtn',
+      'stopGeneration',
+      'stopBtn',
+      'parseStreamEvent',
+      'text_chunk',
+      'reasoning',
+      'tool_call',
+      'tool_result',
+      'case "done"',
+      'case "error"',
+      '"cancel"',
+      'onStreamError',
+    ]) {
+      expect(html.contains(k), isTrue, reason: '缺少发送/停止/流式标识: $k');
+    }
+    expect(html.contains('Enter'), isTrue);
+    expect(html.contains('shiftKey'), isTrue); // Shift+Enter 换行
+  });
+
+  test('6. 流式解析逐字对齐真实 /ws 事件字段（content/message/thinking/parts/usage）', () {
+    for (final k in [
+      'case "text_chunk"',
+      'case "reasoning"',
+      'case "done"',
+      'case "error"',
+      'case "tool_call"',
+      'case "tool_result"',
+      'v.content',
+      'v.message',
+      'v.parts',
+      'v.thinking',
+      'v.usage',
+      'type:"chat"',
+      'type:"cancel"',
+      'bridge_result',
+    ]) {
+      expect(html.contains(k), isTrue, reason: '缺少 WS 事件字段: $k');
+    }
+  });
+
+  test('7. 连接设置：后端地址 / Token / 测试 / localStorage 持久化', () {
+    for (final k in [
+      'connModal',
+      'openConnSettings',
+      'testConnection',
+      'saveConnSettings',
+      'cfgBase',
+      'cfgToken',
+      'connResult',
+      'localStorage',
+      'location.origin',
+      'X-AGN-Token',
+      'Authorization',
+      '/api/health',
+    ]) {
+      expect(html.contains(k), isTrue, reason: '缺少连接设置标识: $k');
+    }
+    expect(html.contains('X-AGN-Token'), isTrue);
+    expect(html.contains('?token='), isTrue); // WS 通过查询参数带令牌
+  });
+
+  test('8. 模型选择 + 附件（能力如实标注并禁用）', () {
+    for (final k in [
+      'modelSelect',
+      'loadModels',
+      'onModelChange',
+      '/api/models',
+      'fileInput',
+      'handleFileSelect',
+      'clearAttachments',
+      '当前入口不支持附件',
+      'disabled',
+    ]) {
+      expect(html.contains(k), isTrue, reason: '缺少模型/附件标识: $k');
+    }
+  });
+
+  test('9. 设置面板各入口直连真实端点（工具权限/高级配置/统计任务/定时/快捷/收件箱/搜索/翻译）', () {
+    for (final k in [
+      'switchTab',
+      '/api/tool-permissions',
+      '/api/advanced/config',
+      '/api/advanced/tool-stats',
+      '/api/advanced/tasks',
+      '/api/triggers',
+      '/api/quick-phrases',
+      '/api/inbox',
+      '/api/inbox/read',
+      '/api/messages/search?q=',
+      '/api/translate',
+      'versionTag', // 后端版本显示
+    ]) {
+      expect(html.contains(k), isTrue, reason: '缺少设置端点: $k');
+    }
+  });
+
+  test('10. 「停止 / 错误保留 / 重连」标识齐全', () {
+    for (final k in [
+      '停止',
+      '错误保留',
+      '重连',
+      'scheduleReconnect',
+      '已生成内容',
+      'setGenerating',
+      'startWatchdog', // 断线/无 done 兜底
+    ]) {
+      expect(html.contains(k), isTrue, reason: '缺少健壮性标识: $k');
+    }
+  });
+
+  test('11. 不含外部 CDN / 外链（全部同源相对路径）', () {
+    expect(html.contains('http://'), isFalse);
+    expect(html.contains('https://'), isFalse);
+    expect(html.toLowerCase().contains('cdn'), isFalse);
+    expect(html.contains('unpkg'), isFalse);
+    expect(html.contains('jsdelivr'), isFalse);
+    expect(html.contains('googleapis'), isFalse);
+    expect(html.contains('<script src='), isFalse); // JS 全部内联
+    expect(html.contains('prefers-color-scheme'), isTrue); // 深/浅色自适应
+  });
+
+  test('12. 结构配对：<script / </script> 与 <style / </style> 成对', () {
+    expect(_count(html, '<script'), equals(_count(html, '</script>')));
+    expect(_count(html, '<style'), equals(_count(html, '</style>')));
+    expect(_count(html, '<script'), equals(1));
+    expect(_count(html, '</script>'), equals(1));
+  });
+
+  test('13. Dart 源中所有 \$ 均已转义（无裸插值陷阱），且无三引号提前闭合', () {
+    final path = _findSource();
+    expect(path, isNotNull, reason: '需从包根目录运行 dart test');
+    final src = File(path!).readAsStringSync();
+    final start = src.indexOf("'''");
+    final end = src.lastIndexOf("'''");
+    expect(start, greaterThanOrEqualTo(0));
+    expect(end, greaterThan(start));
+    final body = src.substring(start + 3, end);
+    var bare = 0;
+    for (var i = 0; i < body.length; i++) {
+      if (body.codeUnitAt(i) == 0x24) {
+        // 美元符号：前一个字符必须是反斜杠（即源码里的 \$ 转义）
+        if (i == 0 || body.codeUnitAt(i - 1) != 0x5C) bare++;
+      }
+    }
+    expect(bare, 0, reason: '三引号体内存在未转义的美元符号，dart analyze 会直接报错');
+    expect(body.contains("'''"), isFalse, reason: '字符串体不得含三引号致提前闭合');
+  });
+
+  test('14. 转义保真：运行时仍含字面美元符号与反斜杠-n（未被吞成真实换行）', () {
+    expect(html.contains(r'^### (.+)$'), isTrue,
+        reason: r'正则行尾锚点 \$ 应保留为字面美元符号');
+    expect(html.contains(r'.split("\n")'), isTrue,
+        reason: r'JS 里的 \n 应保持为反斜杠+n 两字符，而非真实换行');
+    expect(html.contains(r'.replace(/\n/g,"<br>")'), isTrue);
+    expect(html.contains("'''"), isFalse);
+    expect(html.contains(r'$'), isTrue); // 运行时确有字面美元符号（已正确转义而来）
+  });
+}

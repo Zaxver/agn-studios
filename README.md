@@ -1,20 +1,25 @@
 # AGN Studios
 
-> 单 APK 自给自足的 AI Agent 工具站：**Flutter (Dart) 客户端 + Dart/shelf 内嵌后端**。
+> 单 APK 自给自足的 AI Agent 工具站：**Flutter (Dart) 客户端 + Dart/shelf 编排后端 + Rust (`agn-core`) 核心层**。
 > 本仓库托管于 GitLab：`https://gitlab.com/tshe3806/agn-studios`，非 GitHub 镜像。
+> 应用定位：模仿 Operit 并在其基础上优化和引入功能；技术栈 **rust + flutter**（方案 B：Rust 核心层 + Dart 编排）。
 
 ## 它实际是什么
 
 | 项 | 实际情况 |
 |---|---|
 | 客户端 | Flutter / Dart（`agn-shell/`），Android 单 APK，**arm64**，minSdk **33**（Android 13+） |
-| 后端 | Dart / `shelf`（`agn-server/`），默认内嵌在 App 进程内、仅监听 127.0.0.1:11828 |
+| 后端 | Dart / `shelf`（`agn-server/`），默认内嵌在 App 进程内、仅监听 127.0.0.1:11828；负责 REST / WS / SSE 编排 |
+| **Rust 核心层** | **`agn-core/`**（零外部 crate，`cdylib`），提供 SHA-256 / HMAC / base64 / FNV-1a / CRC32 / SSE 归并 / token 估算 / 微基准等原语，经稳定 **C ABI** `agn_*` 暴露；Dart 侧 `ffi` `dlopen` 加载，android arm64 `.so` 打进 APK、linux-x64 `.so` 供 AOT 后端加载 |
 | 数据 | 本地 JSON 文件持久化（`agn-data/agn_data.json`，原子写 + 损坏备份） |
 | 网关 | 对外 OpenAI 兼容 `/v1/chat/completions` + Anthropic `/v1/messages` 互译，Key 池轮换 |
 | 独立部署 | 另提供 `dart compile exe` 产出的 **linux-x64 AOT 二进制**，可 0.0.0.0 对外运行 |
+| 局域网 | 全网卡绑定 + `/agn.json` 设备发现 + `/api/lan/status` 状态与自检；回环冷启动专项回归，不因 Rust `.so` 缺失而打不开 |
 
-**不是**：不是 Rust / Cargo 项目，没有 `agn serve` CLI，不提供 Linux/Windows x86 桌面发行版，
-不依赖 Termux 或 root 即可运行核心功能，也不含任何在线市场 / 商店 / 插件生态分发。
+**关于 Rust 的定位与降级**：Rust 只承担性能敏感/密码学/编码/流解析原语，跑在后端 isolate 热路径，UI isolate 不碰 FFI；`.so` 缺失、ABI 不匹配或任意运行期异常都**自动降级为纯 Dart 实现**，功能一致、性能略低，绝不导致应用打不开。方案 B 是渐进落地：PTY / JS / proot 等重能力仍待后续期。
+
+**不是**：没有 `agn serve` CLI，不提供 Linux/Windows x86 桌面发行版，不依赖 Termux 或 root 即可运行核心功能；
+不含任何在线市场 / 商店 / 插件生态分发；**整个应用完全静音**（TTS/STT、音频/音乐生成、提示音、播放、语音通话一律不做），虚拟形象暂缓。
 
 ## 功能
 
@@ -29,7 +34,10 @@
 - **数据与扩展**：消息全文搜索、会话收藏 / 文件夹 / 锁定 / 批量迁移、WebDAV / S3 云同步与自动备份、定时触发收件箱、快捷消息、AI 翻译页。
 - **高级设置（v1.4.26）**：提示词 transformer 链（think 标签 / 正则 / 模板变量 / 文档前置 / 时间提醒，作用于 system 提示词）、渲染配置（Mermaid / 代码行号 / 思考展开行数 / 字体缩放，随 `done` 事件下发）、工具运行时编排（pre/post Hook 改参改输出、沙箱路径白名单、逐工具超时 / 重试 / 可取消计划）、工具调用实时统计与后台任务板、深度搜索多轮查询 + 引用编号标注、记忆空间 / 文档分块 / 记忆合并、辅助工具集（Markdown 图表 / 日历 / AskUser 卡 / 去密钥配置分享 / 项目模板 / Git 状态摘要 / 时间 / 模式注入 / ETag 刷新判定），共 16 条 `/api/advanced/*` REST 路由（11 条唯一路径）；未配置时全部严格 no-op，历史行为零回归。
 - **多语言**：中文（简体）/ English / 日本語 / 한국어 / 繁體中文 / Français / Deutsch / Español，带回退链；高级设置页独立 8 语查表。
-- **迷你 WebUI**：浏览器访问 `http://host:11828/` 即可聊天（Markdown 基础渲染、会话列表与历史切换、REST + WebSocket）。
+- **WebUI v2（v1.4.27 完整可用）**：浏览器访问 `http://host:11828/` 即可获得对齐 APK 的简要体验——会话列表/新建/切换/改名/删除、`/ws` WebSocket 流式输出、停止保留已生成内容、Markdown **先转义再渲染**、思考/工具块、模型与连接/设置面板、错误可见、断线重连、深浅色自适应；附件不支持时如实禁用（不伪造成功）。不另立前端工程，同源直连真实 REST + WS。
+- **Rust 核心层与性能护栏（v1.4.27）**：`agn-core` 零依赖 C ABI，Dart FFI 优雅降级；`/api/rust` 状态、`/api/rust/bench` 微基准；每轮 `done` 带 `content_digest`（FNV-1a 64）与 `rust_engine`；`cargo test` / `clippy` 0 warning / 真实 C 程序链接 `.so` 冒烟。
+- **广播局域网与设备发现（v1.4.27）**：`/agn.json`（免鉴权服务元信息）、`/api/lan/status`（绑定地址 / 鉴权 / 可访问 URL / 自检 / Rust 状态 / 未鉴权告警）；网络探测带超时、吞异常、不阻塞冷启动；冷启动与「打不开」专项回归。
+- **Agent 主循环工具化（v1.4.27 假 ✅ 清零）**：13 个 advanced 工具（`deep_research` 真实联网 / `cite_text` / 记忆候选 / 合并 / 文档分块 / 图表 / 日历 / AskUser / 配置分享 / 项目模板 / Git 摘要 / 模式注入 / 时间）注册进模型可自主调用的 `_toolSchemas()` 与 `_runTool()`；后台任务通知由 `buildSystem()` 注入下一轮；Mermaid / QR / 工具测试器在无渲染器/编码库时如实标注源码视图或文本分享，不伪造图形。
 - **本地 Mock 服务端**：`tools/agn_mock_server.py`，12 种预设场景，可完整测试客户端（卡住、快速输出、模拟调用工具等）。
 
 ## 快速开始
@@ -54,31 +62,48 @@ dart run bin/server.dart 11828
 - REST：`http://0.0.0.0:11828/api/*`
 - 对外网关：`http://0.0.0.0:11828/v1/*`
 - WebSocket 聊天：`ws://0.0.0.0:11828/ws`
-- 内置 WebUI：`http://0.0.0.0:11828/`
+- 内置 WebUI v2：`http://0.0.0.0:11828/`
+- Rust 状态 / 微基准：`GET /api/rust`、`POST /api/rust/bench`
+- 局域网状态 / 设备发现：`GET /api/lan/status`、`GET /agn.json`
 
 ### 从源码构建
 
 ```bash
-cd agn-shell && flutter pub get && flutter build apk --release
+# 1) Rust 核心层（需 Rust + Android NDK r28 的 aarch64-linux-android target）
+cd agn-core && bash build.sh          # cargo test → host .so → C ABI smoke → arm64 .so
+#    产物：顶层 libagn_core.so（AOT 用）、agn-shell/.../jniLibs/arm64-v8a/libagn_core.so（APK 用）
+
+# 2) Dart 后端 + Flutter 客户端
 cd agn-server && dart pub get && dart compile exe bin/server.dart -o agn-server
+cd agn-shell && flutter pub get && flutter build apk --release
 ```
 
-> 两个工程保持 `agn-shell/agn-shell` 与 `agn-server/agn-server` 的双层路径依赖，
-> 详见 `docs/AGN-交接说明.md`「构建方法」。
+> `build.sh` 会校验 C ABI 导出符号并用真实 C 程序链接 `.so` 冒烟；Android target 不可用时明确标注降级，
+> 不伪报成功。Dart 两个工程保持 `agn-shell/agn-shell` 与 `agn-server/agn-server` 的双层路径依赖；
+> 详见 `docs/AGN-交接说明.md`「构建方法」与 `agn-core/README.md`。
 
-## 边界（已确认不做）
+## 边界（2026-11-10 路线转向后确认）
 
-Skills / 插件**在线市场**、第三方扩展在线安装与浏览、proot Ubuntu 真实执行、
-无障碍 UI 自动化、MediaProjection 截屏、STT/TTS、本地模型推理、媒体生成、浏览器 Agent、
-可视化工作流、虚拟形象等需原生服务 / JNI 的能力，均不在本路线内。
+- **永久不做**：Skills / 插件**在线市场**、第三方扩展在线安装与浏览、任何在线商店 / 生态分发；
+  **整个应用完全静音**——TTS/STT、音频/音乐生成、提示音、媒体播放、音乐队列、语音通话一律不做；虚拟形象暂缓。
+- **已解禁为待办（不再不做）**：proot Ubuntu 真实执行、无障碍 UI 自动化、MediaProjection 截屏、
+  本地 MNN/GGUF 推理、**无声**媒体生成、浏览器 Agent、可视化工作流、Room/ObjectBox 等原生能力，
+  以及 Shizuku ADB / 悬浮窗 / Tasker / 蓝牙 / SAF / 前台服务 / QuickJS-JNI / PTY / 桌面小组件等 B 类能力。
+  这些随方案 B 的 Rust 核心层与 Kotlin 平台通道分期落地，详见 `docs/AGN-路线转向-完整待办清单.md`。
+- **G2 性能红线**：引入新语言/套件不得导致应用卡顿；FFI 同步调用只在后端 isolate，UI 帧率不受影响。
 
 ## 文档
 
 - `docs/AGN-交接说明.md` —— 完整变更记录、构建方法、包内清单
 - `docs/AGN-下一步规划-深度思考与Todolist.md` —— 分期规划与差距排期
+- `docs/AGN-路线转向-完整待办清单.md` —— 路线转向后的完整待办基线（P0/P1/P2/P3 与验收口径）
+- `docs/AGN-Studios-GitLab-发布清单.md` —— tag / Release / Assets 清单
 - `docs/AGN-AI自动测试提示词.md` —— AI 自动操作与测试提示词
+- `docs/AGN-Mock服务端-使用说明.md` —— 本地 Mock 服务端用法
+- `agn-core/README.md` —— Rust 核心层的 C ABI / 降级语义 / 双平台构建
 - `tools/agn_gitlab_push.py` —— 每版交付末尾自动同步源码 + 建 tag/Release
 - `tools/agn_mock_server.py` —— 本地 Mock 服务端
+- `tools/smoke_v1427.py` —— AOT 冒烟（Rust 接入 / 局域网 / WebUI v2 / 降级 / 零回归）
 
 ## License
 
