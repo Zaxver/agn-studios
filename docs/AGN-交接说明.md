@@ -31,6 +31,72 @@
 
 ---
 
+## 三十、v1.4.29 变更记录（自动推进第 2 批：原生能力平台通道骨架 + Rust 重能力渐进）
+
+> **用户授权**：「继续推进 P1、P2、P3，你可以分多个版本交付，每完成一些交付一个版本。也就是自动继续」。本版是该授权下第 2 个交付版，仍为方案 B（**rust + flutter**）。
+>
+> **本批边界（如实标注 · G7 不冒充完成）**：P1 第二层 8 项 + B 类 10 项共 **18 项系统级能力**中，绝大多数需要**真机 + 用户授权**（无障碍点击 / MediaProjection 截屏 / proot 真执行 / 本地 GGUF 推理 / Shizuku ADB 执行 / 悬浮窗 / 前台服务 / PTY / QuickJS-JNI / SAF 等）。本版只交付**可离线完整验证的三层地基**：① Rust 零依赖纯计算原语（11 op）；② Kotlin 平台通道探测骨架（真实权限/硬件状态探测 + 安全设置跳转）；③ 诚实能力矩阵 + REST + 前端可视化。**系统级真执行一律标 `needs_device` / `skeleton`，`implemented_on_device` 恒为 0，绝不冒充完成**。Skill/插件在线市场、TTS/STT 及一切发声、虚拟形象维持「不做/暂缓」。
+
+### 三十·一 Rust 重能力原语（`agn-core` 统一分派 C ABI）
+
+沿用 v1.4.28 的零外部 crate 约束，新增两个模块与**唯一**新 C ABI 函数 `agn_native_dispatch(op, payload_json) -> char*`（另加 `agn_native_ops()` 枚举全部 op），避免逐 op 加符号造成 ABI 膨胀：
+
+| 文件 | op | 内容 |
+|---|---|---|
+| `agn-core/src/native_ui.rs` | `a11y.tree.flatten` / `a11y.tree.find` / `screen.frame.rle` / `screen.frame.diff` | 无障碍节点树前序扁平化（深度/索引/count/clickable 统计，超深 >64 / 超节点 >20000 安全拒绝）、多条件 AND 查询（limit 截断）、屏幕帧 RLE 压缩 + `roundtrip_ok` 自校验、前后帧差分变化比例 + bbox |
+| `agn-core/src/native_exec.rs` | `pty.ansi.strip` / `pty.line.feed` / `workflow.dag.topo` / `workflow.dag.validate` / `store.patch.merge` / `proot.cmd.check` / `gguf.header.parse` | PTY/ANSI 转义剥离与增量行组装、Kahn 拓扑排序 + 分层 + 环检测、DAG 定义校验、增量 JSON 深合并（显式 null 删除键 + 点号路径变更记录）、proot 命令静态校验（`would_execute` 恒 false，**绝不真执行**）、GGUF 文件头解析 |
+
+- 每模块导出 `pub const OPS` 与 `pub fn dispatch(op, payload) -> Option<String>`；`dispatch` 返回**完整最终响应**（`{"ok":true,"op":...,"data":{...}}` 或 `{"ok":false,"op":...,"error":...}`），`lib.rs` 的 `agn_native_dispatch` 依次分派、**第一个 `Some` 原样透传**，全 `None` 组 `unknown native op` + `available` 列表。
+- `op`/`payload` 为 null 或非法 UTF-8 返回 `ok:false`，不 panic、永不返回 null；返回字符串一律 `agn_string_free` 释放；`agn_health_json()` capabilities 追加 `native_dispatch` 与各 op。模块内私有极简 JSON 解析/序列化，字符串输出经 `crate::text::json_escape` 转义。
+- `agn-core/tests/smoke.c` 追加 11 项真实 C 链接用例（ops 枚举 / 4 代表 op 完整响应 / `would_execute=false` / 未知 op / null 参数 / 字符串释放安全）。
+
+### 三十·二 Dart FFI 与 REST 聚合层
+
+| 文件 | 内容 |
+|---|---|
+| `lib/agn_ffi.dart` | 新增 `nativeDispatch()` / `nativeOps()` + 顶层 `agnNativeDispatch()` / `agnNativeOps()`；懒绑定 `agn_native_dispatch` / `agn_native_ops`，`.so` 缺失/ABI 不匹配/异常一律优雅降级返回 `ok:false, engine:'dart-fallback'`，**绝不伪造原语结果**，且只降级原生原语能力、不影响 QR/token/sha256（G4 别修坏） |
+| `lib/native_capabilities.dart` | **18 项诚实能力矩阵**：P1 8 项 + B 类 10 项；状态只有 `primitive_ready`(8，带 rustOps) / `skeleton`(8，带 channelMethods) / `needs_permission` / `needs_device`(2)，全部 `needsDevice=true`；`capabilitySummary()['implemented_on_device']==0` + disclaimer；`isHonestMatrix()` 自检、`validateProbeResult()` 把 Kotlin 探测结果如实归一化（伪造 `available:true` 一律降级 `needs_device`）；`allRustOps()` 恰好 11 个、`allChannelMethods()` 恰好 10 个 |
+| `lib/api_v1429.dart` | 8 条 REST：`/api/native/capabilities`（+ `/<id>`）、`/summary`、`/ops`、`/dispatch`（未知 op 400 / 失败 503）、`/probe`（POST 真机探测归一化 / GET 空探测）、`/health`（矩阵诚实性 + 声明 op 与 Rust 实际注册一致性）；`bootstrap.dart` 挂载在 `/api/` 通配之前 |
+
+### 三十·三 Kotlin 平台通道骨架（守住「别修坏」）
+
+> 用户明确：「广播局域网……这个得做。但别修坏，这个之前直接导致应用打不开」。本版 Kotlin 侧以**最小侵入**为最高优先级。
+
+- 新文件 `NativeCapabilities.kt`（312 行）注册独立 `agn/native` MethodChannel：`probeAll` 真实探测 **10 项**（overlay / battery / notifications / accessibility / usage_access / bluetooth / camera / location / shizuku / device_admin），每项独立 try/catch、**`available` 恒为 false**（granted 态 detail 均带「仅权限状态，不代表能力已接线执行」）；6 个系统设置 Intent 跳转 + `pickDocumentTree`（SAF，如实注明 onActivityResult 未接线）+ `requestPermission`（后台线程轮询，避免 ANR）+ `deviceInfo`。
+- **`MainActivity.kt` 仅追加 2 行**：import 一行 + `configureFlutterEngine` 内 `try { NativeCapabilities(this).attach(...) } catch {...}` 一行；**现有 `agn/system` 通道逐行未动**。
+- **`AndroidManifest.xml` 仅追加 3 条 `<uses-permission>`**：`BLUETOOTH_CONNECT` / `BLUETOOTH_SCAN` / `PACKAGE_USAGE_STATS`；**不注册任何新 service/receiver/activity/provider 组件**（避免不存在的类被系统实例化导致「应用打不开」），不引入任何新 Gradle 依赖，仅用 Android framework + Flutter embedding API。
+
+### 三十·四 前端诚实能力矩阵页
+
+- `native_capabilities_screen.dart`：`loadSummary` / `loadProbe` 构造注入（不直接依赖网络/AgnApi）；顶部**红色醒目 disclaimer**（「本页为能力骨架状态，系统级执行需真机授权，不代表已实现」）；按 P1 / B 分组能力卡片 + **4 色状态徽标**（原语已就绪 / 骨架已接线 / 需权限 / 需真机），**严禁「已完成 / 已实现 / ✅」**；展示所需权限、Rust op、notes；「重新探测」按钮；加载中 / 失败 + 重试态。
+- `main_screen.dart` 抽屉底部条状按钮入口 → `NativeCapabilitiesScreen`；`loadSummary` 走 `agn_api.nativeCapabilitiesV29()`，`loadProbe` 用真实 `MethodChannel('agn/native').probeAll` → 后端 `nativeProbeV29()` 归一化，通道缺失 / 异常一律如实 `needs_device`，绝不伪造 available。
+- `native_channel.dart`（10 方法全 `_safe` 兜底）/ `native_strings.dart`（独立中文词条，**不触碰主字典**，避免再次触发 i18n 断言冲突）；`agn_api.dart` 新增 6 个 v1.4.29 API 方法。
+
+### 三十·五 全量验收（真实 `data/` 全程未触碰）
+
+| 检查 | 结果 |
+|---|---|
+| Rust `cargo test` | **149/149 通过**（v1.4.28 的 29 + `native_ui` 41 + `native_exec` 74 + 统一分派接线 5） |
+| Rust `cargo clippy --all-targets --release -- -D warnings` | **0 warning**（更严格：含测试目标、warning 视为错误） |
+| C ABI smoke（真实 C 程序链接 `.so`） | **32 项全 PASS**（含本版新增 9 项原生原语分派断言）；`build.sh` exit=0，导出 **17** 个 `agn_*` 符号，双平台 `.so` 重建 |
+| 后端 `dart analyze` | **No issues found** |
+| 后端 `dart test`（全量） | **760 通过 / 1 skip，零回归** |
+| 前端 `flutter analyze` | **0 error / 0 warning**（250 项均为历史 info 级 lint） |
+| 前端 `flutter test` | **222/222**（v1.4.29 新增 12 项；修正 1 处 disclaimer 文案重复断言） |
+| AOT 冒烟 `tools/smoke_v1429.py` | **71/71 通过**（原生矩阵 + 11 op 真实调用 + `.so` 缺失降级不伪造 + 旧端点零回归） |
+| AOT 二进制 | `dart compile exe` 成功，10.4 MB |
+| APK | `agn-shell-v1.4.29.apk`，`versionCode=37 / versionName=1.4.29 / minSdk 33 / targetSdk 36 / compileSdk 37`；`lib/arm64-v8a/libagn_core.so` 打入；**Kotlin 编译通过是关键验收点** |
+| 源码包 | `AGN-source-v1.4.29.zip`：**252 文件 / 1.99 MB**（含 `native_ui.rs` / `native_exec.rs` / `native_capabilities.dart` / `api_v1429.dart` / 前端 4 文件 / `NativeCapabilities.kt` / 各 v1429 测试 / 冒烟与打包脚本） |
+| 真实 `data/` | 冒烟/测试全用临时目录，未触碰 |
+
+> **如实标注**：本版只交付「Rust 可验证原语 + Kotlin 探测骨架 + 诚实能力矩阵」，**不代表 18 项系统级能力已可用**。`implemented_on_device` 恒为 0。P2 A 类剩余（OAuth / SSH-SFTP / 代码编辑器-Diff / 多角色群聊 / 角色卡 AI 生成 / 并行对话 / Material 3 细粒度主题 / 自定义 JS 搜索 / 内置浏览器 Agent 化 / 渲染配置前端真生效）、WebUI v2 深度体验、参照基线切 Operit 当前版仍为 v1.4.30 及后续路线任务。在线市场、TTS/STT 及一切发声、虚拟形象继续永久排除。
+
+### 三十·六 GitLab 自动推送与远端核验（2026-11-11）
+
+> 按用户「以后也自动推送」固化流程，本版执行 `tools/agn_gitlab_push.py publish 1.4.29`：`sync`（Dart 双工程 + `agn-core/` Rust crate + 三份规划/交接文档 + `tools/` 全部脚本 → commit → push main）→ 上传 `agn-shell-v1.4.29.apk`（84.2 MB）与 `AGN-source-v1.4.29.zip`（252 文件 / 1.99 MB）到 generic package `v1.4.29` → 创建 `v1.4.29` tag 与 Release（4 条 Assets 链接）。凭据改用用户 2026-11-12 重新签发的新 token（经环境变量注入，不写入 `.git/config`、不出现在任何交付物中）。**远端 tag / Release 数量、Asset file_id、main HEAD 等精确核验数据在发布后二次 sync 回填本段与《AGN-Studios-GitLab-发布清单.md》；此处不预写、不冒充已完成。**
+
+---
+
 ## 二九、v1.4.28 变更记录（自动推进第 1 批：Agent 平台化 + Rust QR 真二维码 + P2/P3 假 ✅ 清零）
 
 > **用户授权**：「继续推进 P1、P2、P3，你可以分多个版本交付，每完成一些交付一个版本。也就是自动继续」。本版是该授权下第 1 个交付版，仍是方案 B（**rust + flutter**）。

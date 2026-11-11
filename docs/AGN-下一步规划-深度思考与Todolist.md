@@ -331,6 +331,41 @@ v1.4.25 已把 §6 主线（P0 三项 / P1 ④~⑩ / P2 ⑪~⑮）全部打勾�
 
 ---
 
+## 五·补五、v1.4.29 自动推进第 2 批（原生能力平台通道骨架 + Rust 重能力渐进）
+
+> 用户「继续推进 P1、P2、P3，可分多版交付、自动继续」第 2 批。承接上一批「P1 第二层 8 项 + B 类 10 项（需 Kotlin 平台通道 / 真机权限，v1.4.29）」的排期。完整清单见 `/workspace/AGN-路线转向-完整待办清单.md` §11。
+
+### 🔴 本版最重要的一条：诚实边界（G7「不冒充完成」）
+
+用户强调「第二层是项目意义的存在，除 TTS/STT 及一切发声外都得做」。但 P1 第二层 8 项 + B 类 10 项的**系统级真执行需要真机 + 用户授权**（无障碍点击 / MediaProjection 截屏 / proot 真跑 / 本地 GGUF 推理 / Shizuku ADB 执行 / 前台服务 / 悬浮窗 / QuickJS-JNI / PTY 多会话等），构建环境无法完整验证。因此本版：
+
+- **只交付可离线完整验证的三层地基**，能力矩阵 `implemented_on_device` 恒为 **0**，状态只有 `primitive_ready / skeleton / needs_permission / needs_device`，**没有 `done` / `implemented` / ✅**。
+- **绝不注册会在启动时被系统实例化、但代码尚不存在的组件**（用户：「别修坏，这个之前直接导致应用打不开」）：Kotlin 只做真实权限/硬件状态探测与安全设置跳转，Manifest 只加 3 条 `<uses-permission>`，MainActivity 仅追加 2 行注册。
+- 系统级真执行明确留待后续真机版本，**非遗漏、按分期**。
+
+### 三层地基
+
+| 层 | 交付 | 验证 |
+|---|---|---|
+| ① Rust 重原语 | `agn-core/src/native_ui.rs`（4 op：无障碍树扁平化/查询、帧 RLE/差分）+ `native_exec.rs`（7 op：PTY/ANSI、工作流 DAG 拓扑/环检测、增量写 patch、proot 静态校验、GGUF 头解析），统一 `agn_native_dispatch(op, payload)` C ABI | 模块内完整单测 + `cargo clippy` 0 warning + `tests/smoke.c` 真实 C 链接 11 用例 |
+| ② Kotlin 平台通道 | `NativeCapabilities.kt` 独立 `agn/native` 通道，`probeAll` 真实探测 10 项权限/硬件状态（`available` 恒 false）+ 6 系统设置跳转 + SAF/权限/设备信息 | APK 构建实证 Kotlin 编译通过；逐项 try/catch 不崩 |
+| ③ 诚实矩阵 + REST + 前端 | `native_capabilities.dart` 18 项矩阵；`api_v1429.dart` 8 条 REST（矩阵 / 分派 / 探测归一化 / 健康自检）；`NativeCapabilitiesScreen` 醒目 disclaimer + 分组卡片 + 4 色状态徽标 | 后端 37 用例、前端 12 用例、AOT 冒烟覆盖全部端点 |
+
+### 18 项能力状态分布
+
+- `primitive_ready`（8 项，带 rustOps）：proot / 无障碍 / MediaProjection / 本地推理 / 可视化工作流 / 存储迁移 / PTY / MCP stdio —— 均为**数据层原语已就绪**，真执行仍需真机。
+- `skeleton`（8 项，带 channelMethods）：Shizuku ADB / 悬浮窗 / Tasker / 蓝牙族 / SAF / 前台服务 / 浏览器 Agent / 小组件 —— Kotlin 通道已接线探测/跳转。
+- `needs_device`（2 项）：无声媒体生成 / JS 运行时。
+- 全部 18 项 `needsDevice == true`。
+
+### 全量验收
+
+Rust `cargo test` **149/149** + `cargo clippy --all-targets --release -- -D warnings` **0 warning** + C ABI smoke **32 项全 PASS** + `build.sh` exit=0（17 个 `agn_*` 符号、双平台 `.so` 重建）；后端 `dart analyze` 0 issue、`dart test` **760/1skip**；前端 `flutter analyze` 0 error/0 warning、`flutter test` **222/222**（修正 1 处 disclaimer 文案重复断言）；AOT 冒烟 `smoke_v1429.py` **71/71**（矩阵 / 11 op 真实调用 / `.so` 缺失降级不伪造 / 旧端点零回归）；APK **84.2 MB**，`versionCode=37 / versionName=1.4.29`、arm64 `.so` 打入、**Kotlin 编译通过**；源码包 **252 文件 / 1.99 MB**；`publish 1.4.29` + 文档二次 sync + 远端核验。真实 `data/` 未触碰。
+
+**仍待 v1.4.30**：P2 A 类剩余（OAuth / SSH-SFTP / 代码编辑器-Diff / 多角色群聊 / 角色卡 AI 生成 / 并行对话 / 自定义 JS 搜索 / Material 3 细粒度主题 / 内置浏览器 Agent 化 / 渲染配置前端真生效）、WebUI v2 深度体验、参照基线切 Operit 当前版。**系统级真执行（后续真机版本）与 🔴 永久排除边界继续生效。**
+
+---
+
 ## 六、每期统一验收口径
 
 沿用既有交付闭环，任何一期完成都必须满足：

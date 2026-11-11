@@ -38,6 +38,13 @@ typedef _FreeD = void Function(Pointer<Utf8>);
 // v1.4.28 追加：agn_qr_matrix(const char* text, int ecc) -> char* (JSON)
 typedef _QrC = Pointer<Utf8> Function(Pointer<Utf8>, Int32);
 typedef _QrD = Pointer<Utf8> Function(Pointer<Utf8>, int);
+// v1.4.29 追加：统一原生原语分派
+//   char* agn_native_dispatch(const char* op, const char* payload_json);
+//   char* agn_native_ops(void);
+typedef _NativeDispatchC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
+typedef _NativeDispatchD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
+typedef _NativeOpsC = Pointer<Utf8> Function();
+typedef _NativeOpsD = Pointer<Utf8> Function();
 
 /// Rust 核心层入口。单例，进程内只 dlopen 一次。
 class AgnCore {
@@ -387,6 +394,92 @@ class AgnCore {
       return _dartQrMatrix(text, ecc);
     }
   }
+
+  /// v1.4.29：统一原生原语分派（方案 B 的 Rust 重能力渐进）。
+  ///
+  /// `op` 为点分操作名（如 `workflow.dag.topo`），`payload` 为 JSON 对象。
+  /// Rust 引擎就绪 → 调 `agn_native_dispatch` 解析 JSON；缺库 / ABI 不匹配 /
+  /// 符号缺失 / 任意异常一律优雅降级到纯 Dart（如实报错，绝不伪造原语结果）。
+  /// 返回的 Map 至少含 `ok`；失败时含 `engine:'dart-fallback'` 与 `error`。
+  Map<String, dynamic> nativeDispatch(
+      String op, Map<String, dynamic> payload) {
+    if (!available) return _dartNativeDispatch(op);
+    try {
+      // 懒绑定：v1.4.29 符号缺失时只降级原生原语能力，不影响已绑定的其它
+      // Rust 能力（QR / token / sha256 ...），守住 G4「别修坏」。
+      final fn = _lib!
+          .lookupFunction<_NativeDispatchC, _NativeDispatchD>(
+              'agn_native_dispatch');
+      final opPtr = _native(op);
+      final payloadPtr = _native(jsonEncode(payload));
+      try {
+        final j = _take(fn(opPtr, payloadPtr));
+        if (j.isEmpty) return _dartNativeDispatch(op);
+        final v = jsonDecode(j);
+        if (v is Map<String, dynamic>) return v;
+        return _dartNativeDispatch(op);
+      } finally {
+        calloc.free(opPtr);
+        calloc.free(payloadPtr);
+      }
+    } catch (_) {
+      return _dartNativeDispatch(op);
+    }
+  }
+
+  /// v1.4.29：返回 Rust 侧已注册的全部原生原语 op（JSON 数组）。
+  /// 引擎不可用时返回空列表 + `ok:false`，绝不伪造可用 op。
+  Map<String, dynamic> nativeOps() {
+    if (!available) {
+      return <String, dynamic>{
+        'ok': false,
+        'engine': 'dart-fallback',
+        'ops': const <String>[],
+        'error': 'Rust 原生原语引擎不可用（libagn_core.so 缺失或加载失败）',
+      };
+    }
+    try {
+      final fn = _lib!.lookupFunction<_NativeOpsC, _NativeOpsD>(
+          'agn_native_ops');
+      final j = _take(fn());
+      if (j.isEmpty) {
+        return <String, dynamic>{
+          'ok': false,
+          'ops': const <String>[],
+          'error': 'agn_native_ops 返回空',
+        };
+      }
+      final v = jsonDecode(j);
+      if (v is List) {
+        return <String, dynamic>{
+          'ok': true,
+          'engine': 'agn-core',
+          'ops': v.map((e) => e.toString()).toList(),
+          'count': v.length,
+        };
+      }
+      if (v is Map<String, dynamic> && v['ops'] is List) {
+        return <String, dynamic>{
+          'ok': true,
+          'engine': 'agn-core',
+          'ops': (v['ops'] as List).map((e) => e.toString()).toList(),
+          'count': (v['ops'] as List).length,
+        };
+      }
+      return <String, dynamic>{
+        'ok': false,
+        'ops': const <String>[],
+        'error': 'agn_native_ops 返回格式异常',
+      };
+    } catch (_) {
+      return <String, dynamic>{
+        'ok': false,
+        'engine': 'dart-fallback',
+        'ops': const <String>[],
+        'error': '原生原语 op 枚举不可用（Rust 侧未接线或异常）',
+      };
+    }
+  }
 }
 
 // ---------------------------------------------------------------- 纯 Dart 回退
@@ -496,7 +589,7 @@ Map<String, dynamic> _dartSseCollect(String sse) {
 Map<String, dynamic> _dartHealth() => <String, dynamic>{
       'ok': true,
       'engine': 'dart-fallback',
-      'version': '1.4.28',
+      'version': '1.4.29',
       'abi': 0,
       'capabilities': const <String>[
         'token_estimate',
@@ -519,6 +612,17 @@ Map<String, dynamic> _dartQrMatrix(String text, int ecc) => <String, dynamic>{
       'engine': 'dart-fallback',
     };
 
+/// v1.4.29 纯 Dart 降级：原生原语**如实报错，绝不伪造计算结果**。
+/// 系统级能力本就需真机授权，降级路径更不能假装已执行。
+Map<String, dynamic> _dartNativeDispatch(String op) => <String, dynamic>{
+      'ok': false,
+      'op': op,
+      'engine': 'dart-fallback',
+      'error':
+          'Rust 原生原语引擎不可用；纯 Dart 降级不提供该原语（请检查 libagn_core.so）',
+      'needs_device': true,
+    };
+
 // ---------------------------------------------------------------- 顶层便捷函数
 
 int agnTokenEstimate(String text) => AgnCore.instance.tokenEstimate(text);
@@ -531,3 +635,11 @@ Map<String, dynamic> agnCoreStatus() => AgnCore.instance.status();
 /// 顶层便捷函数：生成真实 QR 矩阵（引擎不可用时优雅降级为如实报错的纯 Dart 实现）。
 Map<String, dynamic> agnQrMatrix(String text, {int ecc = 0}) =>
     AgnCore.instance.qrMatrix(text, ecc: ecc);
+
+/// v1.4.29 顶层便捷函数：统一原生原语分派（含优雅降级）。
+Map<String, dynamic> agnNativeDispatch(
+        String op, Map<String, dynamic> payload) =>
+    AgnCore.instance.nativeDispatch(op, payload);
+
+/// v1.4.29 顶层便捷函数：枚举 Rust 侧已注册的原生原语 op。
+Map<String, dynamic> agnNativeOps() => AgnCore.instance.nativeOps();

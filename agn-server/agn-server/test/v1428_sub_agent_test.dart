@@ -180,7 +180,8 @@ void main() {
       );
       expect(card['name'], 'AGN');
       expect(card['description'], '主 Agent');
-      expect(card['version'], '1.4.28');
+      // 具体版本随每版推进；此处校验 1.4.x 系列格式（精确值由冒烟按版校验）。
+      expect(card['version'], matches(RegExp(r'^1\.4\.\d+$')));
       expect(card['capabilities'], isA<Map<String, dynamic>>());
       expect(card['skills'], isA<List>());
     });

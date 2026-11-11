@@ -716,10 +716,11 @@ mod tests {
         let q = encode("AGN", 0).unwrap();
         let m = &q.modules;
         let s = q.size;
-        // 仅检查不被三个 finder / separator 覆盖的中间段。
-        for i in 8..s - 8 {
-            assert_eq!(m[6][i], if i % 2 == 0 { 1 } else { 0 }, "水平 timing 行 6");
-            assert_eq!(m[i][6], if i % 2 == 0 { 1 } else { 0 }, "垂直 timing 列 6");
+        // 仅检查不被三个 finder / separator 覆盖的中间段（按矩阵坐标断言，用迭代器避免索引 lint）。
+        for (i, row) in m.iter().enumerate().skip(8).take(s - 16) {
+            let expected = if i % 2 == 0 { 1 } else { 0 };
+            assert_eq!(m[6][i], expected, "水平 timing 行 6");
+            assert_eq!(row[6], expected, "垂直 timing 列 6");
         }
     }
 

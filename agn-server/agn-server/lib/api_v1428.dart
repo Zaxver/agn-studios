@@ -235,7 +235,7 @@ class ApiV1428 {
       name: 'AGN Studios',
       description: '本地 Agent 平台（子 Agent / A2A / 任务委派），完全离线、无在线市场',
       agents: specs,
-      version: '1.4.28',
+      version: '1.4.29',
     ));
   }
 

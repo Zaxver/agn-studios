@@ -16,6 +16,7 @@ import rikka.shizuku.Shizuku
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import com.zaxver.agn_app.NativeCapabilities
 
 /// v1.3.0：调试器页面原生通道（权限 / Root / Shizuku / Dhizuku / 电池优化 /
 /// 自启动厂商适配 / Termux）。所有方法幂等、不崩溃（未知设备一律回退兜底页）。
@@ -24,6 +25,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        try { NativeCapabilities(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* 探测通道注册失败绝不影响主流程 */ }
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "agn/system")
         channel?.setMethodCallHandler { call, result ->
             try {

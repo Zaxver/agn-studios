@@ -410,6 +410,54 @@ class AgnApi {
         as Map<String, dynamic>;
   }
 
+  // ============ v1.4.29：原生能力矩阵 + Rust 原语分派 ============
+
+  /// GET /api/native/capabilities —— 诚实能力矩阵（18 项，无「已完成」状态）。
+  Future<Map<String, dynamic>> nativeCapabilitiesV29(
+      {String group = ''}) async {
+    _ensure();
+    final q = group.isEmpty ? '' : '?group=${Uri.encodeComponent(group)}';
+    return await _http('GET', '/api/native/capabilities$q')
+        as Map<String, dynamic>;
+  }
+
+  /// GET /api/native/summary —— 能力汇总（implemented_on_device 恒为 0）。
+  Future<Map<String, dynamic>> nativeSummaryV29() async {
+    _ensure();
+    return await _http('GET', '/api/native/summary') as Map<String, dynamic>;
+  }
+
+  /// GET /api/native/health —— 矩阵诚实性 + Rust 原语一致性自检。
+  Future<Map<String, dynamic>> nativeHealthV29() async {
+    _ensure();
+    return await _http('GET', '/api/native/health') as Map<String, dynamic>;
+  }
+
+  /// GET /api/native/ops —— Rust 侧已注册原语 op 列表（.so 缺失时 ok:false）。
+  Future<Map<String, dynamic>> nativeOpsV29() async {
+    _ensure();
+    return await _http('GET', '/api/native/ops') as Map<String, dynamic>;
+  }
+
+  /// POST /api/native/dispatch —— 真实调用 Rust 原语（失败如实返回，不伪造）。
+  Future<Map<String, dynamic>> nativeDispatchV29(
+      String op, Map<String, dynamic> payload) async {
+    _ensure();
+    return await _http('POST', '/api/native/dispatch', <String, dynamic>{
+      'op': op,
+      'payload': payload,
+    }) as Map<String, dynamic>;
+  }
+
+  /// POST /api/native/probe —— 把前端 Kotlin 真机探测结果交给后端归一化。
+  Future<Map<String, dynamic>> nativeProbeV29(
+      List<Map<String, dynamic>> probes) async {
+    _ensure();
+    return await _http('POST', '/api/native/probe', <String, dynamic>{
+      'probes': probes,
+    }) as Map<String, dynamic>;
+  }
+
   /// 远程会话 JSON → Conversation（服务端 camelCase → 模型字段）
   Conversation _convFromRemote(Map<String, dynamic> j) => Conversation(
         id: (j['id'] ?? '') as String,

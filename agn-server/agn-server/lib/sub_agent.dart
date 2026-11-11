@@ -111,7 +111,7 @@ Map<String, dynamic> a2aAgentCard({
   required String name,
   required String description,
   required List<SubAgentSpec> agents,
-  String version = '1.4.28',
+  String version = '1.4.29',
 }) {
   final skills = <Map<String, dynamic>>[];
   for (final dynamic a in agents) {

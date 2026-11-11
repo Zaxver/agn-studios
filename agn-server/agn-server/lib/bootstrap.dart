@@ -19,6 +19,7 @@ import 'package:agn_server/api.dart';
 import 'package:agn_server/api_advanced.dart';
 import 'package:agn_server/api_extras.dart';
 import 'package:agn_server/api_v1428.dart';
+import 'package:agn_server/api_v1429.dart';
 import 'package:agn_server/cloud_sync.dart';
 import 'package:agn_server/chat.dart';
 import 'package:agn_server/gateway.dart';
@@ -100,6 +101,10 @@ class AgnServer {
     // ToolPkg / HTTP 代理 / models.dev 目录 / Rust QR / 翻译历史 / 消息队列 /
     // 渲染配置 / 工具测试器）。chat.llm 注入以复用真实上游委派与主循环工具。
     ApiV1428(store, llm: chat.llm, workspaceDir: workspaceDir).register(root);
+    // v1.4.29：第 1 期原生能力平台通道骨架 + Rust 重能力渐进（诚实能力矩阵 +
+    // 统一 C ABI 原语分派 + 平台通道探测归一化）。系统级真执行需真机授权，
+    // 本版一律不冒充完成；`.so` 缺失时原语如实降级报错。
+    ApiV1429().register(root);
     // v1.4.27：Rust 核心层状态/基准 + 局域网状态（精确路由须在 /api/ 通配 mount 前）
     root.get('/api/rust', _rustStatus);
     root.post('/api/rust/bench', _rustBench);
@@ -186,7 +191,7 @@ class AgnServer {
         _boundLoopback = loopbackOnly;
         _boundPort = actual;
         store.log('info', 'boot',
-            'AGN Server v1.4.28 已启动: port=$actual host=$_boundHost '
+            'AGN Server v1.4.29 已启动: port=$actual host=$_boundHost '
             'loopback=$loopbackOnly');
         // v1.4.21 P0：对外监听但没开鉴权 → 明确告警（不改变行为，避免
         // 破坏 v1.4.4 验收过的「OOBE 完成即可局域网访问」体验）。
@@ -239,7 +244,7 @@ class AgnServer {
   static shelf.Response _rustStatus(Request req) => _jsonResponse(
       <String, dynamic>{
         'ok': true,
-        'version': '1.4.28',
+        'version': '1.4.29',
         'core': AgnCore.instance.status(),
         'health': AgnCore.instance.health(),
       });
@@ -291,7 +296,7 @@ class AgnServer {
   static shelf.Response _agnDiscovery(Store store) =>
       _jsonResponse(<String, dynamic>{
         'service': 'agn-server',
-        'version': '1.4.28',
+        'version': '1.4.29',
         'port': _boundPort,
         'host': _boundHost,
         'loopback_only': _boundLoopback,

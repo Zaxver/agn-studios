@@ -180,7 +180,7 @@
 
 ---
 
-## 11. 执行进度（v1.4.28 第 2 期首批验收后回填）
+## 11. 执行进度（v1.4.29 第 1 期骨架验收后回填）
 
 > 对照 §9「第 0 期出口条件」逐条核验，全部达成；真实 `data/` 未触碰。完整变更见《AGN-交接说明.md》「二八」节。
 
@@ -220,10 +220,33 @@
 | §4.2-22 WebUI v2 深度体验 | ⏳ | 留待 v1.4.30 |
 | P3 档 C | ✅ 部分 | 22 端点 + 6 主循环工具 + 前端真渲染/真二维码/测试器接线，假 ✅ 进一步清零 |
 
+### 🔶 第 1 期（v1.4.29）：18 项系统级能力「地基已交付」，真执行仍需真机授权
+
+> 用户「第二层是项目意义的存在，除 TTS/STT 及一切发声外都得做」——本版按方案 B（rust + flutter）推进，但**系统级真执行需真机 + 用户授权**，无法在构建环境完整验证。按 G7「不冒充完成」，本版交付的是可离线完整验证的三层地基，能力矩阵 `implemented_on_device` 恒为 **0**。
+
+| 清单项 | v1.4.29 落地（诚实口径） |
+|---|---|
+| P1-1 proot Ubuntu | `primitive_ready`（数据层）：Rust `proot.cmd.check` 静态命令校验，**`would_execute=false` 绝不真执行**；真 rootfs 执行仍需真机 |
+| P1-2 无障碍 UI 自动化 | `primitive_ready`（数据层）：`a11y.tree.flatten` / `a11y.tree.find` 节点树解析；Kotlin 探测无障碍服务启用状态；**未注册 AccessibilityService 组件**，真点击需真机授权（G4 别修坏） |
+| P1-3 MediaProjection 截屏 | `primitive_ready`（数据层）：`screen.frame.rle` / `diff` 帧压缩防爆卡顿；真截屏需前台服务 + 用户授权 |
+| P1-4 本地 MNN/GGUF 推理 | `primitive_ready`（数据层）：`gguf.header.parse` 头解析；真模型加载/推理需真机算力 |
+| P1-5 无声媒体生成 | `needs_device`：仅登记边界（音频/音乐/配音按 G3 永久排除），未实施 |
+| P1-6 浏览器 Agent | `skeleton`：与 P2-A7 合并升级，留待 v1.4.30 |
+| P1-7 可视化工作流 | `primitive_ready`（执行引擎数据层）：`workflow.dag.topo` / `validate` 拓扑排序 + 环检测；节点编排 UI 与执行引擎联动留待后续 |
+| P1-8 Room/ObjectBox 迁移 | `primitive_ready`（数据层）：`store.patch.merge` 增量深合并（显式 null 删除键）；事务型存储迁移仍未实施（与 P0-2 合并） |
+| B 类 10 项（Shizuku ADB / 悬浮窗 / Tasker / 蓝牙族 / SAF / 前台服务 / QuickJS / PTY / 小组件 / MCP stdio） | 8 项 `skeleton`（Kotlin `agn/native` 通道已接线真实权限探测 + 系统设置跳转，真执行需真机），2 项 `needs_device`（`js_runtime` / `media_generation_silent`）；PTY 另有 `pty.ansi.strip` / `pty.line.feed` 流解析原语 |
+
+**交付物**：`agn-core/src/native_ui.rs` + `native_exec.rs`（11 op，统一 `agn_native_dispatch` C ABI）、`agn_ffi.dart` FFI 降级、`native_capabilities.dart` 18 项诚实矩阵、`api_v1429.dart` 8 条 REST、`NativeCapabilities.kt` 探测通道（MainActivity 仅追加 2 行 / Manifest 只加 3 权限 / 不注册新组件）、`NativeCapabilitiesScreen` 前端可视化页（醒目 disclaimer，无假 ✅）。
+
 ### ⏳ 仍待后续期（未实施，非遗漏）
 
-- **v1.4.29（第 1 期）**：P1 第二层 8 项（proot / 无障碍 / MediaProjection / 本地推理 / 无声媒体生成 / 浏览器 Agent / 可视化工作流 / Room-ObjectBox）+ B 类 10 项；依赖 Kotlin 平台通道与 Rust 重能力渐进落地，**需真机验证，非探测/降级冒充完成**。
+- **系统级真执行（后续期，需真机 + 用户授权）**：无障碍点击、MediaProjection 截帧、proot rootfs 真执行、本地 GGUF 推理、Shizuku ADB 执行、前台服务保活、悬浮窗、QuickJS/JNI 引擎、PTY 多会话、蓝牙族工具、可视化工作流 UI 执行引擎、Room/ObjectBox 事务迁移。**本版只交付骨架与原语，绝不冒充完成**。
 - **v1.4.30（第 2/3 期）**：P2 A 类剩余（OAuth / SSH-SFTP / 代码编辑器-Diff / 多角色群聊 / 角色卡 AI 生成 / 并行对话 / 自定义 JS 搜索 / Material 3 细粒度主题 / 内置浏览器 Agent 化 / 渲染配置前端真生效）、WebUI v2 深度体验、参照基线切 Operit 当前版、文档 ✅ 口径全量修正。
+- **🔴 永久排除边界**：在线市场 / 在线商店 / 生态分发 / 第三方扩展在线安装浏览；TTS/STT 及一切发声（整个应用完全静音）；虚拟形象（暂缓）。继续生效。
+
+### 全量验收（v1.4.29）
+
+Rust `cargo test` **149/149** + `cargo clippy --all-targets --release -- -D warnings` **0 warning** + C ABI smoke **32 项全 PASS** + `build.sh` exit=0（17 个 `agn_*` 符号、双平台 `.so` 重建）；后端 `dart analyze` 0 issue、`dart test` **760/1skip**；前端 `flutter analyze` 0 error/0 warning（250 info）、`flutter test` **222/222**；AOT 冒烟 `smoke_v1429.py` **71/71**（原生能力矩阵 / 11 op 真实调用 / `.so` 缺失降级不伪造 / 旧端点零回归）；APK **84.2 MB**，`versionCode=37 / versionName=1.4.29` 且 arm64 `.so` 打入（**Kotlin 编译通过**）；源码包 **252 文件 / 1.99 MB**；`publish 1.4.29` 自动推送 + 文档二次 sync + 远端核验。真实 `data/` 未触碰。
 
 ### 全量验收（v1.4.28）
 

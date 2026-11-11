@@ -21,6 +21,9 @@ uint64_t agn_bench(const char* name, uint64_t iters);
 char* agn_last_error(void);
 void agn_string_free(char* p);
 char* agn_qr_matrix(const char* text, int ecc); /* v1.4.28 追加：真实 QR 矩阵 JSON */
+/* v1.4.29 追加：统一原生原语分派（op + payload_json -> 完整响应 JSON） */
+char* agn_native_dispatch(const char* op, const char* payload_json);
+char* agn_native_ops(void);
 
 static int failures = 0;
 
@@ -142,6 +145,71 @@ int main(void) {
     agn_string_free(qr_free2); /* 失败返回值可安全释放 */
     agn_string_free(NULL);     /* 再次 free(null) 依旧安全 */
     check(1, "QR 成功/失败返回字符串均经 agn_string_free 安全释放");
+
+    /* ---- 原生原语统一分派（v1.4.29 追加；真实 C 链接调用） ---- */
+    char* nops = agn_native_ops();
+    check(nops && has(nops, "workflow.dag.topo")
+          && has(nops, "pty.ansi.strip")
+          && has(nops, "a11y.tree.flatten")
+          && has(nops, "gguf.header.parse"),
+          "agn_native_ops 列出 11 个已注册原语（含各族代表 op）");
+    agn_string_free(nops);
+
+    /* workflow DAG：无环应 ok:true + data.order */
+    char* n1 = agn_native_dispatch("workflow.dag.topo",
+        "{\"nodes\":[{\"id\":\"a\"},{\"id\":\"b\"}],\"edges\":[{\"from\":\"a\",\"to\":\"b\"}]}");
+    check(n1 && has(n1, "\"ok\":true") && has(n1, "\"op\":\"workflow.dag.topo\"")
+          && has(n1, "\"data\":{") && has(n1, "\"order\""),
+          "agn_native_dispatch workflow.dag.topo 返回完整响应+拓扑序");
+    agn_string_free(n1);
+
+    /* PTY ANSI 清理：中文保留，op/data 结构完整 */
+    char* n2 = agn_native_dispatch("pty.ansi.strip",
+        "{\"text\":\"\\u001b[31m\\u4f60\\u597d\\u001b[0m\"}");
+    check(n2 && has(n2, "\"ok\":true") && has(n2, "\"op\":\"pty.ansi.strip\"")
+          && has(n2, "\"data\":{"),
+          "agn_native_dispatch pty.ansi.strip 返回完整响应");
+    agn_string_free(n2);
+
+    /* proot 校验：would_execute 恒 false（绝不真执行） */
+    char* n3 = agn_native_dispatch("proot.cmd.check",
+        "{\"cmd\":\"proot -r /rootfs /bin/sh -c ls\"}");
+    check(n3 && has(n3, "\"ok\":true") && has(n3, "\"would_execute\":false"),
+          "agn_native_dispatch proot.cmd.check 只静态校验、would_execute=false");
+    agn_string_free(n3);
+
+    /* 无障碍树扁平化 */
+    char* n4 = agn_native_dispatch("a11y.tree.flatten",
+        "{\"tree\":{\"id\":\"r\",\"text\":\"root\",\"clickable\":true,"
+        "\"children\":[{\"id\":\"c1\",\"text\":\"child\"}]}}");
+    check(n4 && has(n4, "\"ok\":true") && has(n4, "\"nodes\":["),
+          "agn_native_dispatch a11y.tree.flatten 返回扁平节点数组");
+    agn_string_free(n4);
+
+    /* 未知 op -> ok:false + available 列表，永不返回 null */
+    char* n5 = agn_native_dispatch("no.such.op", "{}");
+    check(n5 && has(n5, "\"ok\":false") && has(n5, "unknown native op")
+          && has(n5, "\"available\":["),
+          "未知 op 返回非 null 的 ok:false + 可用 op 列表");
+    agn_string_free(n5);
+
+    /* null 参数 -> ok:false，不崩 */
+    char* n6 = agn_native_dispatch(NULL, "{}");
+    check(n6 && has(n6, "\"ok\":false"),
+          "null op 返回非 null 的 ok:false（永不返回 null）");
+    agn_string_free(n6);
+    char* n7 = agn_native_dispatch("pty.ansi.strip", NULL);
+    check(n7 && has(n7, "\"ok\":false"),
+          "null payload 返回非 null 的 ok:false（永不返回 null）");
+    agn_string_free(n7);
+
+    /* 成功/失败返回字符串均可安全释放 */
+    char* f1 = agn_native_dispatch("store.patch.merge", "{\"base\":{},\"patch\":{}}");
+    char* f2 = agn_native_dispatch("bad", "{}");
+    agn_string_free(f1);
+    agn_string_free(f2);
+    agn_string_free(NULL);
+    check(1, "原生原语成功/失败返回字符串均经 agn_string_free 安全释放");
 
     printf("result: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;

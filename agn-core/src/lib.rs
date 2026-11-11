@@ -10,12 +10,14 @@
 
 mod crypto;
 mod text;
+mod native_ui;
+mod native_exec;
 
 use std::cell::RefCell;
 use std::ffi::{c_char, CStr, CString};
 use std::time::Instant;
 
-const VERSION: &str = "1.4.28";
+const VERSION: &str = "1.4.29";
 pub const ABI_VERSION: u32 = 1;
 
 thread_local! {
@@ -215,12 +217,33 @@ pub unsafe extern "C" fn agn_crc32(p: *const c_char) -> u32 {
 }
 
 /// 健康信息（调用方 free），供 `/api/rust` 与启动日志使用。
+/// v1.4.29：capabilities 如实追加统一分派入口与全部已注册原生原语 op。
 #[no_mangle]
 pub extern "C" fn agn_health_json() -> *mut c_char {
     clear_err();
+    let mut caps: Vec<String> = [
+        "token_estimate",
+        "sse_collect",
+        "sha256",
+        "hmac_sha256",
+        "base64",
+        "fnv1a64",
+        "crc32",
+        "bench",
+        "qr",
+        "native_dispatch",
+    ]
+    .iter()
+    .map(|s| format!("\"{}\"", s))
+    .collect();
+    for op in native_ui::OPS.iter().chain(native_exec::OPS.iter()) {
+        caps.push(format!("\"{}\"", text::json_escape(op)));
+    }
     out_string(format!(
-        "{{\"ok\":true,\"engine\":\"agn-core\",\"version\":\"{}\",\"abi\":{},\"capabilities\":[\"token_estimate\",\"sse_collect\",\"sha256\",\"hmac_sha256\",\"base64\",\"fnv1a64\",\"crc32\",\"bench\",\"qr\"]}}",
-        VERSION, ABI_VERSION
+        "{{\"ok\":true,\"engine\":\"agn-core\",\"version\":\"{}\",\"abi\":{},\"capabilities\":[{}]}}",
+        VERSION,
+        ABI_VERSION,
+        caps.join(",")
     ))
 }
 
@@ -474,5 +497,172 @@ mod qr_tests {
             agn_string_free(err);
             agn_string_free(std::ptr::null_mut());
         }
+    }
+}
+
+// ------------------------------------- 原生能力原语统一分派（v1.4.29 追加）
+//
+// 设计：Rust 侧只暴露一个分派入口 + 一个 op 枚举入口，避免每新增一个原语就
+// 增加一个 C ABI 符号。`native_ui` / `native_exec` 均导出 `OPS` 与
+// `dispatch(op, payload)`，后者返回的 `Some(String)` 已是**最终完整响应**
+// （自带 ok / op / data|error），这里原样透传，绝不二次包装。
+//
+// 诚实边界（G7）：本层只做纯计算/编码/解析原语，绝不触碰系统能力；
+// 无障碍点击、MediaProjection 截屏、proot 真跑、本地 GGUF 推理仍需真机授权。
+
+/// 已注册原生原语 op 列表（JSON 数组字符串）。
+fn native_ops_json() -> String {
+    let mut out = String::from("[");
+    let mut first = true;
+    for op in native_ui::OPS.iter().chain(native_exec::OPS.iter()) {
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        out.push('"');
+        out.push_str(&text::json_escape(op));
+        out.push('"');
+    }
+    out.push(']');
+    out
+}
+
+/// 返回全部已注册原生原语 op 的 JSON 数组（调用方 `agn_string_free` 释放）。
+#[no_mangle]
+pub extern "C" fn agn_native_ops() -> *mut c_char {
+    clear_err();
+    out_string(native_ops_json())
+}
+
+/// 统一分派一个原生原语调用（调用方 `agn_string_free` 释放），**永不返回 null**。
+/// 成功/失败都返回完整 JSON：成功 `{"ok":true,"op":"...","data":{...}}`；
+/// 未知 op `{"ok":false,"op":"...","error":"unknown native op","available":[...]}`；
+/// null / 非法 UTF-8 参数 `{"ok":false,"error":"..."}`。
+///
+/// # Safety
+///
+/// `op` 与 `payload_json` 必须为 `null` 或指向存活的、以 NUL 结尾的合法 UTF-8
+/// C 字符串；悬垂指针、非 NUL 结尾缓冲区与并发释放均属未定义行为。`null` 与
+/// 非法 UTF-8 会被安全拒绝并返回 `ok:false`，不 panic、不越界、永不返回 null。
+/// 返回的非空字符串指针必须且仅能由 `agn_string_free` 释放一次。
+#[no_mangle]
+pub unsafe extern "C" fn agn_native_dispatch(
+    op: *const c_char,
+    payload_json: *const c_char,
+) -> *mut c_char {
+    clear_err();
+    let op_s = match arg_str(op) {
+        Some(s) => s,
+        None => return out_string(err_json(&take_err())),
+    };
+    let payload = match arg_str(payload_json) {
+        Some(s) => s,
+        None => return out_string(err_json(&take_err())),
+    };
+    // 依模块顺序尝试；None 表示该 op 不属于该模块，Some 原样透传。
+    if let Some(r) = native_ui::dispatch(op_s, payload) {
+        return out_string(r);
+    }
+    if let Some(r) = native_exec::dispatch(op_s, payload) {
+        return out_string(r);
+    }
+    out_string(format!(
+        "{{\"ok\":false,\"op\":\"{}\",\"error\":\"unknown native op\",\"available\":{}}}",
+        text::json_escape(op_s),
+        native_ops_json()
+    ))
+}
+
+#[cfg(test)]
+mod native_dispatch_tests {
+    use super::*;
+    use std::ffi::CString;
+
+    fn c(s: &str) -> CString {
+        CString::new(s).unwrap()
+    }
+
+    unsafe fn take(p: *mut c_char) -> String {
+        assert!(!p.is_null(), "agn_native_* 永不返回 null");
+        let s = CStr::from_ptr(p).to_string_lossy().into_owned();
+        agn_string_free(p);
+        s
+    }
+
+    #[test]
+    fn ops_lists_all_eleven_primitives() {
+        let j = unsafe { take(agn_native_ops()) };
+        assert!(j.starts_with('[') && j.ends_with(']'), "j={j}");
+        for op in [
+            "a11y.tree.flatten",
+            "a11y.tree.find",
+            "screen.frame.rle",
+            "screen.frame.diff",
+            "pty.ansi.strip",
+            "pty.line.feed",
+            "workflow.dag.topo",
+            "workflow.dag.validate",
+            "store.patch.merge",
+            "proot.cmd.check",
+            "gguf.header.parse",
+        ] {
+            assert!(j.contains(op), "missing op: {op}");
+        }
+        assert_eq!(j.matches("\",\"").count() + 1, 11, "j={j}");
+    }
+
+    #[test]
+    fn dispatch_passthrough_is_final_response() {
+        unsafe {
+            let j = take(agn_native_dispatch(
+                c("workflow.dag.topo").as_ptr(),
+                c("{\"nodes\":[{\"id\":\"a\"},{\"id\":\"b\"}],\"edges\":[{\"from\":\"a\",\"to\":\"b\"}]}")
+                    .as_ptr(),
+            ));
+            assert!(j.contains("\"ok\":true"), "j={j}");
+            assert!(j.contains("\"op\":\"workflow.dag.topo\""), "j={j}");
+            assert!(j.contains("\"data\":{"), "j={j}");
+            // 只包装一次：op 字段恰好出现一次，绝不二次包装
+            assert_eq!(j.matches("\"op\":").count(), 1, "j={j}");
+        }
+    }
+
+    #[test]
+    fn dispatch_native_ui_op_works() {
+        unsafe {
+            let j = take(agn_native_dispatch(
+                c("a11y.tree.flatten").as_ptr(),
+                c("{\"tree\":{\"id\":\"r\",\"text\":\"root\"}}").as_ptr(),
+            ));
+            assert!(j.contains("\"ok\":true"), "j={j}");
+            assert!(j.contains("\"nodes\":["), "j={j}");
+        }
+    }
+
+    #[test]
+    fn dispatch_unknown_and_null_never_null() {
+        unsafe {
+            let u = take(agn_native_dispatch(c("no.such.op").as_ptr(), c("{}").as_ptr()));
+            assert!(
+                u.contains("\"ok\":false")
+                    && u.contains("unknown native op")
+                    && u.contains("\"available\":["),
+                "u={u}"
+            );
+            let n1 = take(agn_native_dispatch(std::ptr::null(), c("{}").as_ptr()));
+            assert!(n1.contains("\"ok\":false"), "n1={n1}");
+            let n2 = take(agn_native_dispatch(
+                c("pty.ansi.strip").as_ptr(),
+                std::ptr::null(),
+            ));
+            assert!(n2.contains("\"ok\":false"), "n2={n2}");
+        }
+    }
+
+    #[test]
+    fn health_advertises_native_dispatch() {
+        let h = unsafe { take(agn_health_json()) };
+        assert!(h.contains("\"native_dispatch\""), "h={h}");
+        assert!(h.contains("\"workflow.dag.topo\""), "h={h}");
     }
 }

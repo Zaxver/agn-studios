@@ -1,6 +1,6 @@
 # AGN Server
 
-AGN Studios 后端服务（**v1.4.28**，Dart / shelf 编排 + **Rust `agn-core` 核心层（C ABI `.so`，经 `ffi` 加载）**）。
+AGN Studios 后端服务（**v1.4.29**，Dart / shelf 编排 + **Rust `agn-core` 核心层（C ABI `.so`，经 `ffi` 加载）**）。
 
 > **方案 B · rust + flutter**：Rust 只承担性能敏感 / 密码学 / 编码 / 流解析原语，跑在后端 isolate 热路径；Dart shelf 继续负责 REST / WS / SSE 编排。`.so` 由顶层 `agn-core/build.sh` 产出（linux-x64 放本服务同级目录、android arm64 放 `jniLibs`）；**`.so` 缺失 / ABI 不匹配 / 运行期异常一律自动降级为纯 Dart 实现，绝不阻断启动**。详见 `agn-core/README.md`。
 
@@ -86,9 +86,23 @@ lib/api_v1428.dart             v1.4.28：REST 聚合层（22 条路由）
 lib/agent_tools_v1428.dart     v1.4.28：6 个主循环工具
 lib/sub_agent.dart / memory_graph.dart / tool_pkg.dart   v1.4.28：Agent / 图谱 / ToolPkg 纯逻辑层
 lib/http_proxy.dart / models_dev_catalog.dart            v1.4.28：代理 / 模型目录纯逻辑层
+lib/api_v1429.dart             v1.4.29：原生能力 REST 聚合层（能力矩阵 / 统一原语分派 / 探测归一化 / 健康自检）
+lib/native_capabilities.dart   v1.4.29：18 项诚实能力矩阵纯函数层（状态无「已完成」、implemented_on_device=0）
 ```
 
-> Rust 源码在仓库根 `agn-core/`（不在本 Dart 包内）；`pubspec.yaml` 仅需 `ffi: ^2.1.3`。Rust QR 编码器见 `agn-core/src/qr.rs`（零依赖，`agn_qr_matrix` C ABI）。
+> Rust 源码在仓库根 `agn-core/`（不在本 Dart 包内）；`pubspec.yaml` 仅需 `ffi: ^2.1.3`。Rust QR 编码器见 `agn-core/src/qr.rs`（零依赖，`agn_qr_matrix` C ABI）；v1.4.29 原生原语见 `agn-core/src/native_ui.rs` / `native_exec.rs`（统一 `agn_native_dispatch` C ABI）。
+
+## v1.4.29 新增（自动推进第 2 批：原生能力平台通道骨架 + Rust 重能力渐进）
+
+> **如实边界（G7）**：本版只交付「Rust 可离线完整验证的纯计算原语 + Kotlin 平台通道探测骨架 + 诚实能力矩阵」。系统级真执行（无障碍点击 / MediaProjection 截屏 / proot 真跑 / 本地 GGUF 推理 / Shizuku ADB 等）**需真机 + 用户授权，本版绝不冒充已完成**；能力矩阵 18 项状态只有 `primitive_ready / skeleton / needs_permission / needs_device`，`implemented_on_device` 恒为 0。
+
+- **Rust 重能力原语（零外部 crate）**：`agn-core/src/native_ui.rs`（无障碍节点树扁平化 / 查询、屏幕帧 RLE 压缩 / 差分）与 `native_exec.rs`（PTY/ANSI 流解析、工作流 DAG 拓扑与环检测、增量写 patch 深合并、proot 命令静态校验、GGUF 头解析），共 **11 个 op** 经统一 C ABI `agn_native_dispatch(op, payload_json)` 暴露；`agn_native_ops()` 返回全部 op；`agn_health_json()` capabilities 追加。`proot.cmd.check` 的 `would_execute` 恒为 false（只校验、绝不真执行）。
+- **Dart FFI 封装**：`agn_ffi.dart` 新增 `nativeDispatch()` / `nativeOps()` 与顶层 `agnNativeDispatch()` / `agnNativeOps()`，懒绑定 `agn_native_dispatch`；`.so` 缺失 / ABI 不匹配 / 异常一律优雅降级并如实报错，**不伪造原语结果**，且不影响其它已绑定 Rust 能力（G4 别修坏）。
+- **REST 聚合层 `api_v1429.dart`**：`/api/native/capabilities`（+ `/<id>`）、`/api/native/summary`、`/api/native/ops`、`/api/native/dispatch`（未知 op 400、失败 503）、`/api/native/probe`（Kotlin 真机探测结果如实归一化，伪造 `available:true` 一律降级 `needs_device`）、`/api/native/health`（矩阵诚实性 + 声明 op 与 Rust 实际注册一致性）；由 `bootstrap.dart` 挂载在 `/api/` 通配之前。
+- **诚实能力矩阵 `native_capabilities.dart`**：P1 第二层 8 项 + B 类 10 项共 18 项，8 项 `primitive_ready`（带 rustOps）、8 项 `skeleton`（带 channelMethods）、2 项 `needs_device`，全部 `needsDevice=true`；`isHonestMatrix()` 自检、`validateProbeResult()` 安全归一化。测试 37/37。
+- **Kotlin 平台通道骨架**：新增独立 `agn/native` 通道（`NativeCapabilities.kt`），`probeAll` 真实探测 10 项权限/硬件状态（`available` 恒 false、每项独立 try/catch）+ 6 个系统设置跳转 + SAF/权限/设备信息；**MainActivity 仅追加 2 行注册，Manifest 只加 3 条 uses-permission、不注册任何新组件**（守住「别修坏」）。
+- **前端**：`NativeCapabilitiesScreen` 顶部醒目 disclaimer（「需真机授权、不代表已实现」）、按 P1/B 分组的能力卡片 + 4 色状态徽标（严禁「已完成/✅」）、真机探测经 `agn/native` → 后端归一化；抽屉入口注入 `loadSummary` / `loadProbe`；`native_channel.dart` / `native_strings.dart` 独立文件，不触碰主字典。测试 12/12。
+- 回归：后端 `dart analyze` 0 issue、`dart test` **760 通过 / 1 skip**；Rust `cargo test` **149/149** / `cargo clippy --all-targets --release -- -D warnings` 0 warning / C ABI smoke **32 项全 PASS**（追加 9 项原生原语用例、导出 17 个 `agn_*` 符号）+ `build.sh` exit=0；前端 `flutter analyze` 0 error/0 warning、`flutter test` **222/222**；AOT 冒烟 `tools/smoke_v1429.py` **71/71**（原生端点 + 11 op 真实调用 + 降级不伪造 + 旧端点零回归）。`smoke_v1428.py` 旧回归项全部保留。
 
 ## v1.4.28 新增（自动推进第 1 批：Agent 平台化 + Rust QR 真二维码 + P2/P3 清零）
 

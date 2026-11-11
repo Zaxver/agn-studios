@@ -27,6 +27,7 @@ import 'terminal_screen.dart';
 import 'mcp_screen.dart';
 import 'extras_screen.dart';
 import 'advanced_screen.dart';
+import 'native_capabilities_screen.dart';
 import 'debug_screen.dart';
 import 'tools_screens.dart';
 import 'tool_tester_screen.dart';
@@ -1350,6 +1351,36 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   bool get _isInputEmpty => _inputCtrl.text.trim().isEmpty;
+
+  /// v1.4.29：原生能力真机探测（Kotlin `agn/native` 通道 → 后端归一化）。
+  /// 通道缺失 / 无真机 / 任意异常 → 如实返回 needs_device，绝不伪造 available。
+  Future<Map<String, dynamic>> _nativeProbeV29() async {
+    List<Map<String, dynamic>> probes = const <Map<String, dynamic>>[];
+    try {
+      const ch = MethodChannel('agn/native');
+      final r = await ch.invokeListMethod<dynamic>('probeAll');
+      if (r != null) {
+        probes = r
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      }
+    } catch (_) {
+      // 无原生通道（桌面 / 测试 / 未接线）——交给后端按空探测归一化。
+      probes = const <Map<String, dynamic>>[];
+    }
+    try {
+      return await widget.api.nativeProbeV29(probes);
+    } catch (_) {
+      return <String, dynamic>{
+        'ok': false,
+        'probes': const <Map<String, dynamic>>[],
+        'count': 0,
+        'all_need_device': true,
+        'disclaimer': '本机无 Android 原生能力通道或后端未连接；系统级执行需真机 + 用户授权',
+      };
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -4237,6 +4268,21 @@ class _MainScreenState extends State<MainScreen> {
                     tr('权限 · 工作模式 · 电池 · 终端'),
                     () => Navigator.push(context, MaterialPageRoute(
                         builder: (_) => DebugScreen(api: widget.api))),
+                  ),
+                  const SizedBox(height: 6),
+                  // v1.4.29：原生能力矩阵（P1 第二层 8 项 + B 类 10 项）。
+                  // 诚实骨架页：系统级真执行需真机 + 用户授权，本页不显示假 ✅。
+                  // loadSummary 走后端真实能力矩阵；loadProbe 真机探测经后端归一化，
+                  // 通道缺失 / 异常一律如实 needs_device，绝不伪造 available。
+                  _drawerStripButton(
+                    Icons.developer_board_outlined,
+                    tr('原生能力'),
+                    tr('能力骨架状态 · 需真机授权'),
+                    () => Navigator.push(context, MaterialPageRoute(
+                        builder: (_) => NativeCapabilitiesScreen(
+                          loadSummary: () => widget.api.nativeCapabilitiesV29(),
+                          loadProbe: () => _nativeProbeV29(),
+                        ))),
                   ),
                 ],
               ),

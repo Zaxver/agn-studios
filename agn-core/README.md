@@ -111,3 +111,59 @@ char* agn_qr_matrix(const char* text, int ecc);
   - 2 例未解出属解码器对特定掩码的检测缺陷：用 Python `qrcode` 生成同掩码原图同样解不出，
     且 Rust 矩阵与标准实现逐点 `diff=0`，可判定非 Rust 编码错误。
   - 如实口径：不声称 OpenCV 100% 解码；校验脚本为验证期临时产物，未落盘进仓库。
+
+---
+
+## 原生能力原语（v1.4.29 追加 · 统一分派 C ABI）
+
+> **定位（方案 B / G7「不冒充完成」）**：本节 11 个 op 全部是**可离线完整验证的纯计算/编码/解析原语**，
+> 为将来系统级能力（无障碍自动化 / MediaProjection 截屏 / proot / 本地 GGUF 推理 / PTY / 工作流）提供
+> 性能敏感的数据准备层。它们**不是**系统级真执行，真机 + 用户授权的实现不在本 crate 职责内，
+> 由 Kotlin 平台通道与 `native_capabilities.dart` 诚实能力矩阵标注（状态无「已完成」）。
+
+### 模块与 op
+
+| 模块 | op | 作用 |
+|---|---|---|
+| `src/native_ui.rs` | `a11y.tree.flatten` | 无障碍节点树深度优先前序扁平化（深度/索引/count/clickable 统计，超深/超节点安全拒绝） |
+| | `a11y.tree.find` | 按 text/desc/clickable/class 多条件 AND 查询，limit 截断 |
+| | `screen.frame.rle` | 屏幕帧字节 RLE 压缩 + `roundtrip_ok` 自校验（防爆卡顿） |
+| | `screen.frame.diff` | 前后帧差分：变化像素比例 + 变化矩形 bbox |
+| `src/native_exec.rs` | `pty.ansi.strip` | CSI/OSC/单字符 ANSI 转义剥离，保留可见文本 |
+| | `pty.line.feed` | PTY 增量行组装（\r 覆盖 / \n / \b 退格 + 残余 buffer） |
+| | `workflow.dag.topo` | Kahn 拓扑排序 + 分层 + 环检测（稳定同层顺序） |
+| | `workflow.dag.validate` | DAG 定义校验：重复 id / 未知端点 / 自环 / 孤立节点 / 空图 |
+| | `store.patch.merge` | 增量 JSON 深合并（显式 null 删除键、点号路径变更记录、深度上限） |
+| | `proot.cmd.check` | proot 命令静态白名单 / 危险参数 / 注入字符校验；`would_execute` 恒 false（**绝不真执行**） |
+| | `gguf.header.parse` | GGUF 文件头解析（magic / version / tensor_count / kv_count / 声明长度校验） |
+
+### C ABI（统一分派）
+
+```c
+char* agn_native_dispatch(const char* op, const char* payload_json); // 由 agn_string_free 释放
+char* agn_native_ops(void);                                          // 返回全部 op 的 JSON 数组
+```
+
+- 每个模块导出 `pub const OPS: &[&str]` 与 `pub fn dispatch(op, payload) -> Option<String>`；
+  `lib.rs` 的 `agn_native_dispatch` 依次分派，**第一个 `Some` 原样透传**（模块返回已是完整
+  `{"ok":true,"op":...,"data":{...}}` / `{"ok":false,"op":...,"error":...}` 响应，不二次包装）。
+- 全部返回 `None` 时组 `{"ok":false,"op":...,"error":"unknown native op","available":[...]}`。
+- `op` / `payload` 为 null 或非法 UTF-8 时返回 `ok:false`，不 panic、永不返回 null；
+  返回字符串一律由 `agn_string_free` 释放。`agn_health_json()` capabilities 追加 `native_dispatch` 与各 op。
+- 零外部 crate、零新依赖；`payload_json` 的解析/序列化由模块内私有极简 JSON 实现完成
+  （字符串输出均经 `crate::text::json_escape` 转义）。
+
+### Dart FFI 与降级
+
+`agn_ffi.dart` 新增 `nativeDispatch(op, payload)` / `nativeOps()` 与顶层
+`agnNativeDispatch()` / `agnNativeOps()`：懒绑定 `agn_native_dispatch` / `agn_native_ops`，
+`.so` 缺失 / 符号缺失 / 任意异常 → 优雅降级返回 `ok:false, engine:'dart-fallback'`，
+**绝不伪造原语结果**；且只降级原生原语能力，不影响 QR / token / sha256 等已绑定能力（G4 别修坏）。
+
+### 测试与验证
+
+- 两模块 `#[cfg(test)]` 完整单测（正常 / 边界 / 非法输入 / 中文 UTF-8 / 大数据不 panic /
+  同色帧压缩比优于噪声帧 / roundtrip / 环 / 自环 / 重复 id / null 删除键 / 不完整 ANSI / GGUF 非法 magic）。
+- `cargo clippy --release -q` **0 warning**。
+- `tests/smoke.c` 追加真实 C 链接用例：`agn_native_ops` 列出全部 op、4 个代表 op 的完整响应、
+  `proot.cmd.check` 的 `would_execute=false`、未知 op / null 参数的 `ok:false`、字符串释放安全。

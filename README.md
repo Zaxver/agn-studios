@@ -41,6 +41,8 @@
 - **Rust QR 真二维码（v1.4.28）**：`agn-core/src/qr.rs` 零依赖手写编码器（版本 1~10 / GF(256) RS 纠错 / 8 掩码罚分择优），经 C ABI `agn_qr_matrix` + Dart FFI 返回真实 0/1 模块矩阵，前端 `CustomPainter` 真绘制；**纯 Dart 降级不伪造二维码**。与 Python `qrcode` 标准实现逐点一致 44/44，OpenCV 解码 11/13（2 例为解码器掩码缺陷，非 Rust 错误）。
 - **Agent 能力平台化（v1.4.28）**：`api_v1428.dart` 22 条路由（子 Agent/A2A CRUD + Agent Card + 真实委派、记忆图谱、ToolPkg 本地 manifest、代理配置、models.dev 内置目录、翻译历史、收件箱、渲染配置、工具试跑、QR 矩阵）；6 个工具注册进主循环可自主调用；`llm.dart` 真实 HTTP 代理（回环直连、未配置不触碰网络路径）与 `delegateToSubAgent()`（无 Key 如实失败）；ToolPkg 含 `url/downloadUrl/remoteUrl` 等在线分发字段一律拒绝（G8，在线市场永久排除）。
 - **前端真渲染与全量本地化（v1.4.28）**：Mermaid flowchart/graph 子集真渲染（时序/甘特等如实回退源码）、QR 配置分享真二维码、工具测试器顶栏入口接真实后端、翻译历史落盘、ko / zh_hant 主字典补到 918 条全量（覆盖 100% 指覆盖非质量；字表/机器辅助译文如实标注未经母语审校）。
+- **原生能力平台通道骨架 + Rust 重能力渐进（v1.4.29）**：`agn-core/src/native_ui.rs` / `native_exec.rs` 零依赖手写 11 个纯计算原语（无障碍节点树扁平化/查询、屏幕帧 RLE/差分压缩、PTY/ANSI 流解析、工作流 DAG 拓扑/环检测、增量写 patch 深合并、proot 命令静态校验、GGUF 头解析），经统一 C ABI `agn_native_dispatch(op, payload)` 暴露；`agn_ffi.dart` 懒绑定 + 优雅降级（不伪造结果）；`api_v1429.dart` 提供能力矩阵 / 原语分派 / 探测归一化 / 健康自检 REST；`native_capabilities.dart` 定义 18 项**诚实能力矩阵**（状态只有 `primitive_ready / skeleton / needs_permission / needs_device`，`implemented_on_device=0`）。Kotlin 新增独立 `agn/native` 探测通道（`NativeCapabilities.kt`，真实权限/硬件探测 10 项 + 系统设置跳转，`available` 恒 false），MainActivity 仅追加 2 行、Manifest 只加 3 条权限、不注册新组件（守住「别修坏」）。前端 `NativeCapabilitiesScreen` 醒目 disclaimer + 分组能力卡片 + 4 色状态徽标，严禁「已完成/✅」。
+  - **🔴 如实边界**：系统级真执行（无障碍点击 / MediaProjection 截屏 / proot 真跑 / 本地 GGUF 推理 / Shizuku ADB 等）需真机 + 用户授权，**本版只交付骨架与原语，绝不冒充已完成**；线上市场 / 一切发声 / 虚拟形象维持永久排除。
 - **本地 Mock 服务端**：`tools/agn_mock_server.py`，12 种预设场景，可完整测试客户端（卡住、快速输出、模拟调用工具等）。
 
 ## 快速开始
@@ -106,8 +108,9 @@ cd agn-shell && flutter pub get && flutter build apk --release
 - `agn-core/README.md` —— Rust 核心层的 C ABI / 降级语义 / 双平台构建
 - `tools/agn_gitlab_push.py` —— 每版交付末尾自动同步源码 + 建 tag/Release
 - `tools/agn_mock_server.py` —— 本地 Mock 服务端
-- `tools/smoke_v1427.py` / `tools/smoke_v1428.py` —— AOT 冒烟（Rust 接入 / 局域网 / WebUI v2 / 降级 / 零回归；v1428 追加 QR 真实矩阵 / 22 端点 / 委派如实失败 / 远程下载被拒 / 工具试跑，51/51）
-- `tools/pack_source_v1428.py` —— v1.4.28 源码打包（Dart 双工程 + `agn-core/` Rust crate）
+- `tools/smoke_v1427.py` / `tools/smoke_v1428.py` / `tools/smoke_v1429.py` —— AOT 冒烟（Rust 接入 / 局域网 / WebUI v2 / 降级 / 零回归；v1428 追加 QR 真实矩阵 / 22 端点，51/51；v1429 追加原生能力矩阵 / 11 op 真实调用 / `.so` 缺失降级不伪造）
+- `tools/pack_source_v1428.py` / `tools/pack_source_v1429.py` —— 源码打包（Dart 双工程 + `agn-core/` Rust crate）
+- `agn-core/src/native_ui.rs` / `agn-core/src/native_exec.rs` —— v1.4.29 Rust 原生原语（11 op，统一 C ABI 分派）
 
 ## License
 

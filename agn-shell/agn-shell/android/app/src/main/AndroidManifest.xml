@@ -34,6 +34,10 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- v1.4.29：原生能力探测所需声明（仅权限声明，不注册任何组件） -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
     <!-- Package visibility (Android 11+): Shizuku / Dhizuku / Termux / root managers -->
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
