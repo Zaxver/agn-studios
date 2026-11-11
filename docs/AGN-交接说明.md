@@ -93,7 +93,7 @@
 
 ### 三十·六 GitLab 自动推送与远端核验（2026-11-11）
 
-> 按用户「以后也自动推送」固化流程，本版执行 `tools/agn_gitlab_push.py publish 1.4.29`：`sync`（Dart 双工程 + `agn-core/` Rust crate + 三份规划/交接文档 + `tools/` 全部脚本 → commit → push main）→ 上传 `agn-shell-v1.4.29.apk`（84.2 MB）与 `AGN-source-v1.4.29.zip`（252 文件 / 1.99 MB）到 generic package `v1.4.29` → 创建 `v1.4.29` tag 与 Release（4 条 Assets 链接）。凭据改用用户 2026-11-12 重新签发的新 token（经环境变量注入，不写入 `.git/config`、不出现在任何交付物中）。**远端 tag / Release 数量、Asset file_id、main HEAD 等精确核验数据在发布后二次 sync 回填本段与《AGN-Studios-GitLab-发布清单.md》；此处不预写、不冒充已完成。**
+> 按用户「以后也自动推送」固化流程，本版执行 `tools/agn_gitlab_push.py publish 1.4.29`：`sync`（Dart 双工程 + `agn-core/` Rust crate + 三份规划/交接文档 + `tools/` 全部脚本 → commit → push main）→ 上传 `agn-shell-v1.4.29.apk`（84.2 MB）与 `AGN-source-v1.4.29.zip`（252 文件 / 1.99 MB）到 generic package `v1.4.29` → 创建 `v1.4.29` tag 与 Release（4 条 Assets 链接）。凭据改用用户 2026-11-12 重新签发的新 token（经环境变量注入，不写入 `.git/config`、不出现在任何交付物中）。**远端核验（发布后实测）**：tags **28**、Releases **28**（v1.1.0 … v1.4.29），推送前为 27 / 27、main HEAD `05422c1`；`sync` 提交 **`be16037`**（39 文件 / 6749 insertions / 28 deletions）；`v1.4.29` tag 基于真实源码提交 `be16037`；Release `AGN Studios v1.4.29` 的 4 条 Assets 链接（APK `389184110` / 源码 zip `389184267` × 浏览器 / API）均已创建并可解析。文档二次 sync 后 main HEAD 再核验。
 
 ---
 
