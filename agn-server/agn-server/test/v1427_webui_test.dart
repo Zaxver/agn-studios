@@ -42,7 +42,11 @@ void main() {
     expect(html.contains('<html'), isTrue);
     expect(html.contains('</html>'), isTrue);
     expect(html.contains('<meta charset="utf-8">'), isTrue);
-    expect(html.contains('AGN WebUI · 简要版'), isTrue);
+    // v1.4.30：标题升级为「AGN WebUI · v1.4.30 · 简要版」（如实标注版本），
+    // 版本号插入会打断「AGN WebUI · 简要版」这个连续子串。放宽为「产品名 +
+    // 可选版本号 + 简要版」，既兼容历史标题也兼容带版本的新标题，
+    // 结构断言（DOCTYPE / meta）保持原样，不因文案升级误报回归。
+    expect(RegExp(r'AGN WebUI · (?:v[0-9.]+ · )?简要版').hasMatch(html), isTrue);
   });
 
   test('3. 会话侧栏 id 与函数齐全（列表/切换/新建/改名/删除）', () {

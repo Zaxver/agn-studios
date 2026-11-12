@@ -28,6 +28,11 @@ import 'mcp_screen.dart';
 import 'extras_screen.dart';
 import 'advanced_screen.dart';
 import 'native_capabilities_screen.dart';
+import 'orchestration_screen.dart';
+import '../services/render_config.dart' show RenderConfig;
+import '../widgets/configurable_content_view.dart'
+    show ConfigurableContentView;
+import '../l10n/orchestration_strings.dart' show os;
 import 'debug_screen.dart';
 import 'tools_screens.dart';
 import 'tool_tester_screen.dart';
@@ -93,6 +98,10 @@ class _MainScreenState extends State<MainScreen> {
   // 工具卡各自独立成块按序渲染，不再互相覆盖、正文不再错位跑上
   final List<Map<String, dynamic>> _streamParts = [];
   bool _backendOnline = false;
+  /// v1.4.30 §4.2-21：渲染配置（GET /api/render/config）真正作用到消息正文。
+  /// 后端未就绪 / 请求失败时保持默认 RenderConfig()，绝不阻塞首帧（G4）。
+  RenderConfig _renderConfig = const RenderConfig();
+  bool _renderConfigLoaded = false;
   bool _sending = false;
   // v1.4.11：当前流式回复所属会话（发送时记录）——生成中切到别的会话时，
   // 旧会话的流式内容/完成事件按会话隔离，不再串到当前界面
@@ -421,6 +430,8 @@ class _MainScreenState extends State<MainScreen> {
       widget.api.saveDraft(_inputCtrl.text);
     });
     _initData();
+    // v1.4.30：加载渲染配置（失败保持默认，后端就绪后由 _onBackendReady 重试）
+    _loadRenderConfig();
     // v1.4.0：环境快照 + 工作区/终端状态（工具调用可用性）
     _loadEnvInfo();
     _refreshWorkspaceState();
@@ -470,6 +481,30 @@ class _MainScreenState extends State<MainScreen> {
     // 心跳可能已先把 HTTP 置为在线，导致 WS 永远没人去建（横幅卡住）
     if (widget.api.backendReady.value && mounted && !(_backendOnline && _wsConnected)) {
       _initData();
+    }
+    // v1.4.30：后端就绪后补拉渲染配置（首次 initState 可能因后端未启动而失败）。
+    if (!_renderConfigLoaded) _loadRenderConfig();
+  }
+
+  /// v1.4.30 §4.2-21：把后端下发的渲染配置喂给 `RenderConfig.fromMap`
+  ///（7 个键与后端 `defaultRenderConfig()` 一致），真正作用到消息正文渲染。
+  /// 后端未就绪 / 网络失败一律静默保持默认，绝不阻塞首帧或让应用打不开（G4）。
+  Future<void> _loadRenderConfig() async {
+    if (_renderConfigLoaded) return;
+    try {
+      final r = await widget.api.renderConfigV30();
+      final rc = r['render_config'];
+      if (rc is Map) {
+        final cfg = RenderConfig.fromMap(Map<String, dynamic>.from(rc));
+        if (mounted) {
+          setState(() {
+            _renderConfig = cfg;
+            _renderConfigLoaded = true;
+          });
+        }
+      }
+    } catch (_) {
+      // 保持默认配置；后端就绪事件 / 下一次进入会再试。
     }
   }
 
@@ -2105,9 +2140,23 @@ class _MainScreenState extends State<MainScreen> {
   /// v1.4.8：AI 正文 Markdown 渲染（标题/表格/代码块/列表，验收反馈）。
   Widget _md(String text) {
     if (text.trim().isEmpty) return const SizedBox.shrink();
+    final cfg = _renderConfig;
+    // v1.4.30 §4.2-21：渲染配置**前端真生效**（此前仅后端下发 / REST 写入）。
+    // 含围栏代码块 / <think> / 行首引用 / $$ 公式时走 ConfigurableContentView：
+    // 行号、折叠、引用高亮、字号、思考尾部、mermaid、latex 七个键在渲染层
+    // 全部真实生效；纯文本仍走原 GptMarkdown（仅按 fontScale 缩放字号），
+    // 保证既有 Markdown 体验零回归（G4）。
+    final enhanced = text.contains('```') ||
+        text.toLowerCase().contains('<think') ||
+        RegExp(r'^\s*>', multiLine: true).hasMatch(text) ||
+        text.contains(r'$$');
+    if (enhanced) {
+      return ConfigurableContentView(text: text, config: cfg);
+    }
     return GptMarkdown(
       text,
-      style: TextStyle(fontSize: 14, height: 1.55, color: AppC.fg),
+      style: TextStyle(
+          fontSize: 14 * cfg.fontScale, height: 1.55, color: AppC.fg),
     );
   }
 
@@ -4283,6 +4332,23 @@ class _MainScreenState extends State<MainScreen> {
                           loadSummary: () => widget.api.nativeCapabilitiesV29(),
                           loadProbe: () => _nativeProbeV29(),
                         ))),
+                  ),
+                  const SizedBox(height: 6),
+                  // v1.4.30：会话编排与创作（并行任务 / 群聊 / 角色卡 / 代码 Diff）。
+                  // 四段全部真实调用后端 REST，失败如实显示，不本地伪造结果。
+                  // 文案走独立词条 os()，不碰主字典 tr()，避免 i18n 断言冲突。
+                  _drawerStripButton(
+                    Icons.account_tree_outlined,
+                    os('会话编排与创作'),
+                    os('并行任务') +
+                        ' · ' +
+                        os('多角色群聊') +
+                        ' · ' +
+                        os('角色卡') +
+                        ' · ' +
+                        os('代码 Diff'),
+                    () => Navigator.push(context, MaterialPageRoute(
+                        builder: (_) => OrchestrationScreen(api: widget.api))),
                   ),
                 ],
               ),

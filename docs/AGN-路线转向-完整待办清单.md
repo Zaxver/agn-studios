@@ -180,9 +180,9 @@
 
 ---
 
-## 11. 执行进度（v1.4.29 第 1 期骨架验收后回填）
+## 11. 执行进度（v1.4.30 第 3 期第 1 批验收后回填）
 
-> 对照 §9「第 0 期出口条件」逐条核验，全部达成；真实 `data/` 未触碰。完整变更见《AGN-交接说明.md》「二八」节。
+> 对照 §9「第 0 期出口条件」逐条核验，全部达成；真实 `data/` 未触碰。完整变更见《AGN-交接说明.md》「二八 / 三一」节。
 
 ### ✅ 第 0 期（P0）已关闭
 
@@ -238,11 +238,31 @@
 
 **交付物**：`agn-core/src/native_ui.rs` + `native_exec.rs`（11 op，统一 `agn_native_dispatch` C ABI）、`agn_ffi.dart` FFI 降级、`native_capabilities.dart` 18 项诚实矩阵、`api_v1429.dart` 8 条 REST、`NativeCapabilities.kt` 探测通道（MainActivity 仅追加 2 行 / Manifest 只加 3 权限 / 不注册新组件）、`NativeCapabilitiesScreen` 前端可视化页（醒目 disclaimer，无假 ✅）。
 
+### ✅ 第 3 期第 1 批（v1.4.30，纯软件可完整验证）已关闭
+
+> 用户「继续推进 P1、P2、P3……自动继续」→ 本批只做纯 Dart/Flutter/Rust 可离线完整验证的能力，不含需真机 / WebView / 平台通道 / 新语言运行时的项。
+
+| 清单项 | 状态 | v1.4.30 落地 |
+|---|---|---|
+| P2 A-4 并行对话（多流同时生成） | ✅ **真实可用** | `parallel_chat.dart` 会话级任务表（并发上限热调 1..8 / 状态机 / 按 convId 取消 / 超时清理）+ `llm_context.dart` **Zone 请求级隔离**；`llm.dart` 6 字段 getter 化 + `kBridgeZoneKey` 隔离 bridge（修掉真实并发串状态缺陷）；`chat.dart` tryAcquire / runZoned / 双保险取消 / finally 清理；REST 4 端点 + 前端可观测页 |
+| P2 A-8 多角色群聊 / @ / 独立历史 | ✅ | `group_chat.dart`：@ 解析、三种调度（seed 可复现）、每房间独立历史 + 成员过滤、registry CRUD；REST 7 端点 |
+| P2 A-9 角色卡 AI 生成 | ✅（结构化层） | `card_generator.dart`：结构化 prompt / schema、围栏与夹杂文字解析、必填字段与超长校验；**不接真上游，`upstream_called=false`，AI 真生成留待后续期**（G7 不伪造内容） |
+| P2 A-6 代码 Diff / 变更追踪 | ✅（Rust 原语） | `agn-core/src/diff.rs` 零依赖 LCS diff + hunk 合并 + 统计 + patch 还原 3 op，链入统一 `agn_native_dispatch`（ops 11 → **14**）；`lib.rs` 三处接线 + C ABI smoke 追加；`/api/code/diff` 在 `.so` 缺失时如实 503 |
+| §4.2-21 渲染配置前端真生效 | ✅（此前 ⚠️ 部分） | `render_config.dart` 7 键模型 + 5 纯函数、`configurable_content_view.dart` 真渲染（行号/折叠/引用/字号/思考尾部/mermaid/latex）；`main_screen.dart` 加载 `/api/v1430/render/config` 并在 `_md()` 按内容真切换，纯文本零回归 |
+| §4.2-22 WebUI v2 深度体验 | ✅ | `web_ui_v2.dart` 单页增强：并行流式按 convId 隔离、会话搜索/重命名/置顶/删除、模型与参数、Markdown/JSON 导出、快捷键、错误重试 + 指数退避重连、思考尾部折叠；附件继续如实禁用 |
+| P3 档 C 假 ✅ 口径 | ✅ 部分 | 上述 6 项全部**真接线到主循环 / REST / 前端**，不再停留在配置层；`OrchestrationScreen` 四段全部真实调用后端，失败如实显示 |
+
+**交付物**：`api_v1430.dart`（17 条 REST）、`parallel_chat.dart` / `llm_context.dart` / `group_chat.dart` / `card_generator.dart`、`agn-core/src/diff.rs`、前端 `render_config.dart` / `configurable_content_view.dart` / `orchestration_screen.dart` / `orchestration_strings.dart`、`web_ui_v2.dart` 深度体验、`tools/smoke_v1430.py` / `pack_source_v1430.py`、各 v1430 测试。
+
 ### ⏳ 仍待后续期（未实施，非遗漏）
 
 - **系统级真执行（后续期，需真机 + 用户授权）**：无障碍点击、MediaProjection 截帧、proot rootfs 真执行、本地 GGUF 推理、Shizuku ADB 执行、前台服务保活、悬浮窗、QuickJS/JNI 引擎、PTY 多会话、蓝牙族工具、可视化工作流 UI 执行引擎、Room/ObjectBox 事务迁移。**本版只交付骨架与原语，绝不冒充完成**。
-- **v1.4.30（第 2/3 期）**：P2 A 类剩余（OAuth / SSH-SFTP / 代码编辑器-Diff / 多角色群聊 / 角色卡 AI 生成 / 并行对话 / 自定义 JS 搜索 / Material 3 细粒度主题 / 内置浏览器 Agent 化 / 渲染配置前端真生效）、WebUI v2 深度体验、参照基线切 Operit 当前版、文档 ✅ 口径全量修正。
+- **v1.4.31+（第 3 期剩余，需真机 / WebView / 平台通道 / 新语言运行时）**：P2 A-2 OAuth 账号态（WebView 授权 + token 刷新）、A-5 SSH/SFTP 工作区（dartssh2）、A-7 内置浏览器 Agent 化（WebView）、A-15 自定义 JS 搜索（QuickJS/JNI）、A-16 Material 3 动态取色（Android 12+ 平台通道）、角色卡 AI **真上游生成**（接 Key 并做结构化输出）、参照基线切 Operit 当前版（C6）、文档 ✅ 口径全量修正（C5）。这些项本版**未冒充完成**，按分期如实留待后续。
 - **🔴 永久排除边界**：在线市场 / 在线商店 / 生态分发 / 第三方扩展在线安装浏览；TTS/STT 及一切发声（整个应用完全静音）；虚拟形象（暂缓）。继续生效。
+
+### 全量验收（v1.4.30）
+
+Rust `cargo test` **202/202** + `cargo clippy --all-targets --release -- -D warnings` **0 warning** + C ABI smoke **38 项全 PASS** + `build.sh` exit=0（17 个 `agn_*` 符号、linux-x64 / aarch64-linux-android 双平台 `.so` 重建，`ops` 11 → **14**）；后端 `dart analyze` **0 issue**、`dart test` **896 通过 / 1 skip**（期间修掉 1 处真实回归：WebUI 标题升级带版本号打断 `v1427_webui_test.dart` 旧连续子串断言，放宽为「产品名 + 可选版本号 + 简要版」正则，DOCTYPE/meta 等结构断言原样保留）；前端 `flutter analyze` **0 error / 0 warning**（263 项均为 info 级 lint）、`flutter test` **292/292**；WebUI 常量编译 `miniWebUiV2.length=50933`、10 项标识全 true；AOT 冒烟 `smoke_v1430.py` **104/104**（17 条新端点真实调用 / 14 op 统一分派 / `.so` 缺失降级如实 503 不伪造 / v1.4.28·29 旧端点零回归）；AOT 二进制 **10,567,376 bytes（10.08 MiB）**；APK **84.8 MB**，`versionCode=38 / versionName=1.4.30` 且 arm64 `libagn_core.so` 打入（Kotlin 编译通过）；源码包 `AGN-source-v1.4.30.zip` **265 文件 / 2.06 MB**；`publish 1.4.30` 自动推送 + 文档二次 sync + 远端核验（结果见《AGN-Studios-GitLab-发布清单》）。真实 `data/` 全程未触碰。
 
 ### 全量验收（v1.4.29）
 

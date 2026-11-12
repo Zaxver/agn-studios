@@ -43,6 +43,14 @@
 - **前端真渲染与全量本地化（v1.4.28）**：Mermaid flowchart/graph 子集真渲染（时序/甘特等如实回退源码）、QR 配置分享真二维码、工具测试器顶栏入口接真实后端、翻译历史落盘、ko / zh_hant 主字典补到 918 条全量（覆盖 100% 指覆盖非质量；字表/机器辅助译文如实标注未经母语审校）。
 - **原生能力平台通道骨架 + Rust 重能力渐进（v1.4.29）**：`agn-core/src/native_ui.rs` / `native_exec.rs` 零依赖手写 11 个纯计算原语（无障碍节点树扁平化/查询、屏幕帧 RLE/差分压缩、PTY/ANSI 流解析、工作流 DAG 拓扑/环检测、增量写 patch 深合并、proot 命令静态校验、GGUF 头解析），经统一 C ABI `agn_native_dispatch(op, payload)` 暴露；`agn_ffi.dart` 懒绑定 + 优雅降级（不伪造结果）；`api_v1429.dart` 提供能力矩阵 / 原语分派 / 探测归一化 / 健康自检 REST；`native_capabilities.dart` 定义 18 项**诚实能力矩阵**（状态只有 `primitive_ready / skeleton / needs_permission / needs_device`，`implemented_on_device=0`）。Kotlin 新增独立 `agn/native` 探测通道（`NativeCapabilities.kt`，真实权限/硬件探测 10 项 + 系统设置跳转，`available` 恒 false），MainActivity 仅追加 2 行、Manifest 只加 3 条权限、不注册新组件（守住「别修坏」）。前端 `NativeCapabilitiesScreen` 醒目 disclaimer + 分组能力卡片 + 4 色状态徽标，严禁「已完成/✅」。
   - **🔴 如实边界**：系统级真执行（无障碍点击 / MediaProjection 截屏 / proot 真跑 / 本地 GGUF 推理 / Shizuku ADB 等）需真机 + 用户授权，**本版只交付骨架与原语，绝不冒充已完成**；线上市场 / 一切发声 / 虚拟形象维持永久排除。
+- **会话编排与创作能力（v1.4.30）**：第 3 期第 1 批，6 项**纯软件可离线完整验证**的能力全部真接线，不停留在配置层：
+  - **并行对话（P2 A-4）**：`parallel_chat.dart` 会话级生成任务表（并发上限热调 1..8 / 状态机 / 按 convId 取消 / 僵尸清理）+ `llm_context.dart` 基于 **Dart Zone** 的请求级状态隔离；`llm.dart` 6 个请求级字段 getter 化 + `kBridgeZoneKey` 隔离 bridge，修掉 `LlmService` 单例在多流并发时互相覆盖的**真实缺陷**（30+ 读取点零改动、单流旧行为逐字不变）；`chat.dart` tryAcquire / runZoned / 双保险取消 / finally 清理。
+  - **多角色群聊 / @ / 独立历史（A-8）** 与 **角色卡结构化生成（A-9）**：`group_chat.dart` / `card_generator.dart` + 10 条 REST；角色卡**不接真上游**（`upstream_called=false`），AI 真生成需上游 Key，绝不伪造卡片内容。
+  - **代码 Diff（A-6，G1/G2）**：`agn-core/src/diff.rs` 零依赖手写行级 LCS diff / hunk 合并 / 统计 / patch 还原 3 个原语，链入统一 `agn_native_dispatch`（op 由 11 → **14**）；`/api/code/diff` 在 `.so` 缺失时如实 503 + `dart-fallback`。
+  - **渲染配置前端真生效（§4.2-21）**：`render_config.dart` 7 键模型 + `configurable_content_view.dart` 真渲染（行号 / 折叠 / 引用高亮 / 字号 / 思考尾部 / mermaid / LaTeX 如实源码），`main_screen._md()` 按内容真切换，纯文本零回归。
+  - **WebUI v2 深度体验（§4.2-22）**：单页增强多会话并行流式按 `conversation_id` 隔离、会话搜索/重命名/置顶/删除、模型与参数、Markdown/JSON 导出、快捷键、错误重试 + 指数退避重连、思考尾部折叠；附件上传继续如实禁用。
+  - `api_v1430.dart` 17 条 REST + `OrchestrationScreen` 四 tab 页（并行任务 / 群聊 / 角色卡 / 代码 Diff）+ 独立词条，抽屉入口挂主界面。
+  - **🔴 如实边界**：OAuth 账号态 / SSH-SFTP / 内置浏览器 Agent 化 / 自定义 JS 搜索 / M3 动态取色 / 角色卡真上游生成，以及 18 项系统级真执行仍需真机 + 用户授权或后续期，**本版绝不冒充完成**；在线市场 / 一切发声 / 虚拟形象继续永久排除或暂缓。
 - **本地 Mock 服务端**：`tools/agn_mock_server.py`，12 种预设场景，可完整测试客户端（卡住、快速输出、模拟调用工具等）。
 
 ## 快速开始
@@ -108,9 +116,12 @@ cd agn-shell && flutter pub get && flutter build apk --release
 - `agn-core/README.md` —— Rust 核心层的 C ABI / 降级语义 / 双平台构建
 - `tools/agn_gitlab_push.py` —— 每版交付末尾自动同步源码 + 建 tag/Release
 - `tools/agn_mock_server.py` —— 本地 Mock 服务端
-- `tools/smoke_v1427.py` / `tools/smoke_v1428.py` / `tools/smoke_v1429.py` —— AOT 冒烟（Rust 接入 / 局域网 / WebUI v2 / 降级 / 零回归；v1428 追加 QR 真实矩阵 / 22 端点，51/51；v1429 追加原生能力矩阵 / 11 op 真实调用 / `.so` 缺失降级不伪造）
-- `tools/pack_source_v1428.py` / `tools/pack_source_v1429.py` —— 源码打包（Dart 双工程 + `agn-core/` Rust crate）
+- `tools/smoke_v1427.py` / `tools/smoke_v1428.py` / `tools/smoke_v1429.py` / `tools/smoke_v1430.py` —— AOT 冒烟（Rust 接入 / 局域网 / WebUI v2 / 降级 / 零回归；v1429 追加原生能力矩阵 / 11 op 真实调用；v1430 追加并行任务表 / 群聊 / 角色卡 / 代码 Diff / 渲染配置 / 聚合自检）
+- `tools/pack_source_v1428.py` / `tools/pack_source_v1429.py` / `tools/pack_source_v1430.py` —— 源码打包（Dart 双工程 + `agn-core/` Rust crate）
 - `agn-core/src/native_ui.rs` / `agn-core/src/native_exec.rs` —— v1.4.29 Rust 原生原语（11 op，统一 C ABI 分派）
+- `agn-core/src/diff.rs` —— v1.4.30 代码 Diff 原语（LCS / stat / patch，3 op；合计 14 op）
+- `src/agn-server/agn-server/lib/api_v1430.dart` / `parallel_chat.dart` / `llm_context.dart` / `group_chat.dart` / `card_generator.dart` —— v1.4.30 会话编排与创作后端
+- `src/agn-shell/agn-shell/lib/screens/orchestration_screen.dart` / `lib/services/render_config.dart` / `lib/widgets/configurable_content_view.dart` —— v1.4.30 前端编排页与渲染配置真生效
 
 ## License
 

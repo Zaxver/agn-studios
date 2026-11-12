@@ -1,6 +1,6 @@
 # AGN Studios — 项目交付包（Handoff）
 
-**版本：v1.4.27 ｜ 交接日期：2026-11-11 ｜ 平台：Android (arm64) + 服务端全平台**
+**版本：v1.4.30 ｜ 交接日期：2026-11-12 ｜ 平台：Android (arm64) + 服务端全平台**
 **技术栈：Flutter (Dart) 客户端 + Dart/shelf 编排后端 + Rust (`agn-core`) 核心层（方案 B：FFI/C ABI）**
 
 ---
@@ -28,6 +28,54 @@
 - **截至 v1.4.23：GitLab 22 个 tag、22 个 Release**（v1.1.0 … v1.4.23）；v1.4.24 起为 23 / 23，见「二五」节；每个版本 Assets 同时附 APK 与源码 zip 的浏览器链接 + API 链接。清单见 `/workspace/AGN-Studios-GitLab-发布清单.md`。
 - **截至 v1.4.25：GitLab 24 个 tag、24 个 Release**（v1.1.0 … v1.4.25），见「二六」节。
 - **如实标注**：v1.4.13~v1.4.21 这 9 个 tag 均基于 main HEAD `fca9368`（v1.4.21 源码快照），因本地未留存中间源码提交，**其精确源码以对应 Release 的 `AGN-source-vX.Y.Z.zip` 为准**；v1.4.22 起 tag 基于真实源码提交 `6d86f8d`，与该版源码一致。
+
+---
+
+## 三一、v1.4.30 变更记录（自动推进第 3 批：会话编排与创作能力）
+
+> **用户授权**：「继续推进 P1、P2、P3，你可以分多个版本交付，每完成一些交付一个版本。也就是自动继续」。本版是该授权下第 3 个交付版，仍是方案 B（**rust + flutter**），只做**纯软件可离线完整验证**的项；需真机 / 平台通道 / WebView / 新语言运行时的能力如实留待后续期（G7 不冒充完成）。
+
+### 三一·一 P2 A-4 并行对话（真实可用，非仅数据层）
+
+- 后端新增 `parallel_chat.dart`：`ParallelChatRegistry` 会话级生成任务表（并发上限默认 3、可热调 1..8、状态机 queued/running/cancelling/done/failed、按 convId 取消、超时僵尸清理、事件按 conversation_id 路由）；`llm_context.dart` 基于 **Dart Zone** 的请求级状态隔离，`runWithLlmContext` 在 async/await 链路自动传播。
+- **修掉真实并发缺陷**：`LlmService` 单例的 6 个请求级可变字段（debugLevel / clientEnv / workspaceBound / terminalReady / terminalMode / terminalLogger）以及 `streamChat` 入口写入的 `bridge` 回调，原本多流并发时会互相覆盖。改造为「私有 legacy 字段 + 同名 getter/setter」，getter 优先读 Zone ctx / `kBridgeZoneKey`，**llm.dart 内部 30+ 处读取点零改动**，无 Zone 时旧单流行为逐字不变（G4 别修坏）。
+- `chat.dart` 真接线：`tryAcquire` 拒绝超限时经既有 `status` 事件如实告知（不排队伪造「已开始」）、`runZoned + runWithLlmContext` 包裹 `streamChat`、`isCancelled` 双保险、finally 里 finish/release；`cancel` 分支同步置任务表 cancelling。**原有 `_cancelByConv` 逻辑完全保留**。
+- `api_v1430.dart` 暴露 `/api/parallel/summary|tasks|cancel|config`（GET/POST），前端 `OrchestrationScreen` 可观测任务、热调上限、取消。
+
+### 三一·二 P2 A-8 / A-9 / A-6：群聊、角色卡、代码 Diff
+
+- `group_chat.dart`（A-8）：`@` 提及解析（去重保序）、三种发言调度（roundRobin / mentionFirst / random 可注入 seed 复现）、**每房间独立历史** + `historyFor(memberId)` 成员过滤、`GroupChatRegistry` CRUD；REST 7 条端点全部真实调用。
+- `card_generator.dart`（A-9）：角色卡结构化 prompt 构建 + 模型输出解析（```json 围栏 / 夹杂说明文字 / 非法 JSON 如实失败）+ 必填字段校验（name/description/persona/first_message，>8000 字符报错，未知键保留并列入 warnings）。**本版不接真上游**：`upstream_called=false`，AI 真生成需上游 Key，绝不伪造卡片内容。
+- `agn-core/src/diff.rs`（A-6，G1/G2）：零外部依赖手写行级 **LCS diff + hunk 合并 + 统计 + patch 还原** 3 个原语，经 v1.4.29 已有的统一 C ABI `agn_native_dispatch` 追加（`lib.rs` 三处链入，`agn_native_ops` 由 11 → **14** 个 op）；行数上限 2000 防内存爆炸；`/api/code/diff` 在 `.so` 缺失时如实 503 + `engine:'dart-fallback'`，不伪造结果。
+
+### 三一·三 §4.2-21 / §4.2-22：渲染配置真生效 + WebUI 深度体验
+
+- 前端新增 `render_config.dart`（7 键模型 + 5 个纯函数：行号 / 思考尾部 / 折叠判定 / 引用抽取 / 字号）与 `configurable_content_view.dart`（按 7 键**真实渲染**：代码块行号、超长折叠展开、引用高亮、字号缩放、思考尾部 N 行、mermaid 真视图 / 关闭时回退源码、LaTeX 如实显示源码不伪造渲染）。
+- `main_screen.dart` 真接线：`GET /api/v1430/render/config` → `RenderConfig.fromMap`；`_md()` 在含围栏代码块 / `<think>` / 引用 / `$$` 时走 `ConfigurableContentView`，纯文本仍走原 `GptMarkdown` 并按 `fontScale` 缩放，**既有 Markdown 体验零回归**；加载失败 / 后端未就绪静默保持默认，绝不阻塞首帧。
+- `web_ui_v2.dart`（§4.2-22）：保持零依赖单页 + 先转义再渲染，新增多会话**并行流式按 conversation_id 隔离**、会话搜索/重命名/置顶/删除、模型与 effort 与流式开关、消息导出（Markdown/JSON）、键盘快捷键、错误手动重试 + 指数退避重连、思考块尾部折叠、工具块增强；版本串升 1.4.30；**附件上传继续如实禁用**。
+- 新增 `OrchestrationScreen`（并行任务 / 群聊 / 角色卡 / 代码 Diff 四 tab）+ `orchestration_strings.dart` 独立词条（**不接全局 tr()、不改主字典**，避免 i18n 断言冲突），抽屉入口挂到主界面。
+
+### 三一·四 全量验收（真实 `data/` 全程未触碰）
+
+| 检查 | 结果 |
+|---|---|
+| Rust `cargo test --release` | **202 通过 / 0 failed / 0 ignored**（v1.4.29 为 149，本版新增 `diff.rs` 52 测试 + 既有模块补测；doc-tests 0） |
+| Rust `cargo clippy --all-targets --release -- -D warnings` | **0 warning，exit=0** |
+| C ABI smoke（真实 C 程序链接 `.so`） | **38 项全 PASS（0 failures）**（v1.4.29 为 32，新增 6 项代码 Diff 原语断言）；`build.sh` exit=0，**17 个 `agn_*` 符号**、linux-x64 与 aarch64-linux-android 双平台 `.so` 重建 |
+| 后端 `dart analyze` / `dart test` | **No issues found** / **896 通过 / 1 skip**（v1.4.29 为 760/1skip，本版新增并行 51 + 群聊角色卡 85）。修掉一处真实回归：WebUI 标题升到带版本号后打断 `v1427_webui_test.dart` 的连续子串断言，改为「产品名 + 可选版本号 + 简要版」正则，结构断言不变 |
+| 前端 `flutter analyze` / `flutter test` | **0 error / 0 warning**（263 项均为 info 级 lint，`flutter analyze` 因 info 计 issue 返回 exit=1，无 error/warning）/ **292/292**（v1.4.29 为 222，本版新增渲染配置 70） |
+| WebUI 常量编译 | `miniWebUiV2.length=50933`，10 项标识（v1.4.30 / Ctrl / export / 导出 / 并行会话 / 流式路由 / render_config / DOCTYPE / `</html>` 等）全 true |
+| AOT 冒烟 `tools/smoke_v1430.py` | **104/104 通过**（v1.4.29 为 71/71）：17 条 v1.4.30 新端点真实调用 + 14 op 统一分派 + `.so` 缺失降级如实 503 / 不伪造结果 + v1.4.28/29 旧端点零回归 |
+| AOT 二进制 | `agn-server` **10,567,376 bytes（10.08 MiB）**，linux-x64 AOT，v1.4.30（`/api/health` 报 `1.4.30`、`engine=agn-core`、`fallback=false`） |
+| APK | `agn-shell-v1.4.30.apk` **84.8 MB**（84,833,014 bytes），`versionCode=38 / versionName=1.4.30`；arm64-v8a `libagn_core.so`（505,840 bytes）已打入，Kotlin 编译通过 |
+| 源码包 | `AGN-source-v1.4.30.zip` **265 文件 / 2.06 MB**（含 `agn-core/src/diff.rs`、全部 v1430 新文件与修复后的 `v1427_webui_test.dart`）；根 `tools/*.py` 由 sync 单独推仓库，不含真实 `data/` |
+| 真实 `data/` | 冒烟/测试全用临时目录，未触碰 |
+
+> **如实标注**：本版交付的是「并行对话 / 群聊 / 角色卡结构化层 / 代码 Diff / 渲染配置真生效 / WebUI 深度体验」这 6 项**纯软件能力**，均可在构建环境完整验证。**仍未实施**（非遗漏、按分期）：OAuth 账号态（WebView 授权 + token 刷新）、SSH/SFTP 工作区（dartssh2）、内置浏览器 Agent 化（WebView）、自定义 JS 搜索（QuickJS/JNI）、Material 3 动态取色（平台通道）、以及 18 项系统级真执行（无障碍点击 / MediaProjection 截屏 / proot 真跑 / 本地 GGUF 推理 / Shizuku ADB / 前台服务 / 悬浮窗 / PTY 多会话 / 可视化工作流 UI 执行引擎 / Room-ObjectBox 事务迁移）——这些需真机 + 用户授权或后续期。在线市场、TTS/STT 及一切发声、虚拟形象继续永久排除 / 暂缓。
+
+### 三一·五 GitLab 自动推送与远端核验
+
+__PUSH_SECTION__
 
 ---
 

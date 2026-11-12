@@ -366,6 +366,42 @@ Rust `cargo test` **149/149** + `cargo clippy --all-targets --release -- -D warn
 
 ---
 
+## 五·补六、v1.4.30 自动推进第 3 批（会话编排与创作能力）
+
+> 用户「继续推进 P1、P2、P3，可分多版交付、自动继续」第 3 批。承接 v1.4.29「系统级能力地基已交付、真执行需真机」的排期，本批**只做纯软件可离线完整验证**的 P2 A 类 + 六项收尾，不碰需真机 / WebView / 平台通道 / 新语言运行时的项。完整清单见 `/workspace/AGN-路线转向-完整待办清单.md` §11。
+
+### 🔴 本版最重要的一条：从「配置层」走到「真接线」
+
+核实文件 §4.2-21 在 v1.4.28 只做到后端下发 + REST 写入，前端未真接（标 ⚠️ 部分）；档 C 也反复强调「避免假开关复归」。本版 6 项全部**真接主循环 / REST / 前端渲染**：
+
+- **并行对话不是数据层**：修掉 `LlmService` 单例 6 个请求级字段 + `bridge` 在多流并发时互相覆盖的**真实缺陷**，用 Dart Zone 做请求级隔离（async/await 自动传播，llm.dart 30+ 读取点零改动、单流旧行为逐字不变）。
+- **代码 Diff 走 Rust**（G1/G2），不引新 pub 依赖；`.so` 缺失如实 503，不伪造结果。
+- **角色卡不伪造内容**：只交付结构化 prompt / 解析 / 校验，`upstream_called=false`，AI 真生成需上游 Key。
+- **渲染配置真生效**：`ConfigurableContentView` 按 7 键真渲染，`main_screen._md()` 按内容真切换，纯文本零回归。
+
+### 六项交付
+
+| 清单项 | 交付 | 验证 |
+|---|---|---|
+| P2 A-4 并行对话 | `parallel_chat.dart` 任务表 + `llm_context.dart` Zone 隔离 + `llm.dart` getter 化 + `kBridgeZoneKey` + `chat.dart` 真接线 | 后端 51 用例（含交错 Zone 零串扰） |
+| P2 A-8 多角色群聊 | `group_chat.dart`：@ 解析 / 三策略调度 / 独立历史；REST 7 端点 | 后端 85 用例（与 A-9 合计） |
+| P2 A-9 角色卡生成 | `card_generator.dart`：prompt / 解析 / 校验；REST 3 端点 | 同上 85 用例 |
+| P2 A-6 代码 Diff | `agn-core/src/diff.rs` 3 op（LCS / stat / patch）链入统一 C ABI；`/api/code/diff` | Rust 单测 + C ABI smoke + AOT 冒烟真实调用 |
+| §4.2-21 渲染配置 | `render_config.dart` + `configurable_content_view.dart` + `main_screen` 接线 | 前端 70 用例（含 widget 真生效） |
+| §4.2-22 WebUI v2 | `web_ui_v2.dart` 并行流式隔离 / 会话搜索 / 导出 / 快捷键 / 重试 / 重连 | 后端 Dart 常量编译 + AOT 冒烟 WebUI 段 |
+
+配套：`api_v1430.dart`（17 条 REST）、`OrchestrationScreen` 四 tab 页 + 独立词条、`agn_api.dart` 17 个 v30 方法、`tools/smoke_v1430.py` / `pack_source_v1430.py`。
+
+### 全量验收
+
+Rust `cargo test` **202/202**、`cargo clippy --all-targets --release -- -D warnings` **0 warning**、C ABI smoke **38 项全 PASS**、`build.sh` exit=0（17 个 `agn_*` 符号、双平台 `.so` 重建）；后端 `dart analyze` **0 issue** / `dart test` **896 通过 / 1 skip**；前端 `flutter analyze` **0 error / 0 warning**（263 info）/ `flutter test` **292/292**；WebUI 常量编译 50933 字符、10 项标识全 true；AOT 冒烟 `smoke_v1430.py` **104/104**；AOT 二进制 **10.08 MiB**；APK **84.8 MB**（`versionCode=38` / arm64 `.so` 打入）；源码包 **265 文件 / 2.06 MB**。真实 `data/` 未触碰。
+
+> 收尾期间发现并修掉 1 处真实回归：v1.4.30 把 WebUI 标题升级为「AGN WebUI · v1.4.30 · 简要版」，打断了 `v1427_webui_test.dart` 锁定的「AGN WebUI · 简要版」连续子串；已放宽为兼容可选版本号的正则，结构断言不变，后端测试重跑回 896/1skip 全绿。另修正 3 处文档虚写：`/api/render/config` → `/api/v1430/render/config`（后端 README 与路线清单）、`pack_source_v1430.py` 注释声称纳入根 `tools/*.py`（实际由 sync 单独推仓库）。
+
+**仍待 v1.4.31+（需真机 / WebView / 平台通道 / 新语言运行时，非遗漏）**：OAuth 账号态、SSH/SFTP 工作区、内置浏览器 Agent 化、自定义 JS 搜索、Material 3 动态取色、角色卡真上游生成、参照基线切 Operit 当前版、文档 ✅ 口径全量修正；以及 18 项系统级真执行。**🔴 永久排除边界（在线市场 / TTS-STT 及一切发声 / 虚拟形象暂缓）继续生效。**
+
+---
+
 ## 六、每期统一验收口径
 
 沿用既有交付闭环，任何一期完成都必须满足：

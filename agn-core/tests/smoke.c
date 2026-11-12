@@ -211,6 +211,51 @@ int main(void) {
     agn_string_free(NULL);
     check(1, "原生原语成功/失败返回字符串均经 agn_string_free 安全释放");
 
+    /* ---------------- v1.4.30：代码 Diff / 变更追踪 3 个原语 ---------------- */
+    char* ops = agn_native_ops();
+    check(ops && has(ops, "code.diff.lines") && has(ops, "code.diff.stat")
+          && has(ops, "code.patch.apply"),
+          "agn_native_ops 如实列出 v1.4.30 三个代码 Diff 原语");
+    agn_string_free(ops);
+
+    /* 行级 LCS diff：完整最终响应（只包装一次 op）+ ops/hunks/统计 */
+    char* d1 = agn_native_dispatch("code.diff.lines",
+        "{\"a\":\"alpha\\nbeta\",\"b\":\"alpha\\ngamma\",\"context\":3}");
+    check(d1 && has(d1, "\"ok\":true") && has(d1, "\"op\":\"code.diff.lines\"")
+          && has(d1, "\"data\":{") && has(d1, "\"ops\":[")
+          && has(d1, "\"added\":1") && has(d1, "\"removed\":1"),
+          "code.diff.lines 返回 LCS 变更序列 + 统计");
+    agn_string_free(d1);
+
+    /* 变更统计 */
+    char* d2 = agn_native_dispatch("code.diff.stat",
+        "{\"a\":\"a\\nb\",\"b\":\"a\\nc\"}");
+    check(d2 && has(d2, "\"ok\":true") && has(d2, "\"op\":\"code.diff.stat\"")
+          && has(d2, "\"lines_a\":2") && has(d2, "\"lines_b\":2"),
+          "code.diff.stat 返回行数统计");
+    agn_string_free(d2);
+
+    /* patch 还原：ops 序列 → 文本（与 lines 输出闭环） */
+    char* d3 = agn_native_dispatch("code.patch.apply",
+        "{\"ops\":[{\"kind\":\"equal\",\"text\":\"a\"},"
+        "{\"kind\":\"insert\",\"text\":\"b\"},"
+        "{\"kind\":\"delete\",\"text\":\"old\"}]}");
+    check(d3 && has(d3, "\"ok\":true") && has(d3, "\"op\":\"code.patch.apply\"")
+          && has(d3, "\"data\":{") && has(d3, "\"text\""),
+          "code.patch.apply 从 ops 还原文本并跳过 delete");
+    agn_string_free(d3);
+
+    /* 顶层非对象 payload -> ok:false，绝不伪造结果 */
+    char* d4 = agn_native_dispatch("code.diff.lines", "[]");
+    check(d4 && has(d4, "\"ok\":false"),
+          "code.diff.lines 顶层非对象 payload 如实报错");
+    agn_string_free(d4);
+
+    /* 成功/失败返回字符串均可安全释放 */
+    agn_string_free(agn_native_dispatch("code.diff.stat", "{\"a\":\"x\",\"b\":\"y\"}"));
+    agn_string_free(agn_native_dispatch("code.no.such.op", "{}"));
+    check(1, "代码 Diff 原语成功/失败返回字符串均经 agn_string_free 安全释放");
+
     printf("result: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }

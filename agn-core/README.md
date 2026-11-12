@@ -167,3 +167,24 @@ char* agn_native_ops(void);                                          // 返回�
 - `cargo clippy --release -q` **0 warning**。
 - `tests/smoke.c` 追加真实 C 链接用例：`agn_native_ops` 列出全部 op、4 个代表 op 的完整响应、
   `proot.cmd.check` 的 `would_execute=false`、未知 op / null 参数的 `ok:false`、字符串释放安全。
+
+## 代码 Diff 原语（v1.4.30 追加 · 复用统一分派 C ABI）
+
+`src/diff.rs`（零外部依赖）新增 3 个纯计算原语，经 v1.4.29 已有的
+`agn_native_dispatch(op, payload_json)` 暴露，**不新增任何 C ABI 符号**：
+
+| op | 输入 | 输出 data |
+|---|---|---|
+| `code.diff.lines` | `{"a":"<旧文本>","b":"<新文本>","context":3}` | `ops`（equal/insert/delete 序列）+ `hunks`（按 context 合并）+ `added/removed/unchanged/lines_a/lines_b` |
+| `code.diff.stat` | 同 `a`/`b` | `added/removed/unchanged/lines_a/lines_b` |
+| `code.patch.apply` | `{"ops":[{"kind":"...","text":"..."}]}` | `text`（equal/insert 依序 `\n` 拼接，delete 跳过）+ `applied` |
+
+- 标准 **LCS** 行级 diff；`a`/`b` 按 `\n` 切行；输入行数上限 **2000**，超出返回
+  `ok:false` 防内存爆炸（G2 不卡顿）；顶层 payload 必须是 JSON 对象，否则如实报错。
+- `code.diff.lines` 输出的 `ops` 可直接喂给 `code.patch.apply` 还原出 `b` 文本（闭环单测覆盖）。
+- `lib.rs` 三处接线：`mod diff;`、`native_ops_json()` / `agn_health_json()` 的 op 链追加
+  `diff::OPS`、`agn_native_dispatch` 追加 `diff::dispatch` 分派分支；
+  `tests/smoke.c` 追加真实 C 链接断言（3 op 注册 / 各 op 完整响应 / 非法 payload / 字符串释放）。
+- 全模块 `#[cfg(test)]` 单测覆盖空输入、无变更、全删全增、hunk 合并、context 边界、
+  2000 行上限、unicode/CRLF、patch 闭环与非法输入；`cargo clippy --all-targets --release -- -D warnings` 0 warning。
+- `agn_native_ops()` 返回 op 数由 **11 → 14**；`agn_health_json()` capabilities 如实列出全部 14 个 op。

@@ -458,6 +458,152 @@ class AgnApi {
     }) as Map<String, dynamic>;
   }
 
+  // ============ v1.4.30：会话编排与创作能力 ============
+
+  /// GET /api/parallel/summary —— 并行生成任务表汇总（含并发上限与各状态计数）。
+  Future<Map<String, dynamic>> parallelSummaryV30() async {
+    _ensure();
+    return await _http('GET', '/api/parallel/summary') as Map<String, dynamic>;
+  }
+
+  /// GET /api/parallel/tasks —— 全部会话级生成任务快照。
+  Future<Map<String, dynamic>> parallelTasksV30() async {
+    _ensure();
+    return await _http('GET', '/api/parallel/tasks') as Map<String, dynamic>;
+  }
+
+  /// POST /api/parallel/cancel —— 置指定会话为 cancelling（与 WS 停止双保险）。
+  Future<Map<String, dynamic>> parallelCancelV30(String convId) async {
+    _ensure();
+    return await _http('POST', '/api/parallel/cancel', <String, dynamic>{
+      'conversation_id': convId,
+    }) as Map<String, dynamic>;
+  }
+
+  /// GET /api/parallel/config —— 当前并发上限与允许范围。
+  Future<Map<String, dynamic>> parallelConfigV30() async {
+    _ensure();
+    return await _http('GET', '/api/parallel/config') as Map<String, dynamic>;
+  }
+
+  /// POST /api/parallel/config —— 热调整并发上限（1..8，越界后端如实拒绝）。
+  Future<Map<String, dynamic>> setParallelConfigV30(int maxConcurrent) async {
+    _ensure();
+    return await _http('POST', '/api/parallel/config', <String, dynamic>{
+      'max_concurrent': maxConcurrent,
+    }) as Map<String, dynamic>;
+  }
+
+  /// GET /api/group/rooms —— 多角色群聊房间列表。
+  Future<Map<String, dynamic>> groupRoomsV30() async {
+    _ensure();
+    return await _http('GET', '/api/group/rooms') as Map<String, dynamic>;
+  }
+
+  /// POST /api/group/rooms —— 新建群聊房间（members 需 id + name）。
+  Future<Map<String, dynamic>> groupCreateV30(
+      String id, List<Map<String, dynamic>> members,
+      {String policy = 'roundRobin'}) async {
+    _ensure();
+    return await _http('POST', '/api/group/rooms', <String, dynamic>{
+      'id': id,
+      'members': members,
+      'policy': policy,
+    }) as Map<String, dynamic>;
+  }
+
+  /// GET /api/group/rooms/<id> —— 房间详情（含独立历史）。
+  Future<Map<String, dynamic>> groupGetV30(String id) async {
+    _ensure();
+    return await _http('GET', '/api/group/rooms/${Uri.encodeComponent(id)}')
+        as Map<String, dynamic>;
+  }
+
+  /// DELETE /api/group/rooms/<id> —— 删除房间。
+  Future<Map<String, dynamic>> groupDeleteV30(String id) async {
+    _ensure();
+    return await _http('DELETE', '/api/group/rooms/${Uri.encodeComponent(id)}')
+        as Map<String, dynamic>;
+  }
+
+  /// POST /api/group/rooms/<id>/turn —— 轮转 / @ 优先选下一位发言者。
+  Future<Map<String, dynamic>> groupTurnV30(String id,
+      {String lastText = '', int? seed}) async {
+    _ensure();
+    return await _http('POST',
+        '/api/group/rooms/${Uri.encodeComponent(id)}/turn', <String, dynamic>{
+      'last_text': lastText,
+      if (seed != null) 'seed': seed,
+    }) as Map<String, dynamic>;
+  }
+
+  /// POST /api/group/rooms/<id>/message —— 追加消息并回读独立历史。
+  Future<Map<String, dynamic>> groupMessageV30(
+      String id, Map<String, dynamic> msg) async {
+    _ensure();
+    return await _http(
+        'POST', '/api/group/rooms/${Uri.encodeComponent(id)}/message', msg)
+        as Map<String, dynamic>;
+  }
+
+  /// POST /api/group/mentions —— 提取文本里的 @ 提及（去重保序）。
+  Future<Map<String, dynamic>> groupMentionsV30(String text) async {
+    _ensure();
+    return await _http('POST', '/api/group/mentions', <String, dynamic>{
+      'text': text,
+    }) as Map<String, dynamic>;
+  }
+
+  /// POST /api/card/prompt —— 角色卡结构化生成 prompt（本版不接真上游）。
+  Future<Map<String, dynamic>> cardPromptV30(String idea,
+      {String lang = 'zh'}) async {
+    _ensure();
+    return await _http('POST', '/api/card/prompt', <String, dynamic>{
+      'idea': idea,
+      'lang': lang,
+    }) as Map<String, dynamic>;
+  }
+
+  /// POST /api/card/parse —— 解析模型输出为规范化角色卡。
+  Future<Map<String, dynamic>> cardParseV30(String raw) async {
+    _ensure();
+    return await _http('POST', '/api/card/parse', <String, dynamic>{
+      'raw': raw,
+    }) as Map<String, dynamic>;
+  }
+
+  /// POST /api/card/validate —— 校验角色卡必填字段。
+  Future<Map<String, dynamic>> cardValidateV30(
+      Map<String, dynamic> card) async {
+    _ensure();
+    return await _http('POST', '/api/card/validate', <String, dynamic>{
+      'card': card,
+    }) as Map<String, dynamic>;
+  }
+
+  /// POST /api/code/diff —— Rust 代码 Diff 原语（.so 缺失时后端如实 503）。
+  Future<Map<String, dynamic>> codeDiffV30(
+      String op, Map<String, dynamic> payload) async {
+    _ensure();
+    return await _http('POST', '/api/code/diff', <String, dynamic>{
+      'op': op,
+      ...payload,
+    }) as Map<String, dynamic>;
+  }
+
+  /// GET /api/v1430/render/config —— 渲染配置（前端 7 键真生效的数据源）。
+  /// 独立路径，与 v1.4.28 的 GET /api/render/config 并存、零覆盖。
+  Future<Map<String, dynamic>> renderConfigV30() async {
+    _ensure();
+    return await _http('GET', '/api/v1430/render/config') as Map<String, dynamic>;
+  }
+
+  /// GET /api/v1430/health —— 聚合自检（Rust 原语一致性 / 诚实矩阵 / 版本）。
+  Future<Map<String, dynamic>> v1430HealthV30() async {
+    _ensure();
+    return await _http('GET', '/api/v1430/health') as Map<String, dynamic>;
+  }
+
   /// 远程会话 JSON → Conversation（服务端 camelCase → 模型字段）
   Conversation _convFromRemote(Map<String, dynamic> j) => Conversation(
         id: (j['id'] ?? '') as String,

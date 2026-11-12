@@ -12,12 +12,14 @@ mod crypto;
 mod text;
 mod native_ui;
 mod native_exec;
+// v1.4.30：代码 Diff / 变更追踪原语（行级 LCS、统计、patch 还原）。
+mod diff;
 
 use std::cell::RefCell;
 use std::ffi::{c_char, CStr, CString};
 use std::time::Instant;
 
-const VERSION: &str = "1.4.29";
+const VERSION: &str = "1.4.30";
 pub const ABI_VERSION: u32 = 1;
 
 thread_local! {
@@ -236,7 +238,11 @@ pub extern "C" fn agn_health_json() -> *mut c_char {
     .iter()
     .map(|s| format!("\"{}\"", s))
     .collect();
-    for op in native_ui::OPS.iter().chain(native_exec::OPS.iter()) {
+    for op in native_ui::OPS
+        .iter()
+        .chain(native_exec::OPS.iter())
+        .chain(diff::OPS.iter())
+    {
         caps.push(format!("\"{}\"", text::json_escape(op)));
     }
     out_string(format!(
@@ -503,8 +509,8 @@ mod qr_tests {
 // ------------------------------------- 原生能力原语统一分派（v1.4.29 追加）
 //
 // 设计：Rust 侧只暴露一个分派入口 + 一个 op 枚举入口，避免每新增一个原语就
-// 增加一个 C ABI 符号。`native_ui` / `native_exec` 均导出 `OPS` 与
-// `dispatch(op, payload)`，后者返回的 `Some(String)` 已是**最终完整响应**
+// 增加一个 C ABI 符号。`native_ui` / `native_exec` / `diff`（v1.4.30）均导出
+// `OPS` 与 `dispatch(op, payload)`，后者返回的 `Some(String)` 已是**最终完整响应**
 // （自带 ok / op / data|error），这里原样透传，绝不二次包装。
 //
 // 诚实边界（G7）：本层只做纯计算/编码/解析原语，绝不触碰系统能力；
@@ -514,7 +520,11 @@ mod qr_tests {
 fn native_ops_json() -> String {
     let mut out = String::from("[");
     let mut first = true;
-    for op in native_ui::OPS.iter().chain(native_exec::OPS.iter()) {
+    for op in native_ui::OPS
+        .iter()
+        .chain(native_exec::OPS.iter())
+        .chain(diff::OPS.iter())
+    {
         if !first {
             out.push(',');
         }
@@ -566,6 +576,10 @@ pub unsafe extern "C" fn agn_native_dispatch(
     if let Some(r) = native_exec::dispatch(op_s, payload) {
         return out_string(r);
     }
+    // v1.4.30：代码 Diff 原语（code.diff.lines / stat / patch.apply）。
+    if let Some(r) = diff::dispatch(op_s, payload) {
+        return out_string(r);
+    }
     out_string(format!(
         "{{\"ok\":false,\"op\":\"{}\",\"error\":\"unknown native op\",\"available\":{}}}",
         text::json_escape(op_s),
@@ -590,7 +604,7 @@ mod native_dispatch_tests {
     }
 
     #[test]
-    fn ops_lists_all_eleven_primitives() {
+    fn ops_lists_all_fourteen_primitives() {
         let j = unsafe { take(agn_native_ops()) };
         assert!(j.starts_with('[') && j.ends_with(']'), "j={j}");
         for op in [
@@ -605,10 +619,29 @@ mod native_dispatch_tests {
             "store.patch.merge",
             "proot.cmd.check",
             "gguf.header.parse",
+            // v1.4.30：代码 Diff / 变更追踪 3 个原语
+            "code.diff.lines",
+            "code.diff.stat",
+            "code.patch.apply",
         ] {
             assert!(j.contains(op), "missing op: {op}");
         }
-        assert_eq!(j.matches("\",\"").count() + 1, 11, "j={j}");
+        assert_eq!(j.matches("\",\"").count() + 1, 14, "j={j}");
+    }
+
+    #[test]
+    fn dispatch_code_diff_op_works() {
+        unsafe {
+            let j = take(agn_native_dispatch(
+                c("code.diff.lines").as_ptr(),
+                c("{\"a\":\"x\\ny\",\"b\":\"x\\nz\"}").as_ptr(),
+            ));
+            assert!(j.contains("\"ok\":true"), "j={j}");
+            assert!(j.contains("\"op\":\"code.diff.lines\""), "j={j}");
+            assert!(j.contains("\"data\":{"), "j={j}");
+            // 只包装一次：op 字段恰好出现一次，绝不二次包装
+            assert_eq!(j.matches("\"op\":").count(), 1, "j={j}");
+        }
     }
 
     #[test]
@@ -664,5 +697,9 @@ mod native_dispatch_tests {
         let h = unsafe { take(agn_health_json()) };
         assert!(h.contains("\"native_dispatch\""), "h={h}");
         assert!(h.contains("\"workflow.dag.topo\""), "h={h}");
+        // v1.4.30：health 也如实列出新增的代码 Diff 原语
+        assert!(h.contains("\"code.diff.lines\""), "h={h}");
+        assert!(h.contains("\"code.patch.apply\""), "h={h}");
+        assert!(h.contains("\"version\":\"1.4.30\""), "h={h}");
     }
 }

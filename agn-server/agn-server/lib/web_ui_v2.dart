@@ -1,4 +1,4 @@
-/// AGN Server —— v1.4.27 内置完整可用 WebUI（单页 / 原生 JS / 零依赖）。
+/// AGN Server —— v1.4.30 内置完整可用 WebUI v2（单页 / 原生 JS / 零依赖）。
 /// 由 bootstrap.dart 切换引用；同源相对路径直连真实 REST + /ws。
 /// 注意：本文件为 Dart 三引号字符串，内部 HTML/JS 的 $ 与反斜杠均已转义。
 library;
@@ -8,7 +8,7 @@ const String miniWebUiV2 = '''<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AGN WebUI · 简要版</title>
+<title>AGN WebUI · v1.4.30 · 简要版</title>
 <style>
 :root{--bg:#0f1115;--panel:#171a21;--panel2:#1e222b;--border:#2a2f3a;--text:#e6e8ee;--muted:#8b93a5;--accent:#8ea2ff;--user:#2a3350;--ai:#1c2029;--err:#ff6b6b;--ok:#5fd08a;--code:#0b0d12}
 @media (prefers-color-scheme: light){:root{--bg:#f5f6f9;--panel:#fff;--panel2:#eef0f5;--border:#d8dce6;--text:#1b2030;--muted:#6a7186;--accent:#3b52d0;--user:#dfe6ff;--ai:#fff;--err:#c62828;--ok:#1a7f45;--code:#f0f2f7}}
@@ -73,12 +73,27 @@ main{flex:1;display:flex;flex-direction:column;min-width:0}
 .tabs button.active{background:var(--accent);color:#fff}
 .hint{font-size:11px;color:var(--muted)}
 .note{font-size:11px;color:var(--muted);margin-top:8px}
+#convSearch{width:100%}
+.conv.pin{background:var(--panel2)}
+.conv .mini.pin{color:var(--ok)}
+#paramNote{max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#paramNote.good{color:var(--ok)}#paramNote.bad{color:var(--err)}
+.think .preview{white-space:pre-wrap;color:var(--muted);font-size:12px;padding:6px;max-height:160px;overflow:auto;background:var(--code);border-radius:6px}
+.thinkmore summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:4px}
+.toolok{color:var(--ok)}.toolbad{color:var(--err)}
+.toolmore summary{cursor:pointer;color:var(--muted);font-size:11px}
+.toolprev{max-height:120px}
+#retryBtn{display:none;margin-left:10px}
+.foot{margin-top:auto;font-size:11px;color:var(--muted);border-top:1px solid var(--border);padding-top:8px;line-height:1.5}
+#pageFoot{flex:none;border-top:1px solid var(--border);background:var(--panel);color:var(--muted);font-size:11px;padding:6px 16px;line-height:1.5}
+#pageFoot b{color:var(--accent)}
 </style>
 </head>
 <body>
 <header>
-  <h1>AGN WebUI · 简要版</h1>
+  <h1>AGN WebUI · v1.4.30 · 简要版</h1>
   <div id="statusBar">未连接</div>
+  <button onclick="manualRetry()">重试 / 重连</button>
   <button onclick="openConnSettings()">连接设置</button>
   <button onclick="openSettings()">设置面板</button>
 </header>
@@ -88,17 +103,30 @@ main{flex:1;display:flex;flex-direction:column;min-width:0}
       <button class="primary" onclick="newConversation()">新建会话</button>
       <button onclick="loadConversations()">刷新</button>
     </div>
-    <div class="hint">会话（点击切换 / 改名 / 删除）</div>
+    <input id="convSearch" placeholder="搜索会话…（Ctrl/⌘+K）" oninput="renderConvList()">
+    <div class="row">
+      <button onclick="exportConversation('md')">导出 MD</button>
+      <button onclick="exportConversation('json')">导出 JSON</button>
+    </div>
+    <div class="hint">会话（点击切换 / 改名 / 置顶 / 删除）</div>
     <div id="convList"></div>
+    <div class="foot">AGN WebUI v1.4.30 · 本版能力：并行会话流式隔离 / 会话搜索与置顶 / 消息导出 / 快捷键（Ctrl⌘+K 聚焦搜索 · Esc 关闭弹窗）· 思考尾部折叠 · 断线指数退避重连</div>
   </aside>
   <main>
     <div class="bar">
       <label>模型</label>
       <select id="modelSelect" onchange="onModelChange()"></select>
       <button onclick="loadModels()">刷新模型</button>
-      <label>后端版本</label><span id="versionTag" class="hint">—</span>
+      <label>effort</label>
+      <select id="effortSelect"></select>
+      <label>系统提示</label>
+      <select id="sysPromptSelect"></select>
+      <label>流式</label><input type="checkbox" id="streamToggle" checked>
+      <label>思考尾部</label><input type="number" id="thinkTailN" min="0" max="20" value="5" style="width:56px" onchange="setThinkTailN(this.value)">
+      <span id="paramNote" class="hint">参数读取中…</span>
+      <label>后端</label><span id="versionTag" class="hint">—</span>
     </div>
-    <div id="errorBanner"></div>
+    <div id="errorBanner"><span id="errorText"></span><button id="retryBtn" onclick="manualRetry()">重试 / 重连</button></div>
     <div id="messages"><div id="empty">加载中…</div></div>
     <div class="composer">
       <textarea id="input" placeholder="输入消息…（Enter 发送 / Shift+Enter 换行）"></textarea>
@@ -113,6 +141,7 @@ main{flex:1;display:flex;flex-direction:column;min-width:0}
     </div>
   </main>
 </div>
+<footer id="pageFoot"><b>AGN WebUI v1.4.30</b> · 本版新增：并行会话流式隔离 / 会话搜索·重命名·置顶 / 模型·effort·流式·系统提示 / 消息导出（Markdown·JSON）/ 快捷键（Enter 发送·Shift+Enter 换行·Ctrl⌘+K 聚焦搜索·Esc 关闭弹窗）/ 思考块尾部折叠 / 断线指数退避重连 · 附件上传如实禁用（/ws 仅支持服务端已存在文件名）</footer>
 
 <div id="connModal" class="modal">
   <div class="card">
@@ -149,16 +178,18 @@ main{flex:1;display:flex;flex-direction:column;min-width:0}
 
 <script>
 "use strict";
-/* AGN WebUI · 简要版 —— 零依赖、同源相对路径、直连真实 REST + /ws。
+/* AGN WebUI v1.4.30 —— 零依赖、同源相对路径、直连真实 REST + /ws。
    流式协议说明（以源码为准）：聊天主入口是 WebSocket /ws（bootstrap.dart 挂载），
    服务端按 llm.dart / chat.dart 的真实事件协议逐块下发 JSON：
      {type:'text_chunk', content} / {type:'reasoning', content}
      {type:'tool_call', name, arguments, id} / {type:'tool_result', name, output, success, id}
      {type:'status', state, message} / {type:'error', message}
      {type:'done', content, thinking, usage, parts, cancelled, render_config, conversation_id}
-   流式解析 parseStreamEvent 逐字对齐这些字段名与事件名；上游 SSE 由后端
+     {type:'hello'/'pong'/'bridge'/'render_config'/'conversation_id', ...}
+   所有事件带 conversation_id：parseStreamEvent 按会话路由到 streams[cid] 缓冲，
+   切会话绝不串流；后台会话完成只在状态栏提示、不抢焦点。上游 SSE 由后端
    llm.dart 解析，浏览器侧收到的是 WS JSON 事件，不是 text/event-stream。
-   错误保留：失败 / 停止时完整保留已生成内容（streamParts / streamText），绝不吞掉。 */
+   错误保留：失败 / 停止时完整保留已生成内容（会话 parts/body），绝不吞掉。 */
 
 var CFG = loadCfg();
 var apiBase = "";
@@ -167,17 +198,26 @@ var convId = null;
 var ws = null;
 var wsReady = false;
 var reconnectTimer = null;
-var streamWatchdog = null;
-var generating = false;
+var reconnectAttempt = 0;
+var RECONNECT_BASE = 1000;
+var RECONNECT_CAP = 30000;
 var curModel = "";
 var modelsCache = [];
 var attachments = [];
-var curBubble = null;
-var streamParts = [];
-var streamText = "";
-var streamThinking = "";
 var TAB_DATA = {};
 var ATTACH_UNSUPPORTED = "当前入口不支持附件：/ws 的 attachments 仅为服务端 workspace/uploads 已存在的文件名，浏览器无法上传文件（不伪造成功）。";
+var UI_VERSION = "v1.4.30";
+var PENDING = "__pending__";
+var streams = {};
+var activeKey = null;
+var THINK_TAIL_N = 5;
+var convsCache = [];
+var pins = loadPins();
+var advancedCfg = {};
+var lastRetry = null;
+var NL = String.fromCharCode(10);
+function splitLines(t){ return String(t==null?"":t).split(String.fromCharCode(10)); }
+function joinLines(a){ return a.join(String.fromCharCode(10)); }
 
 function loadCfg(){ try{ return JSON.parse(localStorage.getItem("agn_webui_cfg")||"{}"); }catch(e){ return {}; } }
 function saveCfg(c){ try{ localStorage.setItem("agn_webui_cfg", JSON.stringify(c)); }catch(e){} }
@@ -223,11 +263,25 @@ function fetchJSON(path, opts){
   });
 }
 
-/* 状态 / 错误：绝不静默吞错、绝不伪造数据，所有失败显示真实文本 */
+/* 状态 / 错误：绝不静默吞错、绝不伪造数据，所有失败显示真实文本 + 手动重试 */
 function setStatus(text, kind){ var el=document.getElementById("statusBar"); el.textContent=text; el.className=kind||""; }
-function showError(text){ var b=document.getElementById("errorBanner"); b.style.display="block"; b.textContent="错误："+text; }
-function clearError(){ var b=document.getElementById("errorBanner"); b.style.display="none"; b.textContent=""; }
-function fail(where, err){ var msg=(err&&err.message)?err.message:String(err); showError(where+"："+msg); setStatus(where+"失败", "bad"); }
+function showError(text, retryFn){
+  var b=document.getElementById("errorBanner"); b.style.display="block";
+  var t=document.getElementById("errorText"); if(t) t.textContent="错误："+text;
+  lastRetry = retryFn || null;
+  var rb=document.getElementById("retryBtn"); if(rb) rb.style.display="inline-block";
+}
+function clearError(){
+  var b=document.getElementById("errorBanner"); b.style.display="none";
+  var t=document.getElementById("errorText"); if(t) t.textContent="";
+  lastRetry=null;
+}
+function fail(where, err, retryFn){ var msg=(err&&err.message)?err.message:String(err); showError(where+"："+msg, retryFn); setStatus(where+"失败", "bad"); }
+function manualRetry(){
+  var f=lastRetry; clearError();
+  if(f){ try{ f(); }catch(e){ showError("重试失败："+e.message, f); } }
+  else { restart(); }
+}
 
 /* 连接测试 / 保存 */
 function openConnSettings(){
@@ -265,24 +319,37 @@ function checkHealth(){
   });
 }
 
-/* 会话侧栏 */
+/* 会话侧栏：搜索 / 置顶 / 重命名 / 删除（删除带确认） */
+function loadPins(){ try{ return JSON.parse(localStorage.getItem("agn_webui_pins")||"[]"); }catch(e){ return []; } }
+function savePins(){ try{ localStorage.setItem("agn_webui_pins", JSON.stringify(pins)); }catch(e){} }
+function isPinned(id){ return pins.indexOf(id)>=0; }
+function togglePin(id){ var i=pins.indexOf(id); if(i>=0) pins.splice(i,1); else pins.push(id); savePins(); renderConvList(); }
+function convTitle(id){ for(var i=0;i<convsCache.length;i++){ if(String(convsCache[i].id)===String(id)) return convsCache[i].title||"未命名"; } return String(id||"会话"); }
 function loadConversations(){
   return fetchJSON("/api/conversations").then(function(d){
-    var list = (d&&d.conversations)||[];
-    var box = document.getElementById("convList");
-    box.innerHTML = "";
-    if(!list.length){ box.innerHTML = "<div class='hint'>（暂无会话）</div>"; }
-    list.forEach(function(c){
-      var row = document.createElement("div");
-      row.className = "conv" + (c.id===convId ? " active" : "");
-      var t = document.createElement("span"); t.className="t"; t.textContent = c.title||"未命名"; t.title = c.id;
-      t.onclick = function(){ selectConversation(c.id); };
-      var r = document.createElement("button"); r.className="mini"; r.textContent="改名"; r.onclick=function(){ renameConversation(c.id, c.title||""); };
-      var del = document.createElement("button"); del.className="mini danger"; del.textContent="删"; del.onclick=function(){ deleteConversation(c.id); };
-      row.appendChild(t); row.appendChild(r); row.appendChild(del); box.appendChild(row);
-    });
-    return list;
-  }).catch(function(e){ fail("读取会话列表 /api/conversations", e); });
+    convsCache = (d&&d.conversations)||[];
+    renderConvList();
+    return convsCache;
+  }).catch(function(e){ fail("读取会话列表 /api/conversations", e, loadConversations); });
+}
+function renderConvList(){
+  var box = document.getElementById("convList");
+  var sEl = document.getElementById("convSearch");
+  var q = ((sEl && sEl.value) || "").trim().toLowerCase();
+  box.innerHTML = "";
+  var list = convsCache.slice().sort(function(a,b){ return (isPinned(b.id)?1:0)-(isPinned(a.id)?1:0); });
+  var shown = list.filter(function(c){ return !q || (String(c.title||"未命名").toLowerCase().indexOf(q)>=0) || (String(c.id).toLowerCase().indexOf(q)>=0); });
+  if(!shown.length){ box.innerHTML = "<div class='hint'>"+(q?"（无匹配会话）":"（暂无会话）")+"</div>"; return; }
+  shown.forEach(function(c){
+    var row = document.createElement("div");
+    row.className = "conv" + (c.id===convId ? " active" : "") + (isPinned(c.id) ? " pin" : "");
+    var t = document.createElement("span"); t.className="t"; t.textContent=(isPinned(c.id)?"[顶] ":"")+(c.title||"未命名"); t.title=c.id;
+    t.onclick = function(){ selectConversation(c.id); };
+    var pin=document.createElement("button"); pin.className="mini"+(isPinned(c.id)?" pin":""); pin.textContent=isPinned(c.id)?"取消顶":"顶"; pin.onclick=function(){ togglePin(c.id); };
+    var r = document.createElement("button"); r.className="mini"; r.textContent="改名"; r.onclick=function(){ renameConversation(c.id, c.title||""); };
+    var del = document.createElement("button"); del.className="mini danger"; del.textContent="删"; del.onclick=function(){ deleteConversation(c.id); };
+    row.appendChild(t); row.appendChild(pin); row.appendChild(r); row.appendChild(del); box.appendChild(row);
+  });
 }
 function renameConversation(id, old){
   var name = prompt("重命名会话", old); if(name===null) return;
@@ -291,19 +358,30 @@ function renameConversation(id, old){
     .catch(function(e){ fail("重命名 PATCH /api/conversations/<id>", e); });
 }
 function deleteConversation(id){
-  if(!confirm("确认删除该会话？")) return;
+  if(!confirm("确认删除该会话？此操作不可撤销。")) return;
   fetchJSON("/api/conversations/"+encodeURIComponent(id), {method:"DELETE"})
-    .then(function(){ if(convId===id){ convId=null; renderEmpty("会话已删除，可新建会话"); } loadConversations(); })
+    .then(function(){
+      if(String(convId)===String(id)){ convId=null; activeKey=PENDING; delete streams[id]; renderEmpty("会话已删除，可新建会话"); syncButtons(); }
+      var i=pins.indexOf(id); if(i>=0){ pins.splice(i,1); savePins(); }
+      loadConversations();
+    })
     .catch(function(e){ fail("删除 DELETE /api/conversations/<id>", e); });
 }
 function createConversation(){
   return fetchJSON("/api/conversations", {method:"POST", body:JSON.stringify({title:""})}).then(function(c){ return c.id; });
 }
 function newConversation(){
-  convId=null; streamText=""; renderEmpty("新会话 · 输入消息开始"); loadConversations();
+  convId=null; activeKey=PENDING;
+  if(streams[PENDING]) delete streams[PENDING];
+  renderEmpty("新会话 · 输入消息开始"); syncButtons(); loadConversations();
   setStatus("新会话（发送时自动创建）", "good");
 }
-function selectConversation(id){ convId=id; streamText=""; clearAttachments(); loadMessages(id); loadConversations(); }
+function selectConversation(id){
+  convId=id; activeKey=id;
+  clearError(); clearAttachments();
+  loadMessages(id).then(function(){ attachStreamView(id); scrollBottom(); });
+  loadConversations(); syncButtons();
+}
 
 /* 历史：GET /api/conversations/<id> 返回含 messages 的会话对象 */
 function loadMessages(id){
@@ -351,12 +429,52 @@ function mdToHtml(src){
   }
   return out;
 }
-function thinkBlock(text){ return text ? "<details class='think'><summary>思考过程（点击展开）</summary><div class='body'>"+escapeHtml(text)+"</div></details>" : ""; }
+/* 思考块折叠：默认只显示尾部 THINK_TAIL_N 行（默认 5，0 表示全文），点击展开全文 */
+function thinkingTail(text, n){
+  var t = String(text==null?"":text);
+  if(!n || n<=0) return t;
+  var lines = splitLines(t);
+  if(lines.length<=n) return t;
+  return joinLines(lines.slice(lines.length-n));
+}
+function thinkBlock(text){
+  if(!text) return "";
+  var t = String(text);
+  var n = THINK_TAIL_N;
+  var lines = splitLines(t);
+  var truncated = (n>0 && lines.length>n);
+  var preview = truncated ? thinkingTail(t, n) : t;
+  var out = "<div class='think'><div class='preview'>"+escapeHtml(preview)+"</div>";
+  if(truncated){
+    out += "<details class='thinkmore'><summary>思考过程 · 共 "+lines.length+" 行，默认折叠仅显示尾部 "+n+" 行（点击展开全文）</summary><div class='body'>"+escapeHtml(t)+"</div></details>";
+  }else{
+    out += "<details class='thinkmore'><summary>思考过程（点击展开 / 收起全文）</summary><div class='body'>"+escapeHtml(t)+"</div></details>";
+  }
+  return out+"</div>";
+}
+function prettyTool(v){
+  if(v==null) return "";
+  if(typeof v==="string") return v;
+  try{ return JSON.stringify(v, null, 2); }catch(e){ return String(v); }
+}
+/* 工具块展示增强：成功/失败徽标、参数格式化、超长输出尾部预览 + 可展开全文 */
 function toolBlock(name, args, output, success){
-  var a = (typeof args==="string") ? args : JSON.stringify(args||{});
-  var o = (output==null) ? "" : (typeof output==="string" ? output : JSON.stringify(output));
-  return "<div class='tool'><div class='name'>工具："+escapeHtml(name)+" "+(success===false?"(失败)":"")+"</div>"
-    +"<div>参数：<code>"+escapeHtml(a)+"</code></div>"+(o?"<pre>"+escapeHtml(o)+"</pre>":"")+"</div>";
+  var a = prettyTool(args);
+  var o = prettyTool(output);
+  var badge = (success===false) ? "<span class='toolbad'>[失败]</span>" : (success===true ? "<span class='toolok'>[成功]</span>" : "[调用]");
+  var html = "<div class='tool'><div class='name'>工具："+escapeHtml(name||"")+" "+badge+"</div>";
+  if(a) html += "<div>参数：</div><pre>"+escapeHtml(a)+"</pre>";
+  if(o){
+    var olines = splitLines(o);
+    if(olines.length>14){
+      var tail = joinLines(olines.slice(olines.length-14));
+      html += "<pre class='toolprev'>"+escapeHtml(tail)+"</pre>"
+        +"<details class='toolmore'><summary>输出共 "+olines.length+" 行（点击展开全部）</summary><pre>"+escapeHtml(o)+"</pre></details>";
+    }else{
+      html += "<div>输出：</div><pre>"+escapeHtml(o)+"</pre>";
+    }
+  }
+  return html+"</div>";
 }
 function errBlock(text){ return "<div class='errbox'>⚠ "+escapeHtml(text)+"</div>"; }
 function bubble(role){
@@ -405,21 +523,23 @@ function loadModels(){
 }
 function onModelChange(){ curModel=document.getElementById("modelSelect").value; }
 
-/* WebSocket 连接 / 重连（断线重连提示） */
+/* WebSocket 连接 / 重连状态机：指数退避，有上限，状态栏可见 */
 function connectWs(){
   if(reconnectTimer){ clearTimeout(reconnectTimer); reconnectTimer=null; }
   if(ws && (ws.readyState===0 || ws.readyState===1)) return;
   try{ ws = new WebSocket(wsUrl()); }
-  catch(e){ fail("建立 WebSocket /ws", e); scheduleReconnect(); return; }
-  ws.onopen=function(){ wsReady=true; setStatus("WS 已连接 · "+(apiBase||"同源"), "good"); };
+  catch(e){ fail("建立 WebSocket /ws", e, connectWs); scheduleReconnect(); return; }
+  ws.onopen=function(){ wsReady=true; reconnectAttempt=0; setStatus("WS 已连接 · "+(apiBase||"同源"), "good"); };
   ws.onmessage=function(ev){ var v; try{ v=JSON.parse(ev.data); }catch(e){ return; } parseStreamEvent(v); };
-  ws.onerror=function(){ setStatus("WS 连接错误（将重连）", "bad"); };
+  ws.onerror=function(){ setStatus("WS 连接错误（将按退避策略重连）", "bad"); };
   ws.onclose=function(){ wsReady=false; setStatus("WS 断开（重连中）", "bad"); scheduleReconnect(); };
 }
 function scheduleReconnect(){
   if(reconnectTimer) return;
-  setStatus("连接断开，正在重连…", "bad");
-  reconnectTimer=setTimeout(function(){ reconnectTimer=null; connectWs(); }, 2000);
+  reconnectAttempt++;
+  var delay = Math.min(RECONNECT_BASE * Math.pow(2, reconnectAttempt-1), RECONNECT_CAP);
+  setStatus("连接断开 · 第 "+reconnectAttempt+" 次重连，"+(delay/1000)+"s 后尝试（指数退避，上限 "+(RECONNECT_CAP/1000)+"s）", "bad");
+  reconnectTimer=setTimeout(function(){ reconnectTimer=null; connectWs(); }, delay);
 }
 function waitForWs(){
   return new Promise(function(resolve, reject){
@@ -435,30 +555,66 @@ function waitForWs(){
 }
 function wsSend(obj){ if(ws && ws.readyState===1){ try{ ws.send(JSON.stringify(obj)); return true; }catch(e){ return false; } } return false; }
 
+/* ===== 会话级流式缓冲：WS 事件按 conversation_id 路由，切会话绝不串流 ===== */
+function makeStream(key){
+  return {key:key, convId:(key===PENDING?null:key), parts:[], text:"", thinking:"",
+          generating:false, done:false, cancelled:false, aiNode:null, body:null, userNode:null,
+          watchdog:null, lastText:"", startedAt:Date.now()};
+}
+function getStream(key, create){
+  if(!key) key = PENDING;
+  var s = streams[key];
+  if(!s && create){ s = makeStream(key); streams[key]=s; }
+  return s;
+}
+function adoptPending(cid){
+  var s = streams[PENDING];
+  if(!s){ if(!convId) convId=cid; return; }
+  delete streams[PENDING];
+  s.key=cid; s.convId=cid; streams[cid]=s;
+  if(activeKey===PENDING) activeKey=cid;
+  if(!convId) convId=cid;
+}
+function resolveEventStream(v){
+  var cid = v.conversation_id;
+  /* 已发出 chat 但会话 id 尚未回传时，首个带 id 的事件把挂起流归位 */
+  if(cid && activeKey===PENDING && streams[PENDING] && streams[PENDING].generating && !streams[PENDING].convId){
+    adoptPending(cid);
+  }
+  var key = cid || activeKey || PENDING;
+  var s = getStream(key, true);
+  if(cid && !s.convId) s.convId = cid;
+  return s;
+}
+function isActiveStream(s){ return !!s && s.key===activeKey; }
+
 /* ===== 流式解析：逐字对齐 llm.dart / chat.dart 的真实 WS 事件 ===== */
 function parseStreamEvent(v){
   if(!v || !v.type) return;
-  if(v.conversation_id && convId && v.conversation_id!==convId) return; /* 会话隔离 */
+  if(v.type==="hello"){ setStatus("WS 已连接 · "+(apiBase||"同源"), "good"); return; }
+  if(v.type==="pong") return;
+  if(v.type==="render_config"){ onRenderConfig(v); return; }
+  if(v.type==="conversation_id"){ if(v.conversation_id) resolveEventStream(v); return; }
+  var s = resolveEventStream(v);
+  var isActive = isActiveStream(s);
   switch(v.type){
-    case "hello": setStatus("WS 已连接 · "+(apiBase||"同源"), "good"); break;
-    case "pong": break;
-    case "status": onStatus(v); break;
-    case "reasoning": appendThinking(v.content||""); renderStream(); break;
-    case "text_chunk": appendText(v.content||""); renderStream(); break; /* 流式逐块追加 */
-    case "tool_call": appendTool(toolBlock(v.name||"", v.arguments, null, true)); renderStream(); break;
-    case "tool_result": appendTool(toolBlock(v.name||"", null, v.output, v.success)); renderStream(); break;
-    case "terminal_log": appendTool(toolBlock("terminal "+(v.cmd||""), null, v.output, true)); renderStream(); break;
+    case "status": onStatus(v, s, isActive); break;
+    case "reasoning": appendThinking(s, v.content||""); renderStream(s); break;
+    case "text_chunk": appendText(s, v.content||""); renderStream(s); break;
+    case "tool_call": appendTool(s, toolBlock(v.name||"", v.arguments, null, true)); renderStream(s); break;
+    case "tool_result": appendTool(s, toolBlock(v.name||"", null, v.output, v.success)); renderStream(s); break;
+    case "terminal_log": appendTool(s, toolBlock("terminal "+(v.cmd||""), null, v.output, true)); renderStream(s); break;
     case "memory_changed": break;
-    case "bridge": onBridge(v); break;
-    case "error": onStreamError("生成错误", v.message||v.content||"未知错误"); break;
-    case "done": onDone(v); break;
+    case "bridge": onBridge(v, s); break;
+    case "error": onStreamError("生成错误", v.message||v.content||"未知错误", s, isActive); break;
+    case "done": onDone(v, s, isActive); break;
     default: break;
   }
 }
-function onStatus(v){ var m=v.message||v.state||""; if(m) setStatus("状态："+m, ""); }
-function onBridge(v){
+function onStatus(v, s, isActive){ if(!isActive) return; var m=v.message||v.state||""; if(m) setStatus("状态："+m, ""); }
+function onBridge(v, s){
   wsSend({type:"bridge_result", call_id:v.call_id, output:"AGN WebUI 不提供原生能力桥接（需在 App 内执行）", success:false});
-  appendTool(toolBlock("原生桥接 "+(v.tool||""), v.args, "已跳过：WebUI 无原生能力", false)); renderStream();
+  appendTool(s, toolBlock("原生桥接 "+(v.tool||""), v.args, "已跳过：WebUI 无原生能力", false)); renderStream(s);
 }
 function partToStream(p){
   if(!p) return {kind:"raw", html:""};
@@ -467,93 +623,139 @@ function partToStream(p){
   if(p.kind==="tool"){ var c=p.call||{}; return {kind:"tool", html:toolBlock(c.name, c.arguments, c.output, c.success)}; }
   return {kind:"raw", html:""};
 }
-function appendText(c){
-  if(!c) return;
-  var last = streamParts.length ? streamParts[streamParts.length-1] : null;
-  if(last && last.kind==="text") last.text += c; else streamParts.push({kind:"text", text:c});
-  streamText += c;
+function appendText(s, c){
+  if(!c || !s) return;
+  var last = s.parts.length ? s.parts[s.parts.length-1] : null;
+  if(last && last.kind==="text") last.text += c; else s.parts.push({kind:"text", text:c});
+  s.text += c;
 }
-function appendThinking(c){
-  if(!c) return;
-  var last = streamParts.length ? streamParts[streamParts.length-1] : null;
-  if(last && last.kind==="thinking") last.text += c; else streamParts.push({kind:"thinking", text:c});
-  streamThinking += c;
+function appendThinking(s, c){
+  if(!c || !s) return;
+  var last = s.parts.length ? s.parts[s.parts.length-1] : null;
+  if(last && last.kind==="thinking") last.text += c; else s.parts.push({kind:"thinking", text:c});
+  s.thinking += c;
 }
-function appendTool(html){ streamParts.push({kind:"tool", html:html}); }
-function appendErr(text){ streamParts.push({kind:"err", text:text}); }
-function renderStream(){
-  if(!curBubble) return;
+function appendTool(s, html){ if(s) s.parts.push({kind:"tool", html:html}); }
+function appendErr(s, text){ if(s) s.parts.push({kind:"err", text:text}); }
+function renderStream(s){
+  if(!s || !s.body) return;
   var html="";
-  for(var i=0;i<streamParts.length;i++){
-    var p=streamParts[i];
+  for(var i=0;i<s.parts.length;i++){
+    var p=s.parts[i];
     if(p.kind==="text") html += mdToHtml(p.text);
     else if(p.kind==="thinking") html += thinkBlock(p.text);
     else if(p.kind==="tool") html += p.html;
     else if(p.kind==="err") html += errBlock(p.text);
     else if(p.kind==="raw") html += p.html;
   }
-  curBubble.innerHTML = html || "<span class='hint'>生成中…</span>";
-  scrollBottom();
+  s.body.innerHTML = html || "<span class='hint'>生成中…</span>";
+  if(s.key===activeKey) scrollBottom();
 }
-function onDone(v){
-  clearWatchdog();
-  if(v.conversation_id && !convId) convId = v.conversation_id;
+function onDone(v, s, isActive){
+  clearWatchdog(s);
+  var cid = v.conversation_id || s.convId || convId;
+  if(cid && !s.convId) s.convId = cid;
   if(v.parts && v.parts.length){
-    streamParts = v.parts.map(partToStream);
-    streamText = streamParts.filter(function(p){ return p.kind==="text"; }).map(function(p){ return p.text; }).join("");
-  } else if(streamText.trim()==="" && v.content){ appendText(v.content); }
-  if((!v.parts || !v.parts.length) && v.thinking && !streamThinking){ appendThinking(v.thinking); }
-  if(v.cancelled) streamParts.push({kind:"raw", html:"<div class='hint'>已停止生成（错误保留：已生成内容完整保留）</div>"});
-  if(v.usage){ var u=v.usage; streamParts.push({kind:"raw", html:"<div class='hint'>tokens: "+escapeHtml(String(u.total_tokens||"?"))+" · 用时 "+escapeHtml(String(u.duration_ms||"?"))+"ms</div>"}); }
-  if(streamParts.length===0) streamParts.push({kind:"raw", html:"<div class='hint'>（空回复）</div>"});
-  renderStream();
-  setGenerating(false);
-  setStatus(v.cancelled ? "已停止（内容已保留）" : "完成", v.cancelled ? "bad" : "good");
+    s.parts = v.parts.map(partToStream);
+    s.text = s.parts.filter(function(p){ return p.kind==="text"; }).map(function(p){ return p.text; }).join("");
+  } else if(s.text.trim()==="" && v.content){ appendText(s, v.content); }
+  if((!v.parts || !v.parts.length) && v.thinking && !s.thinking){ appendThinking(s, v.thinking); }
+  if(v.cancelled){ s.cancelled=true; s.parts.push({kind:"raw", html:"<div class='hint'>已停止生成（错误保留：已生成内容完整保留）</div>"}); }
+  if(v.usage){ var u=v.usage; s.parts.push({kind:"raw", html:"<div class='hint'>tokens: "+escapeHtml(String(u.total_tokens||"?"))+" · 用时 "+escapeHtml(String(u.duration_ms||"?"))+"ms</div>"}); }
+  if(s.parts.length===0) s.parts.push({kind:"raw", html:"<div class='hint'>（空回复）</div>"});
+  if(v.render_config) onRenderConfig(v.render_config);
+  s.done = true;
+  renderStream(s);
+  setGenerating(s, false);
+  if(isActive){
+    setStatus(v.cancelled ? "已停止（内容已保留）" : "完成", v.cancelled ? "bad" : "good");
+  }else{
+    /* 后台会话完成：仅状态栏提示，不抢焦点、不切换视图 */
+    setStatus("后台会话「"+convTitle(cid)+"」已"+(v.cancelled?"停止":"完成")+"生成（点击左侧切换查看，不抢焦点）· "+(apiBase||"同源"), "good");
+  }
   loadConversations();
 }
-function onStreamError(label, msg){
-  /* 错误保留：不清理 streamParts / streamText，已生成内容照常显示 */
-  appendErr(label+"："+msg); renderStream();
-  showError(label+"："+msg); setGenerating(false); clearWatchdog();
-  setStatus("生成失败（错误保留：已生成内容不丢弃）", "bad");
+function onStreamError(label, msg, s, isActive){
+  if(!s) s = getStream(activeKey||PENDING, true);
+  /* 错误保留：不清理 s.parts / s.text，已生成内容照常显示 */
+  appendErr(s, label+"："+msg); renderStream(s);
+  setGenerating(s, false); clearWatchdog(s);
+  if(isActive!==false){
+    showError(label+"："+msg, restart);
+    setStatus("生成失败（错误保留：已生成内容不丢弃）", "bad");
+  }else{
+    /* 后台会话出错：仅状态栏如实提示，不抢焦点 */
+    setStatus("后台会话「"+convTitle(s.convId)+"」生成出错："+msg+"（点击切换查看）", "bad");
+  }
 }
-function setGenerating(on){
-  generating=on;
-  document.getElementById("sendBtn").disabled=on;
-  document.getElementById("stopBtn").disabled=!on;
+function setGenerating(s, on){ if(!s) return; s.generating=on; if(s.key===activeKey) syncButtons(); }
+function syncButtons(){
+  var s = streams[activeKey];
+  var g = s ? !!s.generating : false;
+  document.getElementById("sendBtn").disabled=g;
+  document.getElementById("stopBtn").disabled=!g;
 }
-function startWatchdog(){ clearWatchdog(); streamWatchdog=setTimeout(function(){ if(generating) finalizeWithNote("未收到完成事件（可能断线），已保留当前内容"); }, 120000); }
-function clearWatchdog(){ if(streamWatchdog){ clearTimeout(streamWatchdog); streamWatchdog=null; } }
-function finalizeWithNote(note){
-  streamParts.push({kind:"raw", html:"<div class='hint'>"+escapeHtml(note)+"</div>"});
-  renderStream(); setGenerating(false); clearWatchdog(); setStatus(note, "bad");
+function startWatchdog(s){
+  clearWatchdog(s);
+  s.watchdog=setTimeout(function(){ if(s.generating) finalizeWithNote("未收到完成事件（可能断线），已保留当前内容", s); }, 120000);
+}
+function clearWatchdog(s){ if(s && s.watchdog){ clearTimeout(s.watchdog); s.watchdog=null; } }
+function finalizeWithNote(note, s){
+  if(!s) return;
+  s.parts.push({kind:"raw", html:"<div class='hint'>"+escapeHtml(note)+"</div>"});
+  renderStream(s); setGenerating(s, false); clearWatchdog(s);
+  if(s.key===activeKey) setStatus(note, "bad");
+}
+function attachStreamView(id){
+  var s = streams[id];
+  if(!s || !s.generating){ syncButtons(); return; }
+  var box = document.getElementById("messages");
+  if(s.aiNode && s.aiNode.parentNode!==box) box.appendChild(s.aiNode);
+  if(!s.body){ s.body=bubble("ai"); s.aiNode=s.body.parentNode; }
+  renderStream(s); syncButtons();
+}
+function buildChatPayload(text){
+  var p = {type:"chat", conversation_id:convId||"", content:text, model:curModel, attachments:[]};
+  var eff=document.getElementById("effortSelect");
+  var sp=document.getElementById("sysPromptSelect");
+  var st=document.getElementById("streamToggle");
+  if(eff && eff.value) p.effort = eff.value;
+  if(sp && sp.value) p.system_prompt = sp.value;
+  if(st) p.stream = !!st.checked;
+  return p;
 }
 
-/* 发送 + 停止 */
+/* 发送 + 停止（各会话独立流：可在会话 A 生成时于会话 B 再发一条，并行不串流） */
 function sendMessage(){
-  if(generating) return; /* 发送中禁用重复提交 */
   var inp=document.getElementById("input");
   var text=inp.value.trim();
   if(!text) return;
+  var key = convId || PENDING;
+  var s = getStream(key, true);
+  if(s.generating) return; /* 同一会话发送中禁用重复提交；其它会话可并行 */
   clearError();
-  bubble("user").innerHTML = mdToHtml(text);
+  s.parts=[]; s.text=""; s.thinking=""; s.done=false; s.cancelled=false;
+  s.convId=convId; s.lastText=text; s.startedAt=Date.now();
+  var ub=bubble("user"); s.userNode=ub.parentNode; ub.innerHTML=mdToHtml(text);
+  s.body=bubble("ai"); s.aiNode=s.body.parentNode;
+  if(activeKey!==key) activeKey=key;
+  renderStream(s); setGenerating(s, true); startWatchdog(s);
   inp.value="";
-  curBubble=bubble("ai");
-  streamParts=[]; streamText=""; streamThinking="";
-  setGenerating(true); startWatchdog();
-  var payload={type:"chat", conversation_id:convId||"", content:text, model:curModel, attachments:[]};
+  var payload = buildChatPayload(text);
   var prep = convId ? Promise.resolve(convId) : createConversation();
   prep.then(function(id){
     convId=id; payload.conversation_id=id;
+    if(key===PENDING) adoptPending(id); else s.convId=id;
     return waitForWs();
   }).then(function(){
     if(!wsSend(payload)) throw new Error("WebSocket /ws 未就绪，无法发送 chat");
     loadConversations();
-  }).catch(function(e){ onStreamError("发送失败", e.message||String(e)); });
+  }).catch(function(e){ onStreamError("发送失败", e.message||String(e), s, s.key===activeKey); });
 }
 function stopGeneration(){
-  if(!generating) return;
-  wsSend({type:"cancel", conversation_id:convId||""}); /* 真实 cancel 协议 */
+  var s = streams[activeKey];
+  if(!s || !s.generating) return;
+  wsSend({type:"cancel", conversation_id: s.convId||convId||""}); /* 真实 cancel 协议 */
   setStatus("已请求停止（等待后端 done，错误保留：已生成内容不丢弃）", "bad");
 }
 
@@ -691,15 +893,116 @@ function doTranslate(){
     .catch(function(e){ document.getElementById("trOut").innerHTML="<div class='errbox'>"+escapeHtml(e.message)+"</div>"; });
 }
 
+/* ===== 高级参数：从 /api/advanced/config 读取，失败如实显示、绝不伪造 ===== */
+function pickList(obj, keys){
+  for(var i=0;i<keys.length;i++){ var v=obj[keys[i]]; if(Array.isArray(v)) return v; }
+  return [];
+}
+function valueOf(x){
+  if(typeof x==="string") return x;
+  if(x && typeof x==="object") return String(x.id||x.value||x.name||x.key||"");
+  return String(x);
+}
+function labelOf(x){
+  if(typeof x==="string") return x;
+  if(x && typeof x==="object") return String(x.name||x.title||x.id||x.label||"选项");
+  return String(x);
+}
+function fillSelect(sel, values, current){
+  if(!sel) return;
+  sel.innerHTML="";
+  var def=document.createElement("option"); def.value=""; def.textContent="（默认）"; sel.appendChild(def);
+  (values||[]).forEach(function(x){ var o=document.createElement("option"); o.value=valueOf(x); o.textContent=labelOf(x); sel.appendChild(o); });
+  if(current) sel.value=String(current);
+}
+function setParamNote(text, kind){ var el=document.getElementById("paramNote"); if(el){ el.textContent=text; el.className="hint"+(kind?(" "+kind):""); } }
+function loadAdvancedConfig(){
+  setParamNote("正在读取 /api/advanced/config …", "");
+  return fetchJSON("/api/advanced/config").then(function(d){
+    advancedCfg = d || {};
+    var efforts = pickList(advancedCfg, ["effort_levels","efforts","reasoning_efforts","effort_options","effort"]);
+    fillSelect(document.getElementById("effortSelect"), efforts, advancedCfg.effort || advancedCfg.reasoning_effort || "");
+    var prompts = pickList(advancedCfg, ["system_prompts","prompts","system_prompt_options","system_prompt_presets","system_prompt"]);
+    fillSelect(document.getElementById("sysPromptSelect"), prompts, advancedCfg.system_prompt || advancedCfg.default_system_prompt || "");
+    var stEl=document.getElementById("streamToggle");
+    if(advancedCfg.stream!==undefined) stEl.checked=!!advancedCfg.stream;
+    else if(advancedCfg.streaming!==undefined) stEl.checked=!!advancedCfg.streaming;
+    setParamNote("参数读取自 /api/advanced/config（effort / 系统提示 / 流式随 chat 发送，以后端实际支持为准；未提供则保持默认）", "good");
+  }).catch(function(e){
+    setParamNote("读取 /api/advanced/config 失败："+e.message+"（未伪造参数，保持默认）", "bad");
+    showError("高级配置读取失败 /api/advanced/config："+e.message, loadAdvancedConfig);
+  });
+}
+
+/* ===== 消息导出：Markdown / JSON 两种格式，Blob 下载 ===== */
+function exportConversation(fmt){
+  if(!convId){ showError("请先选择或创建一个会话再导出", null); return; }
+  fetchJSON("/api/conversations/"+encodeURIComponent(convId)).then(function(c){
+    var msgs = (c && c.messages) || [];
+    var title = (c && (c.title||c.name)) || convId;
+    var out, mime, ext;
+    if(fmt==="md"){
+      out = "# "+title+NL+NL+"导出自 AGN WebUI "+UI_VERSION+" · "+new Date().toISOString()+NL+NL;
+      msgs.forEach(function(m){ out += "## "+(m.role==="user"?"我":"助手")+NL+NL+String(m.content!=null?m.content:"")+NL+NL; });
+      mime="text/markdown;charset=utf-8"; ext="md";
+    }else{
+      out = JSON.stringify({version:UI_VERSION, exported_at:new Date().toISOString(), conversation_id:convId, title:title, messages:msgs}, null, 2);
+      mime="application/json;charset=utf-8"; ext="json";
+    }
+    var blob = new Blob([out], {type:mime});
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href=url; a.download="agn-"+String(convId).replace(/[^a-zA-Z0-9_-]/g,"_")+"."+ext;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
+    setStatus("已导出 "+msgs.length+" 条消息（"+fmt.toUpperCase()+"）", "good");
+  }).catch(function(e){ fail("导出会话 GET /api/conversations/<id>", e, function(){ exportConversation(fmt); }); });
+}
+
+/* ===== 渲染配置 / 思考折叠 / 弹窗 ===== */
+function onRenderConfig(v){
+  if(!v) return;
+  var n = v.think_expand_lines;
+  if(n==null && v.data) n=v.data.think_expand_lines;
+  if(n==null && v.render_config) n=v.render_config.think_expand_lines;
+  if(typeof n==="number"){
+    THINK_TAIL_N=Math.max(0, Math.min(20, n));
+    var el=document.getElementById("thinkTailN"); if(el) el.value=THINK_TAIL_N;
+    var s=streams[activeKey]; if(s) renderStream(s);
+  }
+}
+function setThinkTailN(n){
+  var v=parseInt(n,10); if(isNaN(v)) v=5;
+  THINK_TAIL_N=Math.max(0, Math.min(20, v));
+  var el=document.getElementById("thinkTailN"); if(el) el.value=THINK_TAIL_N;
+  var s=streams[activeKey]; if(s) renderStream(s);
+}
+function closeAllModals(){
+  document.getElementById("connModal").classList.remove("show");
+  document.getElementById("settingsModal").classList.remove("show");
+}
+
 /* 初始化 */
 function bootstrap(){
   connectWs();
   checkHealth().catch(function(e){ fail("健康检查 /api/health", e); });
   loadConversations();
   loadModels();
+  loadAdvancedConfig();
+  setThinkTailN(THINK_TAIL_N);
+  syncButtons();
 }
-document.getElementById("input").addEventListener("keydown", function(e){
-  if(e.key==="Enter" && !e.shiftKey){ e.preventDefault(); sendMessage(); }
+/* 键盘快捷键：Enter 发送 / Shift+Enter 换行（默认行为）/ Ctrl(⌘)+K 聚焦搜索 / Esc 关闭弹窗 */
+document.addEventListener("keydown", function(e){
+  if(e.key==="Escape" || e.key==="Esc"){ closeAllModals(); return; }
+  if((e.ctrlKey||e.metaKey) && (e.key==="k"||e.key==="K")){
+    e.preventDefault();
+    var sc=document.getElementById("convSearch"); if(sc){ sc.focus(); sc.select(); }
+    return;
+  }
+  if(e.target && e.target.id==="input" && e.key==="Enter" && !e.shiftKey){
+    e.preventDefault(); sendMessage();
+  }
 });
 bootstrap();
 </script>

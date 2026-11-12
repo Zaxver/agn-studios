@@ -62,6 +62,15 @@ import 'tool_runtime.dart';
 import 'transformers.dart';
 import 'upstream_adapter.dart';
 import 'web_scraper.dart';
+// v1.4.30：并行对话的请求级状态隔离（Zone 优先读，回落 legacy 字段）。
+import 'llm_context.dart' show currentLlmContext;
+
+/// v1.4.30：并行对话时按 Zone 隔离 `bridge` 的 key。
+/// `streamChat` 入口原本 `this.bridge = ...` 写实例字段，多流并发时后发请求
+/// 会覆盖先发请求的桥接回调（工具调用被派发到错误的 WS 连接）。chat.dart 在
+/// `runZoned` 时把本请求的 bridge 放进 zoneValues，`_bridgeTool` 优先读取。
+/// 无 Zone 时行为与旧版逐字一致（G4「别修坏」）。
+const Object kBridgeZoneKey = #agnBridge;
 
 /// v1.4.1：安全取 config 嵌套 map——defaultConfig 的嵌套字面量推断为
 /// Map<String, Object>，const {} 为 Map<dynamic, dynamic>，直接
@@ -94,22 +103,53 @@ class LlmService {
   LlmService(this.store);
 
   final Store store;
-  /// v1.3.0：调试器等级（前端 chat 请求携带，工具调用按此提权）
-  /// normal=应用权限；shizuku/dhizuku=免 root 提权（App 侧执行）；root=su
-  String debugLevel = 'normal';
-  /// v1.4.0：前端环境快照（提示词变量 {{battery_level}}/{{device_info}} 等取值来源）
-  Map<String, dynamic> clientEnv = {};
-  /// v1.4.0：前端工作区/终端状态（未绑定/未配置时禁用对应工具）
-  bool workspaceBound = false;
-  bool terminalReady = false;
+
+  // v1.4.30 · 并行对话（P2 A-4）：以下 6 个请求级可变状态原本是实例字段，
+  // 后端 `unawaited(_handleChat(...))` 允许多流并发时会互相串（调试等级、
+  // 环境快照、工作区绑定、终端就绪、终端模式、终端回显）。改为
+  // 「私有 legacy 字段 + 同名 getter/setter」：getter 优先读
+  // `currentLlmContext()`（chat.dart 经 runWithLlmContext 放进 Zone，async 链路
+  // 自动传播），无 Zone 时回落 legacy → 单流旧行为逐字不变。
+  // llm.dart 内部 30+ 处**读取点无需改动**（同名 getter 自动生效），
+  // chat.dart 的赋值点走同名 setter 写 legacy，作为无 Zone 时的兜底。
+  String _debugLevel = 'normal';
+  /// v1.3.0：调试器等级；normal / shizuku / dhizuku / root（工具提权）。
+  String get debugLevel => currentLlmContext()?.debugLevel ?? _debugLevel;
+  set debugLevel(String v) => _debugLevel = v;
+
+  Map<String, dynamic> _clientEnv = <String, dynamic>{};
+  /// v1.4.0：前端环境快照（提示词变量 {{battery_level}} 等取值来源）。
+  Map<String, dynamic> get clientEnv =>
+      currentLlmContext()?.clientEnv ?? _clientEnv;
+  set clientEnv(Map<String, dynamic> v) => _clientEnv = v;
+
+  bool _workspaceBound = false;
+  /// v1.4.0：前端工作区绑定状态（未绑定时禁用对应工具）。
+  bool get workspaceBound =>
+      currentLlmContext()?.workspaceBound ?? _workspaceBound;
+  set workspaceBound(bool v) => _workspaceBound = v;
+
+  bool _terminalReady = false;
+  /// v1.4.0：终端就绪状态。
+  bool get terminalReady =>
+      currentLlmContext()?.terminalReady ?? _terminalReady;
+  set terminalReady(bool v) => _terminalReady = v;
+
   /// v1.4.0：原生能力桥接（后端工具 → 前端 MethodChannel 执行）。chat.dart 注入。
   Future<Map<String, dynamic>> Function(String tool, Map<String, dynamic> args)?
       bridge;
-  /// v1.4.8：终端回显（AI 执行的命令/输出 → 前端终端页显示）。chat.dart 注入。
-  void Function(String cmd, String output)? terminalLogger;
-  /// 终端模式：termux = AI 命令经 RUN_COMMAND 转发 Termux 执行；
-  /// builtin = 服务端进程内执行（工作区沙箱）。chat.dart 注入（config.terminal.mode）。
-  String terminalMode = 'builtin';
+  /// v1.4.8：终端回显（AI 执行命令/输出 → 前端终端页）。chat.dart 注入。
+  void Function(String cmd, String output)? _terminalLogger;
+  void Function(String cmd, String output)? get terminalLogger =>
+      currentLlmContext()?.terminalLogger ?? _terminalLogger;
+  set terminalLogger(void Function(String cmd, String output)? v) =>
+      _terminalLogger = v;
+
+  String _terminalMode = 'builtin';
+  /// 终端模式：termux = 转发 Termux；builtin = 服务端进程内执行。
+  String get terminalMode =>
+      currentLlmContext()?.terminalMode ?? _terminalMode;
+  set terminalMode(String v) => _terminalMode = v;
 
   /// v1.4.26 §3-A：工具执行统计与后台任务板（进程内单例，ApiAdvanced 读取）。
   /// 未配置 advanced 时统计照常累计、Hook 与沙箱为空 → 执行路径零回归。
@@ -2266,10 +2306,17 @@ class LlmService {
     }
   }
 
-  /// v1.4.0：桥接工具执行（发前端 MethodChannel，等待 bridge_result）
+  /// v1.4.0：桥接工具执行（发前端 MethodChannel，等待 bridge_result）。
+  /// v1.4.30：并行对话时优先取本请求 Zone 内的 bridge（见 kBridgeZoneKey），
+  /// 避免多流并发时后发请求覆盖先发请求的桥接回调；无 Zone 时读实例字段，
+  /// 旧单流行为不变。
   Future<Map<String, dynamic>> _bridgeTool(
       String tool, Map<String, dynamic> args) async {
-    final b = bridge;
+    final zoned = Zone.current[kBridgeZoneKey];
+    final b = zoned is Future<Map<String, dynamic>> Function(
+            String, Map<String, dynamic>)
+        ? zoned
+        : bridge;
     if (b == null) {
       return {'success': false, 'output': '原生桥接不可用（前端未连接 WS）'};
     }

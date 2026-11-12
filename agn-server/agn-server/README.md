@@ -1,6 +1,6 @@
 # AGN Server
 
-AGN Studios 后端服务（**v1.4.29**，Dart / shelf 编排 + **Rust `agn-core` 核心层（C ABI `.so`，经 `ffi` 加载）**）。
+AGN Studios 后端服务（**v1.4.30**，Dart / shelf 编排 + **Rust `agn-core` 核心层（C ABI `.so`，经 `ffi` 加载）**）。
 
 > **方案 B · rust + flutter**：Rust 只承担性能敏感 / 密码学 / 编码 / 流解析原语，跑在后端 isolate 热路径；Dart shelf 继续负责 REST / WS / SSE 编排。`.so` 由顶层 `agn-core/build.sh` 产出（linux-x64 放本服务同级目录、android arm64 放 `jniLibs`）；**`.so` 缺失 / ABI 不匹配 / 运行期异常一律自动降级为纯 Dart 实现，绝不阻断启动**。详见 `agn-core/README.md`。
 
@@ -88,9 +88,23 @@ lib/sub_agent.dart / memory_graph.dart / tool_pkg.dart   v1.4.28：Agent / 图�
 lib/http_proxy.dart / models_dev_catalog.dart            v1.4.28：代理 / 模型目录纯逻辑层
 lib/api_v1429.dart             v1.4.29：原生能力 REST 聚合层（能力矩阵 / 统一原语分派 / 探测归一化 / 健康自检）
 lib/native_capabilities.dart   v1.4.29：18 项诚实能力矩阵纯函数层（状态无「已完成」、implemented_on_device=0）
+lib/api_v1430.dart             v1.4.30：会话编排与创作 REST 聚合层（17 端点）
+lib/parallel_chat.dart         v1.4.30：并行生成任务表（并发上限 / 状态机 / 取消 / 僵尸清理）
+lib/llm_context.dart           v1.4.30：基于 Zone 的请求级状态隔离（async 自动传播）
+lib/group_chat.dart            v1.4.30：多角色群聊（@ 解析 / 三策略调度 / 独立历史）
+lib/card_generator.dart        v1.4.30：角色卡结构化 prompt / 解析 / 校验（不接真上游）
 ```
 
 > Rust 源码在仓库根 `agn-core/`（不在本 Dart 包内）；`pubspec.yaml` 仅需 `ffi: ^2.1.3`。Rust QR 编码器见 `agn-core/src/qr.rs`（零依赖，`agn_qr_matrix` C ABI）；v1.4.29 原生原语见 `agn-core/src/native_ui.rs` / `native_exec.rs`（统一 `agn_native_dispatch` C ABI）。
+
+## v1.4.30 新增（自动推进第 3 批：会话编排与创作能力）
+
+- **并行对话真可用（P2 A-4）**：`parallel_chat.dart` 会话级生成任务表 + `llm_context.dart` Zone 隔离；`llm.dart` 6 个请求级字段改为「私有 legacy + getter 读 Zone」，并新增 `kBridgeZoneKey` 隔离 `bridge`，修掉 `LlmService` 单例多流并发互相串状态的真实缺陷；`chat.dart` 接入 tryAcquire / `runZoned + runWithLlmContext` / 双保险 `isCancelled` / finally finish-release，超限时经 `status` 事件如实告知，原有 `_cancelByConv` 完全保留。
+- **群聊 / 角色卡（A-8 / A-9）**：`group_chat.dart` @ 提及解析 + roundRobin/mentionFirst/random（seed 可复现）+ 每房间独立历史；`card_generator.dart` 结构化 prompt / 围栏与夹杂文字解析 / 必填校验；**`upstream_called=false`，AI 真生成需上游 Key，不伪造内容**。
+- **代码 Diff（A-6）**：`agn-core/src/diff.rs` 3 个 Rust 原语经统一 `agn_native_dispatch` 分派（op 11 → 14），`/api/code/diff` 转发；`.so` 缺失 / 原语报错一律 503 + `engine:'dart-fallback'`。
+- **17 条 REST**（`/api/parallel/*` 5、`/api/group/*` 7、`/api/card/*` 3、`/api/code/diff`、`/api/v1430/render/config`、`/api/v1430/health`），全部注册在 `/api/` 通配 mount 之前；`/api/parallel/config` 支持并发上限热调（1..8，越界如实拒绝）。
+- **渲染配置与 WebUI**：`/api/v1430/render/config` 供前端 `RenderConfig.fromMap` 真生效（独立路径，与 v1.4.28 的 `/api/render/config` 并存、零覆盖）；`web_ui_v2.dart` 深度体验（并行流式按 convId 隔离 / 会话搜索 / 模型参数 / 导出 / 快捷键 / 重试重连 / 思考尾部折叠），附件继续如实禁用。
+- 回归：后端 `dart analyze` 0 issue、`dart test` **896 通过 / 1 skip**（新增并行 51 + 群聊角色卡 85）；前端 `flutter test` **292/292**（新增渲染配置 70）；Rust / AOT 冒烟 / APK / 源码包 / 自动推送数据见《AGN-交接说明.md》「三一」节。`smoke_v1429.py` 旧回归项全部保留。
 
 ## v1.4.29 新增（自动推进第 2 批：原生能力平台通道骨架 + Rust 重能力渐进）
 

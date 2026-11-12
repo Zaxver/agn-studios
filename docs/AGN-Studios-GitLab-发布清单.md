@@ -62,6 +62,9 @@
 | **v1.4.27** | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.27) | `agn-shell-v1.4.27.apk` | 79.3 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/388466530/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/388466749/download) |
 | **v1.4.28** | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.28) | `agn-shell-v1.4.28.apk` | 80.1 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/388663645/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/388663731/download) |
 | **v1.4.29** | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.29) | `agn-shell-v1.4.29.apk` | 80.3 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/389184110/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/389184267/download) |
+| **v1.4.30** | __RELEASE_LINK__ | `agn-shell-v1.4.30.apk` | 84.8 MB | __ASSET_LINKS__ |
+
+__V1430_VERIFY__
 
 **核验结果（2026-11-12 推送后，v1.4.29）**：tags **28** 个、Releases **28** 个（v1.1.0 … v1.4.29）；推送前远端为 27 / 27、无 `v1.4.29`、main HEAD `05422c1`。`sync` 提交 **`be16037`**（`05422c1 → be16037`，**39 文件变更 / 6749 insertions / 28 deletions**：`agn-core/src/native_ui.rs` + `native_exec.rs` + `lib.rs` 统一分派接线、后端 `api_v1429.dart` / `native_capabilities.dart` + 测试、前端 4 文件 + 测试、`NativeCapabilities.kt`、`tools/smoke_v1429.py` / `pack_source_v1429.py`、全部文档与根 README）。`v1.4.29` tag 基于本版真实源码提交 `be16037`；Release `AGN Studios v1.4.29` 的 4 条 Assets 链接（APK `389184110` / 源码 zip `389184267` × 浏览器 / API）均已创建并可解析。源码包 `AGN-source-v1.4.29.zip` 共 252 文件 / 1.99 MB，含 `agn-core/src/native_ui.rs` 与 `native_exec.rs` 及全部 v1.4.29 新文件，无真实 `data/`。文档二次 sync 后 main HEAD 以仓库 `git log -1` 为准。
 
