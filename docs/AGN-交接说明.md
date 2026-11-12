@@ -73,9 +73,9 @@
 
 > **如实标注**：本版交付的是「并行对话 / 群聊 / 角色卡结构化层 / 代码 Diff / 渲染配置真生效 / WebUI 深度体验」这 6 项**纯软件能力**，均可在构建环境完整验证。**仍未实施**（非遗漏、按分期）：OAuth 账号态（WebView 授权 + token 刷新）、SSH/SFTP 工作区（dartssh2）、内置浏览器 Agent 化（WebView）、自定义 JS 搜索（QuickJS/JNI）、Material 3 动态取色（平台通道）、以及 18 项系统级真执行（无障碍点击 / MediaProjection 截屏 / proot 真跑 / 本地 GGUF 推理 / Shizuku ADB / 前台服务 / 悬浮窗 / PTY 多会话 / 可视化工作流 UI 执行引擎 / Room-ObjectBox 事务迁移）——这些需真机 + 用户授权或后续期。在线市场、TTS/STT 及一切发声、虚拟形象继续永久排除 / 暂缓。
 
-### 三一·五 GitLab 自动推送与远端核验
+### 三一·五 GitLab 自动推送与远端核验（2026-11-12）
 
-__PUSH_SECTION__
+> 按用户「以后也自动推送」固化流程，本版执行 `tools/agn_gitlab_push.py publish 1.4.30`：`sync`（Dart 双工程 + `agn-core/` Rust crate + 三份规划/交接文档 + `tools/` 全部脚本 → commit → push main）→ 上传 `agn-shell-v1.4.30.apk`（84.8 MB）与 `AGN-source-v1.4.30.zip`（265 文件 / 2.06 MB）到 generic package `v1.4.30` → 创建 `v1.4.30` tag 与 Release（4 条 Assets 链接）。凭据沿用用户 2026-11-12 重新签发的 token（`~/.agn_gitlab_token`，权限 600，运行时注入、不写入 `.git/config`、不出现在任何交付物中）。**远端核验（发布后实测）**：tags **29**、Releases **29**（v1.1.0 … v1.4.30），推送前为 28 / 28、main HEAD `148ea8a`；`sync` 提交 **`282b534`**（`148ea8a → 282b534`，44 文件变更 / 7161 insertions / 215 deletions：`agn-core/src/diff.rs` + `lib.rs` 统一分派接线、后端 6 个新 lib 文件 + 2 组测试、前端 4 组件 + 1 测试、`web_ui_v2.dart`、`tools/smoke_v1430.py` / `pack_source_v1430.py`、全部文档与根 README）；`v1.4.30` tag 基于真实源码提交 `282b534`；Release `AGN Studios v1.4.30` 的 4 条 Assets 链接（APK `389960879` / 源码 zip `389961139` × 浏览器 / API）均已创建，并经 GitLab packages API 核对两个 `file_id` 真实存在且命中 Release。收尾文档回填后执行二次 `sync`，远端 `docs/` 4 份文档无占位符；二次 sync 后 main HEAD 以仓库 `git log -1` 为准。
 
 ---
 
