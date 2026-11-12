@@ -156,6 +156,6 @@ class GroupChatRegistry {
         'ok': true,
         'total': _rooms.length,
         'rooms': _rooms.values.map((r) => r.toJson()).toList(),
-        'version': '1.4.31',
+        'version': '1.4.32',
       };
 }

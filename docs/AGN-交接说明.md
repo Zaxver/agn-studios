@@ -1,6 +1,6 @@
 # AGN Studios — 项目交付包（Handoff）
 
-**版本：v1.4.31 ｜ 交接日期：2026-11-13 ｜ 平台：Android (arm64) + 服务端全平台**
+**版本：v1.4.32 ｜ 交接日期：2026-11-13 ｜ 平台：Android (arm64) + 服务端全平台**
 **技术栈：Flutter (Dart) 客户端 + Dart/shelf 编排后端 + Rust (`agn-core`) 核心层（方案 B：FFI/C ABI）**
 
 ---
@@ -28,6 +28,57 @@
 - **截至 v1.4.23：GitLab 22 个 tag、22 个 Release**（v1.1.0 … v1.4.23）；v1.4.24 起为 23 / 23，见「二五」节；每个版本 Assets 同时附 APK 与源码 zip 的浏览器链接 + API 链接。清单见 `/workspace/AGN-Studios-GitLab-发布清单.md`。
 - **截至 v1.4.25：GitLab 24 个 tag、24 个 Release**（v1.1.0 … v1.4.25），见「二六」节。
 - **如实标注**：v1.4.13~v1.4.21 这 9 个 tag 均基于 main HEAD `fca9368`（v1.4.21 源码快照），因本地未留存中间源码提交，**其精确源码以对应 Release 的 `AGN-source-vX.Y.Z.zip` 为准**；v1.4.22 起 tag 基于真实源码提交 `6d86f8d`，与该版源码一致。
+
+---
+
+## 三三、v1.4.32 变更记录（真机侧先行 · 先尝试，不行则留待真机测试）
+
+> **用户指令**：「先尝试，如实在不行就放着我稍后测试」。本版对 v1.4.31 列出的「v1.4.32+ 仍待（需真机 / 授权 / 平台通道 / 联网）」逐项尝试，能真跑通的真跑通，跑不通的如实放下并产出《AGN-待真机测试清单.md》。方案 B（**rust + flutter**）不变；广播局域网、WebUI、既有主循环与全部旧端点零回归；真实 `data/` 全程未触碰。
+
+### 三三·一 两项「需真机」误判的修正（本版最大成果）
+
+v1.4.31 把若干**跑在后端（linux-x64 AOT）**的能力按 Android 端 UI/平台通道理解，误列为需真机。本版复核后真跑通：
+
+| 项 | 修正依据 | 真验证结果 |
+|---|---|---|
+| 真实 SSH/SFTP 传输 | `agn-server` 跑在 linux-x64 AOT，`dartssh2` 是纯 Dart，不需要 Android 真机 | 真实 OpenSSH `sshd` + 公钥认证，exec 拿真实 exit code，SFTP 7 个 op 全往返；集成测试 **7/7**、AOT 冒烟 REST 接线通过 |
+| OAuth2 token 端点真交换 | 本质是后端到 provider 的一次普通 HTTPS POST，与 WebView UI 无关 | 真实 `HttpClient` + 本地真实 HTTP provider（授权码 / refresh 两 grant）单测 **9/9**；AOT 冒烟真交换通过 |
+
+**仍需真机的只是 UI / 平台通道部分**：WebView 授权页、浏览器真渲染与交互、QuickJS-JNI 完整引擎、Android 12+ 壁纸动态取色、18 项系统级真执行。
+
+### 三三·二 本版交付清单
+
+| 项 | 交付 | 状态 |
+|---|---|---|
+| 真实 SSH/SFTP 传输 | `ssh_transport.dart`（dartssh2 4.1.0，公钥/密码认证、会话注册表、7 个 SFTP op、白名单、路径边界、主机指纹可选校验）+ `api_v1432.dart` REST | ✅ 真跑通，可离线完整验证 |
+| OAuth token 真交换 | `oauth_exchange.dart`（`dart:io HttpClient` 零新增依赖、固定 `Content-Length`、明文绝不回显）+ 2 条 REST | ✅ 真跑通 |
+| **真实安全缺陷修复** | 真执行后暴露 v1.4.31 `normalizeRemotePath` 会把 `base/../../etc/passwd` 折叠成 `/etc/passwd` 仍返回 ok:true，**曾真的读到系统文件**；补 `sshPathWithinRoot` 前缀校验 + SFTP realpath 二次校验 | ✅ 单测 + 集成测试钉死回归 |
+| C6 参照基线切换 | 弃用 RikkaHub 2.5.6 旧快照 → `AAswordman/Operit` v1.12.2（main `7a39941bad80`）+ Operit 2（Rust + Flutter）方向对齐；`AGN-C6-Operit-当前版复比.md` | ✅ 联网只读采集完成 |
+| Android 12+ 动态取色 | `DynamicColorChannel.kt`（WallpaperColors 读 seed，失败如实回落）+ `dynamic_color_service.dart`（回落 + `hct_exact=false`） | 🔶 编译验证，真机行为待测（T1） |
+| QuickJS-JNI 地基 | `tools/build_quickjs_groundwork.py`：NDK 28 交叉编译 arm64 `.so` 1,183,744 B（6 个 `JS_*` C API 导出）+ linux 版真实 C 调用 `JS_Eval` 求值 **43** | 🔶 地基已备，JNI 桥未接（T4） |
+| 待真机测试清单 | `AGN-待真机测试清单.md`：T1~T5 每项「已做到哪一步 / 真机怎么测 / 预期 / 失败判定」 | ✅ 交付 |
+
+**如实标注（T2 / T3 尝试后放下）**：WebView 真 OAuth 授权页与浏览器 WebView 真渲染/交互**本版未实现** —— 无真机无法验证渲染与回调，`webview_flutter 4.14.1` 也未引入（避免给 APK 加未验证依赖、遵守「别修坏」）。QuickJS 只到可复现地基，**刻意不把未接桥的 `.so` 打进 APK**。详见待真机测试清单，绝不冒充完成。
+
+### 三三·三 全量验收（真实 `data/` 全程未触碰）
+
+| 检查 | 结果 |
+|---|---|
+| Rust `cargo test --release` | **219 通过 / 0 failed**（`agn-core` 1.4.32，零外部 crate 不变） |
+| Rust `cargo clippy --all-targets --release -- -D warnings` | **0 warning，exit=0** |
+| C ABI smoke（真实 C 程序链接 `.so`） | **45 项全 PASS**；17 个 `agn_*` 符号；双平台 `.so` 重建（linux 611,672 B / android 566,800 B） |
+| 后端 `dart analyze` / `dart test` | **No issues found** / **943 通过 / 8 skip**（v1.4.31 为 923/1skip；新增 19 条单测，SSH 集成测试默认 skip、带 `AGN_SSH_TEST_KEY` 时 7/7） |
+| 前端 `flutter analyze` / `flutter test` | 0 error / 0 warning（263 info 级 lint）/ **297/297**（v1.4.31 为 292，新增 5） |
+| AOT 冒烟 `tools/smoke_v1432.py` | **142/142 通过**（保留全部 v1.4.31 旧回归 + 13 项 v1432 新端点 + 3 项降级；含真实 HTTP OAuth 交换） |
+| AOT 二进制 | `dart compile exe` 成功，**13 MB**（因 dartssh2/pointycastle 依赖增大），linux-x64 |
+| APK | `agn-shell-v1.4.32.apk` **90.1 MB（86 MiB）**，`versionCode=40 / versionName=1.4.32`，arm64 `libagn_core.so` 打入，Kotlin 新通道编译通过 |
+| 源码包 | `AGN-source-v1.4.32.zip` **279 文件 / 2.14 MB**，含全部 v1432 新文件，无真实 `data/` |
+| QuickJS 地基 | arm64 `.so` 6 个关键符号导出 + linux 版 `JS_Eval` 真求值 43，`build_quickjs_groundwork.py` 可复现 |
+| 真实 `data/` | 全程临时目录；SSH 工作区根在 `/tmp/agn_v1432_ws`，OpenSSH 配置在 `/tmp` 与 `/root/agn_ssh_test`，未触碰项目真实 `data/` |
+
+### 三三·四 GitLab 自动推送与远端核验
+
+__V1432_PUSH__
 
 ---
 

@@ -226,7 +226,8 @@ def sync_source():
     os.makedirs(docs, exist_ok=True)
     for name in ("AGN-交接说明.md", "AGN-下一步规划-深度思考与Todolist.md",
                  "AGN-AI自动测试提示词.md", "AGN-Mock服务端-使用说明.md",
-                 "AGN-路线转向-完整待办清单.md"):
+                 "AGN-路线转向-完整待办清单.md",
+                 "AGN-C6-Operit-当前版复比.md", "AGN-待真机测试清单.md"):
         p = os.path.join(HANDOFF, name)
         if os.path.exists(p):
             shutil.copy2(p, os.path.join(docs, name))

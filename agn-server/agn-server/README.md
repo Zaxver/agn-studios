@@ -97,6 +97,14 @@ lib/card_generator.dart        v1.4.30：角色卡结构化 prompt / 解析 / �
 
 > Rust 源码在仓库根 `agn-core/`（不在本 Dart 包内）；`pubspec.yaml` 仅需 `ffi: ^2.1.3`。Rust QR 编码器见 `agn-core/src/qr.rs`（零依赖，`agn_qr_matrix` C ABI）；v1.4.29 原生原语见 `agn-core/src/native_ui.rs` / `native_exec.rs`（统一 `agn_native_dispatch` C ABI）。
 
+## v1.4.32 新增（真机侧先行）
+
+- **真实 SSH/SFTP 传输**：`ssh_transport.dart` 引入纯 Dart `dartssh2 4.1.0`，真实 TCP + 公钥/密码认证 + 真实 SFTP 子系统；`api_v1432.dart` 新增 6 条 REST（`/api/v1432/health`、`/ssh/sessions`、`/ssh/connect`、`/ssh/exec`、`/ssh/sftp`、`/ssh/disconnect`）。后端跑在 linux-x64 AOT，**无需 Android 真机**；无服务端 / 认证失败一律如实 `ok:false`，绝不注册假会话。
+- **真实 OAuth2 token 交换**：`oauth_exchange.dart` 用 `dart:io HttpClient` 发固定 `Content-Length` 的 form POST，真实解析响应并复用 v1.4.31 `parseTokenResponse` / `publicTokenResponse`；端点 `POST /api/v1432/oauth/token`、`/api/v1432/oauth/refresh`。**明文 access/refresh token 与 client_secret 绝不回显**；WebView 授权页 UI 仍需真机。
+- **真实安全缺陷修复**：v1.4.31 `normalizeRemotePath` 对 `base/../../etc/passwd` 折叠后仍返回 `ok:true`，真执行时会真的读到系统文件；本版补 `sshPathWithinRoot` 根目录前缀校验 + SFTP `realpath` 二次校验（防符号链接穿越），单测与真连集成测试均钉死回归。
+- **如实边界**：本层是真传输，与 v1.4.31 `/api/workspace/ssh/*` 纯数据层（connect 仍如实 503）完全隔离，**旧路由零改动**；WebView 授权页 / 浏览器真渲染 / QuickJS-JNI / 壁纸动态取色真机行为仍未完成（G7）。
+- **回归**：`dart analyze` 0 issue / `dart test` **943 通过 / 8 skip**；AOT 冒烟 `smoke_v1432.py` **142/142**；全部旧端点与降级断言保留。
+
 ## v1.4.31 新增（自动推进第 4 批：软件侧收口）
 
 - **21 条 REST**（`api_v1431.dart`）：OAuth2 账号态 7 条、SSH/SFTP 工作区 8 条、浏览器 Agent 3 条、角色卡真上游 1 条、M3 取色 2 条、JS 子集 3 条（另加 `/api/v1431/health` 聚合自检），全部注册在 `/api/` 通配 mount 之前。

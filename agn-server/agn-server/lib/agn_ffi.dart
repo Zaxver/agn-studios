@@ -589,7 +589,7 @@ Map<String, dynamic> _dartSseCollect(String sse) {
 Map<String, dynamic> _dartHealth() => <String, dynamic>{
       'ok': true,
       'engine': 'dart-fallback',
-      'version': '1.4.31',
+      'version': '1.4.32',
       'abi': 0,
       'capabilities': const <String>[
         'token_estimate',

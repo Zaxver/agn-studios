@@ -22,6 +22,7 @@ import 'package:agn_server/api_v1428.dart';
 import 'package:agn_server/api_v1429.dart';
 import 'package:agn_server/api_v1430.dart';
 import 'package:agn_server/api_v1431.dart';
+import 'package:agn_server/api_v1432.dart';
 import 'package:agn_server/cloud_sync.dart';
 import 'package:agn_server/chat.dart';
 import 'package:agn_server/gateway.dart';
@@ -115,9 +116,14 @@ class AgnServer {
     ApiV1430(store, registry: chat.registry, llm: chat.llm).register(root);
     // v1.4.30：第 3 期第 2 批「软件侧收口」——OAuth2 账号态 / SSH-SFTP 工作区 /
     // 浏览器 Agent 数据层 / 角色卡真上游生成 / Material 3 取色算法 / Rust JS 子集
-    // 搜索原语。全部为无需真机、可离线完整验证的软件能力；真授权页 / 真传输 /
-    // WebView 渲染 / QuickJS-JNI / 壁纸动态取色仍如实留待设备或后续期（G7）。
+    // 搜索原语。全部为无需真机、可离线完整验证的软件能力；真授权页 UI /
+    // WebView 渲染 / QuickJS-JNI / 壁纸动态取色仍如实留待设备（G7）。
+    // v1.4.32 口径修正：真 SSH 传输与 token 端点真交换无需真机，已下挂 ApiV1432。
     ApiV1431(llm: chat.llm).register(root);
+    // v1.4.32：真实 SSH/SFTP 传输（dartssh2，纯 Dart；后端跑在 linux-x64 AOT，
+    // 无需 Android 真机）。端点统一在 /api/v1432/ 下，与 v1.4.31 数据层隔离，
+    // 无服务端 / 认证失败一律如实失败，绝不伪造已连接。
+    ApiV1432().register(root);
     // v1.4.27：Rust 核心层状态/基准 + 局域网状态（精确路由须在 /api/ 通配 mount 前）
     root.get('/api/rust', _rustStatus);
     root.post('/api/rust/bench', _rustBench);
@@ -257,7 +263,7 @@ class AgnServer {
   static shelf.Response _rustStatus(Request req) => _jsonResponse(
       <String, dynamic>{
         'ok': true,
-        'version': '1.4.31',
+        'version': '1.4.32',
         'core': AgnCore.instance.status(),
         'health': AgnCore.instance.health(),
       });
@@ -309,7 +315,7 @@ class AgnServer {
   static shelf.Response _agnDiscovery(Store store) =>
       _jsonResponse(<String, dynamic>{
         'service': 'agn-server',
-        'version': '1.4.31',
+        'version': '1.4.32',
         'port': _boundPort,
         'host': _boundHost,
         'loopback_only': _boundLoopback,

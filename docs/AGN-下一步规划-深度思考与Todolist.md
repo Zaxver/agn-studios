@@ -400,7 +400,9 @@ Rust `cargo test` **202/202**、`cargo clippy --all-targets --release -- -D warn
 
 **v1.4.31 已收口软件侧（无需真机、可离线完整验证）**：OAuth2 账号态、SSH/SFTP 工作区数据层、浏览器 Agent 数据层、自定义 JS 搜索（Rust 子集原语）、Material 3 取色算法、角色卡真上游生成、C5 文档口径修正 —— 详见《AGN-交接说明.md》「三二」节，全量验收 Rust 219/219 + 后端 923/1skip + 前端 292/292 + AOT 冒烟 127/127。
 
-**仍待 v1.4.32+（需真机 / 授权 / 平台通道 / 联网，非遗漏）**：WebView 真 OAuth 授权页、dartssh2 真 SSH/SFTP 传输、浏览器 WebView 真渲染与 Agent 交互、QuickJS-JNI 完整 JS 引擎、Android 12+ 壁纸动态取色、C6 参照基线切 Operit 当前版；以及 18 项系统级真执行。**🔴 永久排除边界（在线市场 / TTS-STT 及一切发声 / 虚拟形象暂缓）继续生效。**
+**v1.4.32 已收口（真机侧先行，用户「先尝试，如实在不行就放着我稍后测试」）**：修正两项「需真机」误判 —— 真实 SSH/SFTP 传输（`dartssh2` 纯 Dart，真实 OpenSSH sshd 端到端 7/7）与 OAuth2 token 端点真交换（真实 `HttpClient`，本地真实 HTTP provider 9/9）**均无需 Android 真机**，已真跑通；顺带修掉 `../../etc/passwd` 真实路径穿越缺陷与 chunked→固定 `Content-Length` 兼容问题。C6 参照基线切到 Operit 当前版 v1.12.2（main `7a39941bad80`）并纳入 Operit 2（Rust + Flutter）。Android 12+ 动态取色 Kotlin 通道 + Dart 回落编译验证、QuickJS NDK 交叉编译地基（arm64 `.so` + linux 真求值 43）已交付。详见《AGN-交接说明.md》「三三」节与《AGN-待真机测试清单.md》。全量验收 Rust 219/219 + 后端 943/8skip + 前端 297/297 + AOT 冒烟 142/142 + APK 90.1 MB（versionCode=40）+ 源码包 279 文件 / 2.14 MB。
+
+**仍待真机 / 授权（非遗漏，按分期如实留待）**：WebView 真 OAuth 授权页 UI（T2，**本版未实现**）、浏览器 WebView 真渲染与 Agent 交互（T3，**本版未实现**）、QuickJS-JNI 完整引擎（T4，地基已备、JNI 桥未接）、Android 12+ 壁纸动态取色真机有效性（T1，通道已编译）、18 项系统级真执行（T5）。**🔴 永久排除边界（在线市场 / TTS-STT 及一切发声 / 虚拟形象暂缓）继续生效。**
 
 ---
 

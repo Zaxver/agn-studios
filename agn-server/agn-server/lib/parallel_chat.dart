@@ -125,7 +125,7 @@ class ParallelChatRegistry {
       'cancelling': count(ParallelTaskState.cancelling),
       'done': count(ParallelTaskState.done),
       'failed': count(ParallelTaskState.failed),
-      'version': '1.4.31',
+      'version': '1.4.32',
       'tasks': tasks.map((t) => t.toJson()).toList(),
     };
   }

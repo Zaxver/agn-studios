@@ -132,7 +132,7 @@
 | C3 | 后台任务通知 | `taskBoard.start()/finish()` 只登记统计 | 消费 `pendingNotifications()`（与 P2-20 合并） |
 | C4 | 记忆图谱 / 工具测试器 / QR / 自动记忆候选 | 图谱与 tester 零命中；QR 仅文本串；`extractMemoryCandidates()` 未接主循环 | 分别按 P2-13 / P2-12 / P2-10 / 主循环接线收口 |
 | C5 | 文档 ✅ 口径 | 规划文档把「承载页/配置层」标为 ✅ | 改为「配置层已交付，未接入 Agent 循环」；呼应核实文件 §5「避免假开关复归」 |
-| C6 | 参照基线 | 锁 RikkaHub 2.5.6 旧快照 | 切到 Operit 当前版并持续跟踪，作为「模仿 + 优化」的对标基准 |
+| C6 | 参照基线 | ✅ **v1.4.32 已切换**：弃用 RikkaHub 2.5.6 旧快照，锁 `AAswordman/Operit` 当前版 v1.12.2（main `7a39941bad80`，2026-11-13 采集），并纳入 Operit 2（Rust + Flutter）做方向对齐 | 见 `AGN-C6-Operit-当前版复比.md`；后续每版只读重查上游 Release / main HEAD 持续刷新，不 clone、不复制上游源码（LGPL-3.0） |
 
 ---
 
@@ -260,6 +260,18 @@
 - **v1.4.31 已收口「无需真机、可离线完整验证」的软件侧部分**：A-2 OAuth2 账号态（PKCE / token 生命周期 / 状态机）、A-5 SSH/SFTP 工作区（目标解析 / 路径穿越防护 / 命令白名单 / 状态机）、A-7 浏览器 Agent 数据层（URL 规范化 / 元数据静态抽取 / 动作校验）、A-9 角色卡**真上游生成**（真的调用 LlmService，无 Key 如实失败）、A-15 自定义 JS 搜索（Rust `agn-core` JS **子集** 3 原语，ops 14 → 17）、A-16 Material 3 取色（纯 Dart tonal palette / 角色组装算法）、C5 文档口径修正。**真执行边界一律如实标注，绝不冒充完成**。
 - **v1.4.32+ 仍待（需真机 / 授权 / 平台通道 / 联网）**：WebView 真 OAuth 授权页与 token 端点真交换、dartssh2 真实 SSH/SFTP 传输、浏览器 WebView 真渲染与 Agent 交互、QuickJS-JNI 完整 JS 引擎、Android 12+ 壁纸动态取色、C6 参照基线切 Operit 当前版（需联网拉上游仓库做差异复比），以及 18 项系统级真执行。这些项**非遗漏、按分期如实留待后续**。
 - **🔴 永久排除边界**：在线市场 / 在线商店 / 生态分发 / 第三方扩展在线安装浏览；TTS/STT 及一切发声（整个应用完全静音）；虚拟形象（暂缓）。继续生效。
+
+### v1.4.32 变更（用户「先尝试，如实在不行就放着我稍后测试」）
+
+**两项「需真机」误判已修正并真跑通**：① 真实 SSH/SFTP 传输 —— 后端跑在 linux-x64 AOT、`dartssh2` 纯 Dart，**无需 Android 真机**；真实 OpenSSH `sshd` 公钥认证 + exec + 7 个 SFTP op，集成测试 **7/7**。② OAuth2 token 端点真交换 —— 本质是后端普通 HTTP POST，真实 `HttpClient` + 本地真实 HTTP provider，单测 **9/9**。顺带修掉两个真实缺陷：`../../etc/passwd` 路径穿越（`sshPathWithinRoot` 前缀校验 + SFTP realpath 二次校验）、chunked → 固定 `Content-Length` 兼容。
+
+**C6 已切基线**：RikkaHub 2.5.6 旧快照 → `AAswordman/Operit` v1.12.2（main `7a39941bad80`，2026-11-13 采集）+ Operit 2（Rust + Flutter）方向对齐；见 `AGN-C6-Operit-当前版复比.md`。
+
+**真机侧尝试后如实放下**：Android 12+ 动态取色 Kotlin 通道 + Dart 回落（Gradle 编译验证，真机行为待测 T1）、QuickJS NDK 交叉编译地基（arm64 `.so` 1.2 MB + linux 真求值 43，JNI 桥未接 T4）；WebView 真 OAuth 授权页（T2）与浏览器 WebView 真渲染/交互（T3）**本版未实现**。详见《AGN-待真机测试清单.md》。永久排除边界继续生效。
+
+### 全量验收（v1.4.32）
+
+Rust `cargo test` **219/219** + clippy 0 warning + C ABI smoke **45 项全 PASS** + `build.sh` exit=0（17 个 `agn_*` 符号、双平台 `.so` 重建）；后端 `dart analyze` 0 issue / `dart test` **943 通过 / 8 skip**；前端 `flutter analyze` 0 error/0 warning（263 info）/ `flutter test` **297/297**；AOT 冒烟 `smoke_v1432.py` **142/142**（含真实 HTTP OAuth 交换）；AOT 二进制 13 MB；APK **90.1 MB**，`versionCode=40 / versionName=1.4.32`，arm64 `.so` 打入；源码包 **279 文件 / 2.14 MB**；QuickJS 地基 arm64 6 符号 + linux 求值 43。真实 `data/` 全程未触碰。
 
 ### 全量验收（v1.4.31）
 

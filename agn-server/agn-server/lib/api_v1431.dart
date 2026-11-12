@@ -8,9 +8,11 @@
 //  - A-15 自定义 JS 搜索（Rust agn-core 3 个 JS 子集原语，统一 C ABI）
 //  - A-16 Material 3 取色（纯 Dart tonal palette / 角色组装近似算法）
 //
-// G7 如实边界：WebView 真授权页、真实 SSH 传输、浏览器真渲染/交互、
-// QuickJS-JNI、Android 12+ 壁纸动态取色均需设备 / 网络 / 新依赖 / 平台通道，
-// 本版只交付数据层 / 算法层 / 状态机，相关字段恒为 false 且不冒充完成。
+// G7 如实边界（v1.4.32 口径修正）：WebView 真授权页、浏览器真渲染/交互、
+// QuickJS-JNI 完整引擎、Android 12+ 壁纸动态取色仍需设备 / 平台通道；
+// 「真实 SSH/SFTP 传输」与「token 端点真交换」经复核**不需要 Android 真机**
+// （agn-server 跑在 linux-x64 AOT），已由 v1.4.32 的 ssh_transport.dart /
+// oauth_exchange.dart 真跑通。本版本身仍只交付数据层 / 算法层 / 状态机。
 // 精确路由注册在 bootstrap 的 `/api/` 通配 mount 之前，不改变任何旧端点。
 library;
 
@@ -55,7 +57,7 @@ class ApiV1431 {
   final OAuthAccountRegistry _oauth = OAuthAccountRegistry();
   final SshWorkspaceRegistry _ssh = SshWorkspaceRegistry();
 
-  static const String _version = '1.4.31';
+  static const String _version = '1.4.32';
 
   static const Set<String> _jsOps = <String>{
     'js.expr.eval',

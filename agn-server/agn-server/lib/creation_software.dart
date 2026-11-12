@@ -11,7 +11,7 @@ import 'dart:math' as math;
 import 'card_generator.dart'
     show buildCardGenPrompt, parseCardDraft, validateCard;
 
-const String kCreationVersion = '1.4.31';
+const String kCreationVersion = '1.4.32';
 
 /// 上游一次性补全函数；返回 null 表示无可用 Key / 上游失败（绝不伪造）。
 typedef CardCompleter = Future<String?> Function(

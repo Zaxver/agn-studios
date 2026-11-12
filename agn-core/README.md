@@ -210,3 +210,21 @@ char* agn_native_ops(void);                                          // 返回�
   三处追加链；`tests/smoke.c` 追加 7 项真实 C 链接断言。
 - `agn_native_ops()` 返回 op 数由 **14 → 17**；`cargo test --release` **219/219**、
   `cargo clippy --all-targets --release -- -D warnings` 0 warning、C ABI smoke **45 项全 PASS**。
+
+## v1.4.32（版本同步 + QuickJS 地基说明）
+
+- `Cargo.toml` / `lib.rs` VERSION 同步 **1.4.32**；`cargo test --release` **219/219**、
+  clippy **0 warning**、C ABI smoke **45 项全 PASS**、双平台 `.so` 重建
+  （linux 611,672 B / android 566,800 B）。本版**未改动 `agn-core` 的 Rust 源码逻辑**，
+  17 个 op 与零外部 crate 约束不变。
+- **QuickJS-JNI 地基（独立工具，不进 crate）**：`tools/build_quickjs_groundwork.py`
+  用 NDK 28 的 `aarch64-linux-android33-clang` 把 quickjs-ng 核心 4 文件
+  （`quickjs.c` / `libregexp.c` / `libunicode.c` / `dtoa.c`）交叉编译为
+  arm64 `libquickjs_arm64.so`（1,183,744 B，`JS_NewRuntime` / `JS_NewContext` /
+  `JS_Eval` / `JS_GetPropertyStr` / `JS_FreeContext` / `JS_FreeRuntime` 6 个 C API 导出）；
+  同源码用 gcc 编 linux-x64 版，真实 C 程序调用 `JS_Eval("var a=6,b=7; a*b+1")`
+  得到 **43**，证明引擎真能运行，非仅符号齐全。
+- **如实边界**：这是**可复现地基**，不是完整 JS 引擎接入。JNI 桥 / Kotlin 封装 /
+  Flutter MethodChannel / 真机调用与卡顿验证**仍未做**；`.so` 刻意不打进 APK
+  （未接桥的二进制是死重量）。`js_lite.rs` 仍是 Rust 零依赖 JS **子集**，
+  **不是 QuickJS/JNI**；两者不混淆。

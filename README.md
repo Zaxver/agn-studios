@@ -60,6 +60,15 @@
   - **A-16 Material 3 取色**：纯 Dart HSL↔hex、13 档 tonal palette、明暗色角色组装，`hct_exact=false` / `dynamic_from_wallpaper=false` 如实标注。
   - `api_v1431.dart` **21 条 REST** + `/api/v1431/health` 自检；C ABI smoke 45 项、后端单测 +27（923/1skip）、AOT 冒烟 **127/127**、Rust `cargo test` **219/219**。
   - **🔴 如实边界**：WebView 真授权页、dartssh2 真传输、浏览器真渲染 / 交互、QuickJS-JNI、Android 12+ 壁纸动态取色、C6 联网切 Operit 当前版，以及 18 项系统级真执行仍需真机 + 授权或后续期，**绝不冒充完成**；在线市场 / 一切发声 / 虚拟形象继续永久排除或暂缓。
+- **真机侧先行（v1.4.32）**：用户「先尝试，如实在不行就放着我稍后测试」。修正两项「需真机」误判并真跑通，方案 B（**rust + flutter**）不变：
+  - **真实 SSH/SFTP 传输**：`ssh_transport.dart`（`dartssh2` 纯 Dart，零 JNI / 零平台通道）—— agn-server 跑在 linux-x64 AOT，**无需 Android 真机**。真实 OpenSSH `sshd` 公钥认证 + `exec` 真实退出码 + SFTP 写/读/stat/list/mkdir/rename/remove，集成测试 **7/7**；命令白名单、路径边界、主机指纹可选校验齐备。
+  - **真实 OAuth2 token 端点交换**：`oauth_exchange.dart`（`dart:io HttpClient`，固定 `Content-Length`），真实 HTTP POST + 真实响应解析 + 复用 v1.4.31 脱敏；授权码 / refresh 两 grant 单测 **9/9**，**明文 token / client_secret 绝不回显**。
+  - `api_v1432.dart` **8 条 REST** + `/api/v1432/health`；与 v1.4.31 `/api/workspace/ssh/*` 数据层完全隔离，旧路由零改动。
+  - **真实缺陷修复**：真执行后暴露 `normalizeRemotePath` 会把 `base/../../etc/passwd` 折叠成 `/etc/passwd` 且仍返回 ok:true（曾真的读到系统文件）→ 补 `sshPathWithinRoot` 前缀校验 + SFTP `realpath` 二次校验，单测与真连集成测试钉死回归。
+  - **C6 基线切换**：弃用 RikkaHub 2.5.6 旧快照 → `AAswordman/Operit` v1.12.2（main `7a39941bad80`）+ Operit 2（Rust + Flutter）方向对齐；复比见 `docs/AGN-C6-Operit-当前版复比.md`。
+  - **真机侧地基**：`DynamicColorChannel.kt`（API 31+ WallpaperColors 读 seed，失败如实回落）+ `dynamic_color_service.dart`；QuickJS NDK 交叉编译地基（`tools/build_quickjs_groundwork.py`，arm64 `.so` 1.2 MB / 6 个 `JS_*` C API + linux 版真求值 43）。
+  - 全量验收：Rust 219/219 + clippy 0 warning + C ABI smoke 45 项、后端 943/8skip、前端 297/297、AOT 冒烟 **142/142**、APK **90.1 MB**（`versionCode=40`）、源码包 **279 文件 / 2.14 MB**。
+  - **🔴 如实边界**：WebView 真授权页 UI 与浏览器 WebView 真渲染/交互**本版未实现**；QuickJS-JNI 完整引擎（JNI 桥未接）、Android 12+ 动态取色真机有效性、18 项系统级真执行仍需真机 + 授权。逐项「怎么测 / 预期 / 失败判定」见 `docs/AGN-待真机测试清单.md`，**绝不冒充完成**；在线市场 / 一切发声 / 虚拟形象继续永久排除或暂缓。
 - **本地 Mock 服务端**：`tools/agn_mock_server.py`，12 种预设场景，可完整测试客户端（卡住、快速输出、模拟调用工具等）。
 
 ## 快速开始
@@ -133,6 +142,10 @@ cd agn-shell && flutter pub get && flutter build apk --release
 - `src/agn-shell/agn-shell/lib/screens/orchestration_screen.dart` / `lib/services/render_config.dart` / `lib/widgets/configurable_content_view.dart` —— v1.4.30 前端编排页与渲染配置真生效
 - `agn-core/src/js_lite.rs` —— v1.4.31 JS 子集搜索原语（3 op；合计 17 op）
 - `src/agn-server/agn-server/lib/api_v1431.dart` / `account_workspace.dart` / `creation_software.dart` —— v1.4.31 软件侧收口后端
+- `src/agn-server/agn-server/lib/ssh_transport.dart` / `oauth_exchange.dart` / `api_v1432.dart` + `test/v1432_*_test.dart` —— v1.4.32 真实 SSH/SFTP 传输、OAuth token 交换与回归测试
+- `src/agn-shell/agn-shell/android/.../DynamicColorChannel.kt` / `lib/services/dynamic_color_service.dart` —— v1.4.32 动态取色平台通道与回落（真机行为待测）
+- `tools/build_quickjs_groundwork.py` / `smoke_v1432.py` / `pack_source_v1432.py` —— v1.4.32 QuickJS 地基、AOT 冒烟与源码包脚本
+- `docs/AGN-C6-Operit-当前版复比.md` / `docs/AGN-待真机测试清单.md` —— v1.4.32 新增参照基线复比与真机测试交接
 
 ## License
 

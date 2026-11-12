@@ -269,7 +269,7 @@ void main() {
       expect(s['cancelling'], 0);
       expect(s['done'], 0);
       expect(s['failed'], 0);
-      expect(s['version'], '1.4.31');
+      expect(s['version'], '1.4.32');
       expect(s['tasks'], isEmpty);
     });
 
@@ -485,7 +485,7 @@ void main() {
       expect(s['done'], 1);
       expect(s['failed'], 1);
       expect(s['max_concurrent'], 8);
-      expect(s['version'], '1.4.31');
+      expect(s['version'], '1.4.32');
     });
 
     test('39 summary.tasks 是 toJson 列表（长度=total）', () {
