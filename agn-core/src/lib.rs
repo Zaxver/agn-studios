@@ -14,12 +14,14 @@ mod native_ui;
 mod native_exec;
 // v1.4.30：代码 Diff / 变更追踪原语（行级 LCS、统计、patch 还原）。
 mod diff;
+// v1.4.31：自定义 JS 搜索子集原语（表达式求值 / 路径查询 / 文本行过滤）。
+mod js_lite;
 
 use std::cell::RefCell;
 use std::ffi::{c_char, CStr, CString};
 use std::time::Instant;
 
-const VERSION: &str = "1.4.30";
+const VERSION: &str = "1.4.31";
 pub const ABI_VERSION: u32 = 1;
 
 thread_local! {
@@ -242,6 +244,7 @@ pub extern "C" fn agn_health_json() -> *mut c_char {
         .iter()
         .chain(native_exec::OPS.iter())
         .chain(diff::OPS.iter())
+        .chain(js_lite::OPS.iter())
     {
         caps.push(format!("\"{}\"", text::json_escape(op)));
     }
@@ -524,6 +527,7 @@ fn native_ops_json() -> String {
         .iter()
         .chain(native_exec::OPS.iter())
         .chain(diff::OPS.iter())
+        .chain(js_lite::OPS.iter())
     {
         if !first {
             out.push(',');
@@ -580,6 +584,10 @@ pub unsafe extern "C" fn agn_native_dispatch(
     if let Some(r) = diff::dispatch(op_s, payload) {
         return out_string(r);
     }
+    // v1.4.31：JS 子集搜索原语（js.expr.eval / js.query.path / js.search.text）。
+    if let Some(r) = js_lite::dispatch(op_s, payload) {
+        return out_string(r);
+    }
     out_string(format!(
         "{{\"ok\":false,\"op\":\"{}\",\"error\":\"unknown native op\",\"available\":{}}}",
         text::json_escape(op_s),
@@ -604,7 +612,7 @@ mod native_dispatch_tests {
     }
 
     #[test]
-    fn ops_lists_all_fourteen_primitives() {
+    fn ops_lists_all_seventeen_primitives() {
         let j = unsafe { take(agn_native_ops()) };
         assert!(j.starts_with('[') && j.ends_with(']'), "j={j}");
         for op in [
@@ -623,10 +631,14 @@ mod native_dispatch_tests {
             "code.diff.lines",
             "code.diff.stat",
             "code.patch.apply",
+            // v1.4.31：JS 子集搜索 3 个原语
+            "js.expr.eval",
+            "js.query.path",
+            "js.search.text",
         ] {
             assert!(j.contains(op), "missing op: {op}");
         }
-        assert_eq!(j.matches("\",\"").count() + 1, 14, "j={j}");
+        assert_eq!(j.matches("\",\"").count() + 1, 17, "j={j}");
     }
 
     #[test]
@@ -700,6 +712,9 @@ mod native_dispatch_tests {
         // v1.4.30：health 也如实列出新增的代码 Diff 原语
         assert!(h.contains("\"code.diff.lines\""), "h={h}");
         assert!(h.contains("\"code.patch.apply\""), "h={h}");
-        assert!(h.contains("\"version\":\"1.4.30\""), "h={h}");
+        // v1.4.31：health 如实列出新增的 JS 子集搜索原语
+        assert!(h.contains("\"js.expr.eval\""), "h={h}");
+        assert!(h.contains("\"js.search.text\""), "h={h}");
+        assert!(h.contains("\"version\":\"1.4.31\""), "h={h}");
     }
 }

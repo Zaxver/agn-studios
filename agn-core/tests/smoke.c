@@ -256,6 +256,48 @@ int main(void) {
     agn_string_free(agn_native_dispatch("code.no.such.op", "{}"));
     check(1, "代码 Diff 原语成功/失败返回字符串均经 agn_string_free 安全释放");
 
+    /* ===== v1.4.31：JS 子集搜索原语（Rust 零依赖，不是 QuickJS/JNI） ===== */
+    char* jops = agn_native_ops();
+    check(jops && has(jops, "js.expr.eval") && has(jops, "js.query.path")
+          && has(jops, "js.search.text"),
+          "agn_native_ops 如实列出 v1.4.31 三个 JS 子集原语");
+    agn_string_free(jops);
+
+    char* j1 = agn_native_dispatch("js.expr.eval",
+        "{\"expr\":\"user.tags[1] == 'beta' && user.name.length > 2\","
+        "\"context\":{\"user\":{\"name\":\"Ada\",\"tags\":[\"alpha\",\"beta\"]}}}");
+    check(j1 && has(j1, "\"ok\":true") && has(j1, "\"op\":\"js.expr.eval\"")
+          && has(j1, "\"value\":true"),
+          "js.expr.eval 路径/索引/.length/短路逻辑真实求值");
+    agn_string_free(j1);
+
+    char* j2 = agn_native_dispatch("js.query.path",
+        "{\"path\":\"a.b[1].c\",\"data\":{\"a\":{\"b\":[{\"c\":0},{\"c\":\"命中\"}]}}}");
+    check(j2 && has(j2, "\"ok\":true") && has(j2, "\"found\":true") && has(j2, "命中"),
+          "js.query.path 按路径取值（含中文）");
+    agn_string_free(j2);
+
+    char* j3 = agn_native_dispatch("js.search.text",
+        "{\"text\":\"alpha\\nERROR beta\\nok\\nERROR gamma\","
+        "\"expr\":\"contains(lower, 'error') && line > 1\",\"max_matches\":10}");
+    check(j3 && has(j3, "\"ok\":true") && has(j3, "\"total\":2")
+          && has(j3, "\"lines_scanned\":4"),
+          "js.search.text 用同一子集表达式逐行过滤命中");
+    agn_string_free(j3);
+
+    char* j4 = agn_native_dispatch("js.expr.eval", "[]");
+    check(j4 && has(j4, "\"ok\":false"),
+          "js.expr.eval 顶层非对象 payload 如实报错");
+    agn_string_free(j4);
+
+    char* j5 = agn_native_dispatch("js.expr.eval", "{\"expr\":\"fetch('http://x')\"}");
+    check(j5 && has(j5, "\"ok\":false") && has(j5, "unknown function"),
+          "js.expr.eval 拒绝任意 JS / 副作用调用，不冒充完整引擎");
+    agn_string_free(j5);
+
+    agn_string_free(agn_native_dispatch("js.search.text", "{\"text\":\"a\",\"expr\":\"1 >\"}"));
+    check(1, "JS 子集原语成功/失败返回字符串均经 agn_string_free 安全释放");
+
     printf("result: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }

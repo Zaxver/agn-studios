@@ -5,7 +5,7 @@ library;
 
 import 'dart:convert' show jsonDecode;
 
-const String _version = '1.4.30';
+const String _version = '1.4.31';
 const int _maxFieldChars = 8000;
 
 const List<String> _requiredFields = <String>[
@@ -45,7 +45,7 @@ Map<String, dynamic> _schema() => <String, dynamic>{
       'additionalProperties': true,
     };
 
-/// 返回 {system, user, schema, version:'1.4.30'}。
+/// 返回 {system, user, schema, version:'1.4.31'}。
 /// lang=='en' 时系统/用户提示用英文，其余（含默认 'zh'）用中文。
 Map<String, dynamic> buildCardGenPrompt(String userIdea, {String lang = 'zh'}) {
   final english = lang.toLowerCase() == 'en';

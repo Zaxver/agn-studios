@@ -1728,6 +1728,13 @@ class LlmService {
     return ModelRegistry();
   }
 
+  /// v1.4.30：供角色卡真上游生成等一次性结构化输出复用的公开包装。
+  /// 只是转发到既有 `_callUpstreamOnce`，不改任何既有逻辑（G4 别修坏）；
+  /// 无可用模型 / 提供商 / Key 或上游失败一律返回 null（绝不伪造结果）。
+  Future<String?> completeOnce(List<Map<String, dynamic>> messages, int maxTokens,
+          {double temperature = 0.2}) =>
+      _callUpstreamOnce(messages, maxTokens, temperature: temperature);
+
   /// v1.4.25：一次性非流式上游调用（OCR / 翻译等后台任务共用）。
   /// [preferVision] = true 时只挑注册表判定为支持视觉的模型；
   /// 找不到模型 / 提供商 / Key 或上游失败一律返回 null（绝不伪造结果）。

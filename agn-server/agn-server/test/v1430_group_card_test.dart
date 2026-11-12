@@ -321,7 +321,7 @@ void main() {
       final s = reg.summary();
       expect(s['ok'], isTrue);
       expect(s['total'], 2);
-      expect(s['version'], '1.4.30');
+      expect(s['version'], '1.4.31');
       expect(s['rooms'], isA<List>());
       expect(s['rooms'] as List, hasLength(2));
     });
@@ -357,7 +357,7 @@ void main() {
       final p = buildCardGenPrompt('一只会写诗的猫');
       expect(p.keys.toSet(),
           equals(<String>{'system', 'user', 'schema', 'version'}));
-      expect(p['version'], '1.4.30');
+      expect(p['version'], '1.4.31');
       expect(p['system'], isA<String>());
       expect(p['user'], isA<String>());
       expect(p['schema'], isA<Map>());
@@ -390,12 +390,12 @@ void main() {
       expect(en['system'] as String, contains('You are'));
       expect(zh['system'] as String, isNot(contains('You are')));
       expect(en['user'] as String, contains('Generate a character card'));
-      expect(en['version'], '1.4.30');
+      expect(en['version'], '1.4.31');
     });
 
     test('空 idea 不报错', () {
       final p = buildCardGenPrompt('');
-      expect(p['version'], '1.4.30');
+      expect(p['version'], '1.4.31');
       expect(p['user'], isA<String>());
     });
 

@@ -1,7 +1,7 @@
 name: agn_app
 description: AGN Studios - AI Agent 工具站（内嵌 agn-server 后端，本机回环 11828）
 publish_to: 'none'
-version: 1.4.30+38
+version: 1.4.31+39
 
 environment:
   sdk: '>=3.0.0 <4.0.0'

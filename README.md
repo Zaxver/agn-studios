@@ -51,6 +51,15 @@
   - **WebUI v2 深度体验（§4.2-22）**：单页增强多会话并行流式按 `conversation_id` 隔离、会话搜索/重命名/置顶/删除、模型与参数、Markdown/JSON 导出、快捷键、错误重试 + 指数退避重连、思考尾部折叠；附件上传继续如实禁用。
   - `api_v1430.dart` 17 条 REST + `OrchestrationScreen` 四 tab 页（并行任务 / 群聊 / 角色卡 / 代码 Diff）+ 独立词条，抽屉入口挂主界面。
   - **🔴 如实边界**：OAuth 账号态 / SSH-SFTP / 内置浏览器 Agent 化 / 自定义 JS 搜索 / M3 动态取色 / 角色卡真上游生成，以及 18 项系统级真执行仍需真机 + 用户授权或后续期，**本版绝不冒充完成**；在线市场 / 一切发声 / 虚拟形象继续永久排除或暂缓。
+- **软件侧收口（v1.4.31）**：第 3 期第 2 批，把 v1.4.30 之后**无需真机、可离线完整验证**的 6 项能力收口，方案 B（rust + flutter）不变：
+  - **A-2 OAuth2 账号态**：`account_workspace.dart` PKCE verifier / S256（RFC 7636 附录 B 已知向量）、授权 URL 构造、token 解析 + 脱敏、状态机（pending / active / expired / refresh_failed / revoked）、state CSRF 校验；`webview_authorization_available=false`。
+  - **A-5 SSH/SFTP 工作区数据层**：目标解析（含 IPv6 / SCP 冒号风格）、`..` 穿越防护、命令白名单 + shell 元字符拒绝、主机密钥指纹格式；`connect` 如实 **503** `ssh_transport_not_available`，**绝不伪造已连接**。
+  - **A-7 浏览器 Agent 数据层**：URL 规范化、HTML 元数据静态抽取、动作指令白名单；`webview_available=false`。
+  - **A-9 角色卡真上游生成**：`creation_software.dart` + `llm.dart` 公开 `completeOnce` 包装，`POST /api/card/generate` **真的调用上游** → 结构化解析 → 校验；无 Key / 空响应 / 非法输出 / 异常一律如实失败，绝不伪造卡片。
+  - **A-15 自定义 JS 搜索（rust）**：`agn-core/src/js_lite.rs` 零外部 crate 手写 JSON 解析 + JS **子集**求值器（短路逻辑、比较、路径、`.length`、6 个纯函数），3 op 经统一 C ABI 追加（ops 14 → **17**）；拒绝 `fetch()` 等任意调用，**不是 QuickJS/JNI**。
+  - **A-16 Material 3 取色**：纯 Dart HSL↔hex、13 档 tonal palette、明暗色角色组装，`hct_exact=false` / `dynamic_from_wallpaper=false` 如实标注。
+  - `api_v1431.dart` **21 条 REST** + `/api/v1431/health` 自检；C ABI smoke 45 项、后端单测 +27（923/1skip）、AOT 冒烟 **127/127**、Rust `cargo test` **219/219**。
+  - **🔴 如实边界**：WebView 真授权页、dartssh2 真传输、浏览器真渲染 / 交互、QuickJS-JNI、Android 12+ 壁纸动态取色、C6 联网切 Operit 当前版，以及 18 项系统级真执行仍需真机 + 授权或后续期，**绝不冒充完成**；在线市场 / 一切发声 / 虚拟形象继续永久排除或暂缓。
 - **本地 Mock 服务端**：`tools/agn_mock_server.py`，12 种预设场景，可完整测试客户端（卡住、快速输出、模拟调用工具等）。
 
 ## 快速开始
@@ -122,6 +131,8 @@ cd agn-shell && flutter pub get && flutter build apk --release
 - `agn-core/src/diff.rs` —— v1.4.30 代码 Diff 原语（LCS / stat / patch，3 op；合计 14 op）
 - `src/agn-server/agn-server/lib/api_v1430.dart` / `parallel_chat.dart` / `llm_context.dart` / `group_chat.dart` / `card_generator.dart` —— v1.4.30 会话编排与创作后端
 - `src/agn-shell/agn-shell/lib/screens/orchestration_screen.dart` / `lib/services/render_config.dart` / `lib/widgets/configurable_content_view.dart` —— v1.4.30 前端编排页与渲染配置真生效
+- `agn-core/src/js_lite.rs` —— v1.4.31 JS 子集搜索原语（3 op；合计 17 op）
+- `src/agn-server/agn-server/lib/api_v1431.dart` / `account_workspace.dart` / `creation_software.dart` —— v1.4.31 软件侧收口后端
 
 ## License
 

@@ -188,3 +188,25 @@ char* agn_native_ops(void);                                          // 返回�
 - 全模块 `#[cfg(test)]` 单测覆盖空输入、无变更、全删全增、hunk 合并、context 边界、
   2000 行上限、unicode/CRLF、patch 闭环与非法输入；`cargo clippy --all-targets --release -- -D warnings` 0 warning。
 - `agn_native_ops()` 返回 op 数由 **11 → 14**；`agn_health_json()` capabilities 如实列出全部 14 个 op。
+
+## JS 子集搜索原语（v1.4.31 追加 · 复用统一分派 C ABI）
+
+`src/js_lite.rs`（零外部依赖，自带手写 JSON 解析 / 序列化）新增 3 个纯计算原语，
+经 v1.4.29 已有的统一 `agn_native_dispatch(op, payload_json)` 暴露，不新增 C ABI 符号：
+
+| op | payload | data |
+|---|---|---|
+| `js.expr.eval` | `{"expr":"...","context":{...}}` | `value` / `type` / `engine` / `full_js_engine=false` |
+| `js.query.path` | `{"path":"a.b[1].c","data":{...}}` | `found` / `value` / `type` / `path` |
+| `js.search.text` | `{"text":"...","expr":"...","max_matches":N}` | `matches` / `total` / `truncated` / `lines_scanned` |
+
+- 子集能力：短路 `&&` / `||`、`!`、`==` / `!=` / `>` `<` `>=` `<=`、路径 `a.b[0].c`、`.length`、
+  纯函数 `len` / `lower` / `contains` / `includes` / `startsWith` / `endsWith`；
+  **拒绝任意函数调用**（如 `fetch()`）、无循环 / 函数定义 / 副作用 / 网络，**不是 QuickJS/JNI**。
+- `js.search.text` 把文本逐行构造成 `{line,text,lower,len}` 上下文，用同一子集表达式过滤命中行。
+- 输入护栏：payload ≤ 512 KiB、expr ≤ 2000 字符、行数 ≤ 2000、命中 ≤ 200；顶层 payload
+  必须是 JSON 对象，否则如实报错；所有失败路径永不 panic、永不返回 null。
+- `lib.rs` 接线：`mod js_lite;`、`native_ops_json()` / `agn_health_json()` / `agn_native_dispatch`
+  三处追加链；`tests/smoke.c` 追加 7 项真实 C 链接断言。
+- `agn_native_ops()` 返回 op 数由 **14 → 17**；`cargo test --release` **219/219**、
+  `cargo clippy --all-targets --release -- -D warnings` 0 warning、C ABI smoke **45 项全 PASS**。

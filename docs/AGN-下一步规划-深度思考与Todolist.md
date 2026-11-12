@@ -398,7 +398,9 @@ Rust `cargo test` **202/202**、`cargo clippy --all-targets --release -- -D warn
 
 > 收尾期间发现并修掉 1 处真实回归：v1.4.30 把 WebUI 标题升级为「AGN WebUI · v1.4.30 · 简要版」，打断了 `v1427_webui_test.dart` 锁定的「AGN WebUI · 简要版」连续子串；已放宽为兼容可选版本号的正则，结构断言不变，后端测试重跑回 896/1skip 全绿。另修正 3 处文档虚写：`/api/render/config` → `/api/v1430/render/config`（后端 README 与路线清单）、`pack_source_v1430.py` 注释声称纳入根 `tools/*.py`（实际由 sync 单独推仓库）。
 
-**仍待 v1.4.31+（需真机 / WebView / 平台通道 / 新语言运行时，非遗漏）**：OAuth 账号态、SSH/SFTP 工作区、内置浏览器 Agent 化、自定义 JS 搜索、Material 3 动态取色、角色卡真上游生成、参照基线切 Operit 当前版、文档 ✅ 口径全量修正；以及 18 项系统级真执行。**🔴 永久排除边界（在线市场 / TTS-STT 及一切发声 / 虚拟形象暂缓）继续生效。**
+**v1.4.31 已收口软件侧（无需真机、可离线完整验证）**：OAuth2 账号态、SSH/SFTP 工作区数据层、浏览器 Agent 数据层、自定义 JS 搜索（Rust 子集原语）、Material 3 取色算法、角色卡真上游生成、C5 文档口径修正 —— 详见《AGN-交接说明.md》「三二」节，全量验收 Rust 219/219 + 后端 923/1skip + 前端 292/292 + AOT 冒烟 127/127。
+
+**仍待 v1.4.32+（需真机 / 授权 / 平台通道 / 联网，非遗漏）**：WebView 真 OAuth 授权页、dartssh2 真 SSH/SFTP 传输、浏览器 WebView 真渲染与 Agent 交互、QuickJS-JNI 完整 JS 引擎、Android 12+ 壁纸动态取色、C6 参照基线切 Operit 当前版；以及 18 项系统级真执行。**🔴 永久排除边界（在线市场 / TTS-STT 及一切发声 / 虚拟形象暂缓）继续生效。**
 
 ---
 

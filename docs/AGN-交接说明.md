@@ -1,6 +1,6 @@
 # AGN Studios — 项目交付包（Handoff）
 
-**版本：v1.4.30 ｜ 交接日期：2026-11-12 ｜ 平台：Android (arm64) + 服务端全平台**
+**版本：v1.4.31 ｜ 交接日期：2026-11-13 ｜ 平台：Android (arm64) + 服务端全平台**
 **技术栈：Flutter (Dart) 客户端 + Dart/shelf 编排后端 + Rust (`agn-core`) 核心层（方案 B：FFI/C ABI）**
 
 ---
@@ -28,6 +28,51 @@
 - **截至 v1.4.23：GitLab 22 个 tag、22 个 Release**（v1.1.0 … v1.4.23）；v1.4.24 起为 23 / 23，见「二五」节；每个版本 Assets 同时附 APK 与源码 zip 的浏览器链接 + API 链接。清单见 `/workspace/AGN-Studios-GitLab-发布清单.md`。
 - **截至 v1.4.25：GitLab 24 个 tag、24 个 Release**（v1.1.0 … v1.4.25），见「二六」节。
 - **如实标注**：v1.4.13~v1.4.21 这 9 个 tag 均基于 main HEAD `fca9368`（v1.4.21 源码快照），因本地未留存中间源码提交，**其精确源码以对应 Release 的 `AGN-source-vX.Y.Z.zip` 为准**；v1.4.22 起 tag 基于真实源码提交 `6d86f8d`，与该版源码一致。
+
+---
+
+## 三二、v1.4.31 变更记录（自动推进第 4 批：软件侧收口）
+
+> **用户指令**：「继续（如无需真机实验的已完成，回复已完成，如还未完成则继续）」。核对完整待办清单后确认 v1.4.30 之后仍有未完成项，其中 6 项**无需真机、可离线完整验证**，故继续施工本版收口；真机 / 授权 / 平台通道 / 联网切基线项如实留待后续（G7 不冒充完成）。方案 B（**rust + flutter**）不变，广播局域网 / WebUI / 既有主循环零回归。
+
+### 三二·一 六项软件侧能力（真接线、可离线完整验证）
+
+| 清单项 | 交付 | 如实边界 |
+|---|---|---|
+| A-2 OAuth2 账号态 | `account_workspace.dart`：PKCE verifier（43..128 chars）/ S256 challenge（**RFC 7636 附录 B 已知向量**验证）、授权 URL 构造、token 解析 + 8 位指纹脱敏、状态机 `pending→active→expired / refresh_failed / revoked`、state CSRF 校验；REST 7 条 | WebView 真授权页 + token 端点真交换需设备 / 上游服务；`webview_authorization_available=false`，**绝不回显 token 明文** |
+| A-5 SSH/SFTP 工作区 | 目标解析（`user@host:port:/path`、IPv6、SCP 冒号风格）、远程路径 `..` 穿越防护、命令白名单 + shell 元字符拒绝、主机密钥指纹格式、连接状态机；REST 8 条 | 无 dartssh2 传输层，`connect` 如实 **503** `ssh_transport_not_available`、`connected=false`，**绝不伪造已连接** |
+| A-7 浏览器 Agent 数据层 | URL 规范化（仅 http/https、去 fragment、拒 userinfo）、HTML 元数据静态抽取、动作指令白名单校验；REST 3 条 | WebView 真渲染 / JS 交互需设备；`webview_available=false`、`executed=false` |
+| A-9 角色卡**真上游生成** | `creation_software.dart` + `llm.dart` 新增公开 `completeOnce` 包装（只转发既有 `_callUpstreamOnce`，不改旧逻辑）；`POST /api/card/generate` **真的调用上游** → 结构化解析 → 校验；无 Key / 空响应 / 非法输出 / 异常全链路如实失败 | 绝不伪造卡片内容；AOT 冒烟在无 Key 环境验证返回 `ok:false` 且无 `card` 字段 |
+| A-15 自定义 JS 搜索（Rust） | `agn-core/src/js_lite.rs` 零外部 crate 手写 JSON 解析 + JS **子集**求值器（短路 `&&`/`\|\|`、比较、路径 `a.b[0].c`、`.length`、6 个纯函数），3 op 经统一 C ABI `agn_native_dispatch` 追加（ops 14 → **17**）；`js.search.text` 用同一子集表达式逐行过滤 | **不是 QuickJS/JNI**：无循环 / 函数定义 / 副作用 / 网络，拒绝 `fetch()` 等任意调用；真 QuickJS-JNI 需 Android 真机 |
+| A-16 Material 3 取色 | `creation_software.dart`：HSL↔hex、13 档 tonal palette、明暗色角色组装，纯 Dart 确定性算法；REST 2 条 | 非 Google HCT 精确实现（`hct_exact=false`）；Android 12+ 壁纸动态取色需平台通道 + 真机 |
+
+配套：`api_v1431.dart`（**21 条 REST**）、`bootstrap.dart` 挂载、`Cargo.toml` / `lib.rs` 版本 1.4.31、`tests/smoke.c` 追加 7 项断言、后端 27 条新单测、AOT 冒烟 `smoke_v1431.py` 127 项。
+
+### 三二·二 C5 文档口径修正 / C6 参照基线现状
+
+- **C5**：本版按「不冒充完成」统一给所有数据层 / 骨架能力加注真执行边界；并修正 v1.4.30 收尾时发现的 3 处虚写（`/api/render/config` → `/api/v1430/render/config`、打包脚本注释声称纳入根 `tools/*.py`、`flutter analyze` info 数 265→263）。路线清单里 `primitive_ready` / `skeleton` / `needs_device` 口径保持，`implemented_on_device` 恒为 0。
+- **C6（参照基线切 Operit 当前版）**：**如实留待后续**。本地参照源码为 `参考源码/extracted/operit-tmp/operit/` 快照，切「当前版」需联网拉取上游仓库并做差异复比，本版不冒充已切换。
+
+### 三二·三 全量验收（真实 `data/` 全程未触碰）
+
+| 检查 | 结果 |
+|---|---|
+| Rust `cargo test --release` | **219 通过 / 0 failed**（v1.4.30 为 202，新增 `js_lite.rs` 17 测试） |
+| Rust `cargo clippy --all-targets --release -- -D warnings` | **0 warning，exit=0** |
+| C ABI smoke（真实 C 程序链接 `.so`） | **45 项全 PASS**（v1.4.30 为 38，新增 7 项 JS 子集断言）；17 个 `agn_*` 符号、双平台 `.so` 重建（linux 611,672 B / android 566,800 B） |
+| 后端 `dart analyze` / `dart test` | **No issues found** / **923 通过 / 1 skip**（v1.4.30 为 896/1skip，新增 27） |
+| 前端 `flutter analyze` / `flutter test` | 0 error / 0 warning（263 info）/ **292/292** |
+| AOT 冒烟 `tools/smoke_v1431.py` | **127/127 通过**（保留全部 v1.4.30 旧回归，追加 21 项新端点 + 4 项降级断言） |
+| AOT 二进制 | `agn-server` **10,653,240 bytes（10.16 MiB）**，linux-x64，v1.4.31 |
+| APK | `agn-shell-v1.4.31.apk`，`versionCode=39 / versionName=1.4.31`，arm64 `libagn_core.so` 打入 |
+| 源码包 | `AGN-source-v1.4.31.zip` **270 文件 / 2.12 MB**（含 `agn-core/src/js_lite.rs`、全部 v1431 新文件与修正后的测试） |
+| 真实 `data/` | 冒烟 / 测试全用临时目录，未触碰 |
+
+> **如实标注**：本版交付的是 6 项**无需真机、可在构建环境完整验证**的软件能力（数据层 / 状态机 / 算法层 / Rust 原语 + 一次真的上游调用链路）。**仍未实施**：WebView 真授权页、真实 SSH/SFTP 传输、浏览器真渲染与交互、QuickJS-JNI、Android 12+ 壁纸动态取色、C6 联网切 Operit 当前版，以及 18 项系统级真执行（需真机 + 用户授权）。在线市场 / 在线商店 / 生态分发、TTS/STT 及一切发声永久不做，虚拟形象暂缓。
+
+### 三二·四 GitLab 自动推送与远端核验
+
+__V1431_PUSH__
 
 ---
 

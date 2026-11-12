@@ -196,7 +196,7 @@ class ChatService {
 
     // 原生桥接：后端工具请求 → 下发给前端 → 等待 bridge_result。
     // v1.4.2：tool_confirm（工具执行确认弹窗）等用户操作，70s 超时；
-    // 其余桥接维持 12s。v1.4.30：本回调放进 Zone，避免并发串到别的 WS。
+    // 其余桥接维持 12s。v1.4.31：本回调放进 Zone，避免并发串到别的 WS。
     Future<Map<String, dynamic>> bridge(
         String tool, Map<String, dynamic> args) async {
       final callId = Ids.next('br');

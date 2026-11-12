@@ -97,6 +97,16 @@ lib/card_generator.dart        v1.4.30：角色卡结构化 prompt / 解析 / �
 
 > Rust 源码在仓库根 `agn-core/`（不在本 Dart 包内）；`pubspec.yaml` 仅需 `ffi: ^2.1.3`。Rust QR 编码器见 `agn-core/src/qr.rs`（零依赖，`agn_qr_matrix` C ABI）；v1.4.29 原生原语见 `agn-core/src/native_ui.rs` / `native_exec.rs`（统一 `agn_native_dispatch` C ABI）。
 
+## v1.4.31 新增（自动推进第 4 批：软件侧收口）
+
+- **21 条 REST**（`api_v1431.dart`）：OAuth2 账号态 7 条、SSH/SFTP 工作区 8 条、浏览器 Agent 3 条、角色卡真上游 1 条、M3 取色 2 条、JS 子集 3 条（另加 `/api/v1431/health` 聚合自检），全部注册在 `/api/` 通配 mount 之前。
+- **A-9 角色卡真上游**：`creation_software.dart` + `llm.dart` 新增公开 `completeOnce`（只转发既有 `_callUpstreamOnce`，零改动旧逻辑）；`POST /api/card/generate` 真的调用上游 → 解析 → 校验；无 Key / 空响应 / 非法输出 / 异常一律 `ok:false` 且不返回 `card`，绝不伪造内容。
+- **A-2 / A-5 / A-7 数据层**：`account_workspace.dart`（OAuth2 PKCE 含 RFC 7636 附录 B 向量、token 脱敏、状态机 / SSH 目标解析与 `..` 穿越防护与命令白名单 / 浏览器 URL 与元数据静态抽取），全部内存态、不写真实 `data/`。
+- **A-16 M3 取色**：`creation_software.dart` HSL↔hex + 13 档 tonal palette + 明暗色角色组装，纯 Dart 确定性算法，`hct_exact=false` 如实标注。
+- **A-15 Rust JS 子集**：`agn-core/src/js_lite.rs` 3 op 经统一 C ABI 分派（ops 14 → 17）；`/api/v1431/js/*` 在 `.so` 缺失时如实 503 + `dart-fallback`，不伪造结果。
+- **回归**：后端 `dart analyze` 0 issue、`dart test` **923 通过 / 1 skip**（新增 27）；前端 `flutter test` 292/292；AOT 冒烟 `smoke_v1431.py` **127/127**。`smoke_v1430.py` 旧回归项全部保留。
+- **🔴 如实边界**：WebView 真授权 / dartssh2 真传输 / 浏览器真渲染 / QuickJS-JNI / Android 12+ 壁纸动态取色仍需设备 / 网络 / 平台通道，本版绝不冒充完成。
+
 ## v1.4.30 新增（自动推进第 3 批：会话编排与创作能力）
 
 - **并行对话真可用（P2 A-4）**：`parallel_chat.dart` 会话级生成任务表 + `llm_context.dart` Zone 隔离；`llm.dart` 6 个请求级字段改为「私有 legacy + getter 读 Zone」，并新增 `kBridgeZoneKey` 隔离 `bridge`，修掉 `LlmService` 单例多流并发互相串状态的真实缺陷；`chat.dart` 接入 tryAcquire / `runZoned + runWithLlmContext` / 双保险 `isCancelled` / finally finish-release，超限时经 `status` 事件如实告知，原有 `_cancelByConv` 完全保留。

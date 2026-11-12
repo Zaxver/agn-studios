@@ -21,6 +21,7 @@ import 'package:agn_server/api_extras.dart';
 import 'package:agn_server/api_v1428.dart';
 import 'package:agn_server/api_v1429.dart';
 import 'package:agn_server/api_v1430.dart';
+import 'package:agn_server/api_v1431.dart';
 import 'package:agn_server/cloud_sync.dart';
 import 'package:agn_server/chat.dart';
 import 'package:agn_server/gateway.dart';
@@ -112,6 +113,11 @@ class AgnServer {
     // 系统级真执行 / OAuth / SSH / 浏览器 Agent / JS 引擎仍需真机或后续期，
     // 本版一律不冒充完成（G7）。
     ApiV1430(store, registry: chat.registry, llm: chat.llm).register(root);
+    // v1.4.30：第 3 期第 2 批「软件侧收口」——OAuth2 账号态 / SSH-SFTP 工作区 /
+    // 浏览器 Agent 数据层 / 角色卡真上游生成 / Material 3 取色算法 / Rust JS 子集
+    // 搜索原语。全部为无需真机、可离线完整验证的软件能力；真授权页 / 真传输 /
+    // WebView 渲染 / QuickJS-JNI / 壁纸动态取色仍如实留待设备或后续期（G7）。
+    ApiV1431(llm: chat.llm).register(root);
     // v1.4.27：Rust 核心层状态/基准 + 局域网状态（精确路由须在 /api/ 通配 mount 前）
     root.get('/api/rust', _rustStatus);
     root.post('/api/rust/bench', _rustBench);
@@ -198,7 +204,7 @@ class AgnServer {
         _boundLoopback = loopbackOnly;
         _boundPort = actual;
         store.log('info', 'boot',
-            'AGN Server v1.4.30 已启动: port=$actual host=$_boundHost '
+            'AGN Server v1.4.31 已启动: port=$actual host=$_boundHost '
             'loopback=$loopbackOnly');
         // v1.4.21 P0：对外监听但没开鉴权 → 明确告警（不改变行为，避免
         // 破坏 v1.4.4 验收过的「OOBE 完成即可局域网访问」体验）。
@@ -251,7 +257,7 @@ class AgnServer {
   static shelf.Response _rustStatus(Request req) => _jsonResponse(
       <String, dynamic>{
         'ok': true,
-        'version': '1.4.30',
+        'version': '1.4.31',
         'core': AgnCore.instance.status(),
         'health': AgnCore.instance.health(),
       });
@@ -303,7 +309,7 @@ class AgnServer {
   static shelf.Response _agnDiscovery(Store store) =>
       _jsonResponse(<String, dynamic>{
         'service': 'agn-server',
-        'version': '1.4.30',
+        'version': '1.4.31',
         'port': _boundPort,
         'host': _boundHost,
         'loopback_only': _boundLoopback,

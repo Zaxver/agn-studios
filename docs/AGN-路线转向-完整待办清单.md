@@ -257,8 +257,13 @@
 ### ⏳ 仍待后续期（未实施，非遗漏）
 
 - **系统级真执行（后续期，需真机 + 用户授权）**：无障碍点击、MediaProjection 截帧、proot rootfs 真执行、本地 GGUF 推理、Shizuku ADB 执行、前台服务保活、悬浮窗、QuickJS/JNI 引擎、PTY 多会话、蓝牙族工具、可视化工作流 UI 执行引擎、Room/ObjectBox 事务迁移。**本版只交付骨架与原语，绝不冒充完成**。
-- **v1.4.31+（第 3 期剩余，需真机 / WebView / 平台通道 / 新语言运行时）**：P2 A-2 OAuth 账号态（WebView 授权 + token 刷新）、A-5 SSH/SFTP 工作区（dartssh2）、A-7 内置浏览器 Agent 化（WebView）、A-15 自定义 JS 搜索（QuickJS/JNI）、A-16 Material 3 动态取色（Android 12+ 平台通道）、角色卡 AI **真上游生成**（接 Key 并做结构化输出）、参照基线切 Operit 当前版（C6）、文档 ✅ 口径全量修正（C5）。这些项本版**未冒充完成**，按分期如实留待后续。
+- **v1.4.31 已收口「无需真机、可离线完整验证」的软件侧部分**：A-2 OAuth2 账号态（PKCE / token 生命周期 / 状态机）、A-5 SSH/SFTP 工作区（目标解析 / 路径穿越防护 / 命令白名单 / 状态机）、A-7 浏览器 Agent 数据层（URL 规范化 / 元数据静态抽取 / 动作校验）、A-9 角色卡**真上游生成**（真的调用 LlmService，无 Key 如实失败）、A-15 自定义 JS 搜索（Rust `agn-core` JS **子集** 3 原语，ops 14 → 17）、A-16 Material 3 取色（纯 Dart tonal palette / 角色组装算法）、C5 文档口径修正。**真执行边界一律如实标注，绝不冒充完成**。
+- **v1.4.32+ 仍待（需真机 / 授权 / 平台通道 / 联网）**：WebView 真 OAuth 授权页与 token 端点真交换、dartssh2 真实 SSH/SFTP 传输、浏览器 WebView 真渲染与 Agent 交互、QuickJS-JNI 完整 JS 引擎、Android 12+ 壁纸动态取色、C6 参照基线切 Operit 当前版（需联网拉上游仓库做差异复比），以及 18 项系统级真执行。这些项**非遗漏、按分期如实留待后续**。
 - **🔴 永久排除边界**：在线市场 / 在线商店 / 生态分发 / 第三方扩展在线安装浏览；TTS/STT 及一切发声（整个应用完全静音）；虚拟形象（暂缓）。继续生效。
+
+### 全量验收（v1.4.31）
+
+Rust `cargo test` **219/219** + clippy 0 warning + C ABI smoke **45 项全 PASS** + `build.sh` exit=0（17 个 `agn_*` 符号、双平台 `.so` 重建、ops 14 → 17）；后端 `dart analyze` 0 issue / `dart test` **923 通过 / 1 skip**；前端 `flutter analyze` 0 error/0 warning（263 info）/ `flutter test` **292/292**；AOT 冒烟 `smoke_v1431.py` **127/127**（保留全部 v1.4.30 旧回归 + 21 项新端点 + 4 项降级断言）；AOT 二进制 **10.16 MiB**；APK `versionCode=39 / versionName=1.4.31` 且 arm64 `.so` 打入；源码包 **270 文件 / 2.12 MB**；`publish 1.4.31` 自动推送 + 文档二次 sync + 远端核验（结果见《AGN-Studios-GitLab-发布清单》）。真实 `data/` 全程未触碰。
 
 ### 全量验收（v1.4.30）
 

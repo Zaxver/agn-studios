@@ -458,7 +458,7 @@ class AgnApi {
     }) as Map<String, dynamic>;
   }
 
-  // ============ v1.4.30：会话编排与创作能力 ============
+  // ============ v1.4.31：会话编排与创作能力 ============
 
   /// GET /api/parallel/summary —— 并行生成任务表汇总（含并发上限与各状态计数）。
   Future<Map<String, dynamic>> parallelSummaryV30() async {

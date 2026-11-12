@@ -7,7 +7,7 @@ packages:
       path: "../../agn-server/agn-server"
       relative: true
     source: path
-    version: "1.4.30"
+    version: "1.4.31"
   android_file_picker:
     dependency: transitive
     description:

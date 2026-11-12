@@ -63,6 +63,9 @@
 | **v1.4.28** | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.28) | `agn-shell-v1.4.28.apk` | 80.1 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/388663645/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/388663731/download) |
 | **v1.4.29** | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.29) | `agn-shell-v1.4.29.apk` | 80.3 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/389184110/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/389184267/download) |
 | **v1.4.30** | [Release](https://gitlab.com/tshe3806/agn-studios/-/releases/v1.4.30) | `agn-shell-v1.4.30.apk` | 84.8 MB | [APK](https://gitlab.com/tshe3806/agn-studios/-/package_files/389960879/download) ｜ [源码 zip](https://gitlab.com/tshe3806/agn-studios/-/package_files/389961139/download) |
+| **v1.4.31** | __V1431_RELEASE__ | `agn-shell-v1.4.31.apk` | 85.2 MB | __V1431_ASSETS__ |
+
+__V1431_VERIFY__
 
 **核验结果（2026-11-12 推送后，v1.4.30）**：tags **29** 个、Releases **29** 个（v1.1.0 … v1.4.30）；推送前远端为 28 / 28、无 `v1.4.30`、main HEAD `148ea8a`。`sync` 提交 **`282b534`**（`148ea8a → 282b534`，**44 文件变更 / 7161 insertions / 215 deletions**：`agn-core/src/diff.rs` + `lib.rs` 统一分派接线、后端 `api_v1430.dart` / `parallel_chat.dart` / `llm_context.dart` / `group_chat.dart` / `card_generator.dart` + 2 组测试、前端 `render_config.dart` / `configurable_content_view.dart` / `orchestration_screen.dart` / `orchestration_strings.dart` + 测试、`web_ui_v2.dart`、`tools/smoke_v1430.py` / `pack_source_v1430.py`、全部文档与根 README）。`v1.4.30` tag 基于本版真实源码提交 `282b534`；Release `AGN Studios v1.4.30` 的 4 条 Assets 链接（APK `389960879` / 源码 zip `389961139` × 浏览器 / API）均已创建，并经 GitLab packages API 核对两个 `file_id` 真实存在且命中 Release。源码包 `AGN-source-v1.4.30.zip` 共 265 文件 / 2.06 MB，含 `agn-core/src/diff.rs` 与全部 v1.4.30 新文件、修复后的 `v1427_webui_test.dart`，无真实 `data/`。文档二次 sync 后 main HEAD 以仓库 `git log -1` 为准。
 

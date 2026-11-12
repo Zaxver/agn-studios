@@ -89,7 +89,7 @@ class ApiV1429 {
         : kNativeCapabilities;
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.30',
+      'version': '1.4.31',
       'total': list.length,
       'capabilities': list.map((c) => c.toJson()).toList(),
       'disclaimer': capabilitySummary()['disclaimer'],
@@ -191,7 +191,7 @@ class ApiV1429 {
     final missing = _declaredOps.difference(rustOps);
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.30',
+      'version': '1.4.31',
       'matrix_honest': isHonestMatrix(),
       'capabilities': kNativeCapabilities.length,
       'implemented_on_device': 0,
