@@ -78,7 +78,7 @@ v1.4.31 把若干**跑在后端（linux-x64 AOT）**的能力按 Android 端 UI/
 
 ### 三三·四 GitLab 自动推送与远端核验
 
-__V1432_PUSH__
+> 按用户「以后也自动推送」固化流程，本版执行 `tools/agn_gitlab_push.py publish 1.4.32`：`sync`（Dart 双工程 + `agn-core/` Rust crate + 三份规划/交接文档 + **新增 2 份 docs**（`AGN-C6-Operit-当前版复比.md` / `AGN-待真机测试清单.md`，已加入 `sync_source()` 文档列表）+ `tools/` 全部脚本 → commit → push main）→ 上传 `agn-shell-v1.4.32.apk`（90.1 MB）与 `AGN-source-v1.4.32.zip`（279 文件 / 2.15 MB）到 generic package `v1.4.32` → 创建 `v1.4.32` tag 与 Release（4 条 Assets 链接）。凭据沿用 `~/.agn_gitlab_token`（权限 600，运行时注入、不写入 `.git/config`、不出现在任何交付物中）。**远端核验（发布后实测）**：tags **31**、Releases **31**（v1.1.0 … v1.4.32），推送前为 30 / 30、main HEAD `9832b3f`；`sync` 提交 **`e2db5be`**（`9832b3f → e2db5be`，47 文件变更 / 3220 insertions / 52 deletions：后端 `ssh_transport.dart` / `oauth_exchange.dart` / `api_v1432.dart` + 3 组 `v1432` 测试、前端 `DynamicColorChannel.kt` / `dynamic_color_service.dart` + 测试、`tools/smoke_v1432.py` / `pack_source_v1432.py` / `build_quickjs_groundwork.py`、2 份新 docs、全部文档与根 README）；`v1.4.32` tag 基于真实源码提交 `e2db5be`；Release `AGN Studios v1.4.32` 的 4 条 Assets 链接（APK `390308765` / 源码 zip `390308799` × 浏览器 / API）均已创建，并经 GitLab packages API 核对两个 `file_id` 真实存在且命中 Release。收尾文档回填后执行二次 `sync`，远端 `docs/` 6 份文档无占位符；二次 sync 后 main HEAD 以仓库 `git log -1` 为准。
 
 ---
 
