@@ -72,7 +72,7 @@
 
 ### 三二·四 GitLab 自动推送与远端核验
 
-__V1431_PUSH__
+> 按用户「以后也自动推送」固化流程，本版执行 `tools/agn_gitlab_push.py publish 1.4.31`：`sync`（Dart 双工程 + `agn-core/` Rust crate（新增 `js_lite.rs`）+ 三份规划/交接文档 + `tools/` 全部脚本 → commit → push main）→ 上传 `agn-shell-v1.4.31.apk`（85.2 MB）与 `AGN-source-v1.4.31.zip`（270 文件 / 2.12 MB）到 generic package `v1.4.31` → 创建 `v1.4.31` tag 与 Release（4 条 Assets 链接）。凭据沿用 `~/.agn_gitlab_token`（权限 600，运行时注入、不写入 `.git/config`、不出现在任何交付物中）。**远端核验（发布后实测）**：tags **30**、Releases **30**（v1.1.0 … v1.4.31），推送前为 29 / 29、main HEAD `e0dd25a`；`sync` 提交 **`f85e8f4`**（`e0dd25a → f85e8f4`，40 文件变更 / 3762 insertions / 57 deletions：`agn-core/src/js_lite.rs` + `lib.rs` 统一分派接线、C ABI smoke 扩至 45 项、后端 `account_workspace.dart` / `creation_software.dart` / `api_v1431.dart` / `llm.dart` / `bootstrap.dart` + `v1431_software_test.dart`、前端版本号与两处 v1430 旧测试字面量修正、`tools/smoke_v1431.py` / `pack_source_v1431.py`、全部文档与根 README）；`v1.4.31` tag 基于真实源码提交 `f85e8f4`；Release `AGN Studios v1.4.31` 的 4 条 Assets 链接（APK `390023770` / 源码 zip `390023967` × 浏览器 / API）均已创建，并经 GitLab packages API 核对两个 `file_id` 真实存在且命中 Release。收尾文档回填后执行二次 `sync`，远端 `docs/` 4 份文档无占位符；二次 sync 后 main HEAD 以仓库 `git log -1` 为准。
 
 ---
 
