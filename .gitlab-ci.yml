@@ -22,7 +22,7 @@ build:apk:
     - mkdir -p /opt/android-sdk/cmdline-tools/latest
     - mv /tmp/cmdline-tools-tmp/* /opt/android-sdk/cmdline-tools/latest/
     - yes | sdkmanager --licenses > /dev/null 2>&1 || true
-    - yes | sdkmanager platform-tools platforms;android-37 build-tools;36.0.0 ndk;27.0.12077973 cmake;3.22.1
+    - yes | sdkmanager "platform-tools" "platforms;android-37" "build-tools;36.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
     - ls /opt/android-sdk/platforms/ && ls /opt/android-sdk/ndk/
     - export ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973
     - cd agn-shell/agn-shell
