@@ -21,7 +21,7 @@ android {
     namespace = "com.zaxver.agn_app"
     // v1.4.5：编译版本固定 Android 17（API 37，SDK 目录名 android-37.0 由
     // AGP 9 自动解析）——不再跟随 flutter.compileSdkVersion（验收要求）
-    compileSdk = 37
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     externalNativeBuild {
