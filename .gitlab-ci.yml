@@ -8,15 +8,15 @@ variables:
   ANDROID_HOME: "/opt/android-sdk"
   ANDROID_NDK_HOME: "/opt/android-sdk/ndk/27.0.12077973"
   JAVA_HOME: "/usr/lib/jvm/java-17-openjdk-amd64"
+  PATH: "/usr/lib/jvm/java-17-openjdk-amd64/bin:/opt/flutter/bin:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 build:apk:
   stage: build
   image: ubuntu:24.04
   before_script:
     - apt-get update -qq
-    - apt-get install -y -qq curl unzip xz-utils git openjdk-17-jdk > /dev/null 2>&1
+    - DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl unzip xz-utils git openjdk-17-jdk > /dev/null 2>&1
     - git clone --depth 1 --branch stable https://github.com/flutter/flutter.git /opt/flutter
-    - export PATH=$JAVA_HOME/bin:/opt/flutter/bin:$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platform-tools:$PATH
     - flutter --version
     - dart --version
     - curl -sO https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
@@ -25,8 +25,8 @@ build:apk:
     - mv /tmp/cmdline-tools-tmp/* /opt/android-sdk/cmdline-tools/latest/
     - yes | sdkmanager --licenses > /dev/null 2>&1 || true
     - yes | sdkmanager "platform-tools" "platforms;android-37" "build-tools;36.0.0" "ndk;27.0.12077973" "cmake;3.22.1" > /dev/null 2>&1 || true
+    - ls /opt/android-sdk/platforms/ && ls /opt/android-sdk/ndk/
   script:
-    - export PATH=$JAVA_HOME/bin:/opt/flutter/bin:$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platform-tools:$PATH
     - cd agn-shell/agn-shell
     - flutter pub get
     - flutter build apk --release --target-platform android-arm64 --android-skip-build-dependency-validation
