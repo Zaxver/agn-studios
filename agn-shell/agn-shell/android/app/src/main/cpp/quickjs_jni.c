@@ -20,6 +20,9 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
+/* JS_UpdateStackCounter not exported by this libquickjs.so build; no-op */
+static inline void JS_UpdateStackCounter(JSRuntime *rt, intptr_t counter) { (void)rt; (void)counter; }
+
 // 每个 Java QuickJsRuntime 实例对应一组 C 结构
 typedef struct {
     JSRuntime *rt;
