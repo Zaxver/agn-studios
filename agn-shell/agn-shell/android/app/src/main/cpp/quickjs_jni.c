@@ -14,29 +14,11 @@
 #include <unistd.h>
 #include <android/log.h>
 
-// QuickJS C API（从 libquickjs.so 动态链接）
-typedef struct JSRuntime JSRuntime;
-typedef struct JSContext JSContext;
-typedef struct JSValue JSValue;
-
-extern JSRuntime *JS_NewRuntime(void);
-extern JSContext *JS_NewContext(JSRuntime *rt);
-extern JSValue JS_Eval(JSContext *ctx, const char *input, size_t input_len,
-                       const char *filename, int eval_flags);
-extern int JS_IsException(JSValue v);
-extern int JS_ToInt32(JSContext *ctx, int32_t *pres, JSValue val);
-extern const char *JS_ToCString(JSContext *ctx, JSValue val);
-extern void JS_FreeValue(JSContext *ctx, JSValue v);
-extern void JS_FreeContext(JSContext *ctx);
-extern void JS_FreeRuntime(JSRuntime *rt);
-extern void JS_UpdateStackCounter(JSRuntime *rt, intptr_t counter);
+#include "quickjs.h"
 
 #define TAG "AGN-QuickJS"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
-
-#define JS_EVAL_TYPE_GLOBAL 0
-#define JS_EVAL_FLAG_STRICT (1 << 0)
 
 // 每个 Java QuickJsRuntime 实例对应一组 C 结构
 typedef struct {
