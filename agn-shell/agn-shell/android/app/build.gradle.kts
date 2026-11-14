@@ -50,6 +50,11 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        // v1.4.32: Only build arm64-v8a (libquickjs.so only available for this ABI)
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     signingConfigs {
