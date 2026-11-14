@@ -14,7 +14,7 @@
 //   - viewport 截图（captureWebView）
 
 import 'dart:convert';
-import 'dart:crypto';
+import 'package:crypto/crypto.dart';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -116,7 +116,7 @@ class _OAuthAuthorizeScreenState extends State<OAuthAuthorizeScreen> {
 
   Future<void> _exchangeToken(String code) async {
     try {
-      final res = await widget.api.post('/api/v1432/oauth/token', body: {
+      final res = await widget.api.httpPost('/api/v1432/oauth/token', body: {
         'token_endpoint': _tokenEndpointCtrl.text.trim(),
         'client_id': _clientIdCtrl.text.trim(),
         'code': code,
@@ -300,7 +300,7 @@ class _BrowserAgentScreenState extends State<BrowserAgentScreen> {
       return;
     }
     try {
-      await _wvc.runJavaScript(
+      await _wvc.runJavaScriptReturningResult(
         '(() => { const el = document.querySelector("$selector"); '
         'if (el) { el.click(); return "clicked"; } return "not_found"; })()',
       ).then((r) {

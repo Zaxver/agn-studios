@@ -177,6 +177,10 @@ class AgnApi {
   Future<dynamic> httpRaw(String method, String path, [Object? body]) =>
       _http(method, path, body);
 
+  /// v1.4.32: OAuth WebView token exchange uses this.
+  Future<Map<String, dynamic>> httpPost(String path, {Map<String, dynamic>? body}) =>
+      _http('POST', path, body) as Future<Map<String, dynamic>>;
+
   Future<dynamic> _http(String method, String path, [Object? body]) async {
     final base = _remoteBase!;
     final uri = Uri.parse('$base$path');
