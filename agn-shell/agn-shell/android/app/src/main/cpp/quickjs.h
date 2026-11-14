@@ -26,7 +26,7 @@ JSContext *JS_NewContext(JSRuntime *rt);
 JSValue JS_Eval(JSContext *ctx, const char *input, size_t input_len,
                 const char *filename, int eval_flags);
 int JS_ToInt32(JSContext *ctx, int32_t *pres, JSValue val);
-const char *JS_ToCString(JSContext *ctx, JSValue val);
+const char *JS_ToString(JSContext *ctx, JSValue val);
 void JS_FreeValue(JSContext *ctx, JSValue v);
 void JS_FreeContext(JSContext *ctx);
 void JS_FreeRuntime(JSRuntime *rt);

@@ -109,7 +109,7 @@ Java_com_zaxver_agn_app_QuickJsRuntime_nativeEval(JNIEnv *env, jclass cls,
         return (*env)->NewStringUTF(env, buf);
     }
 
-    const char *str = JS_ToCString(st->ctx, val);
+    const char *str = JS_ToString(st->ctx, val);
     JS_FreeValue(st->ctx, val);
     jstring result;
     if (str) {
