@@ -25,6 +25,11 @@ class QuickJsRuntime {
                 Log.e(TAG, "Failed to load libagn_quickjs_jni: ${e.message}")
             }
         }
+
+        // JNI 声明（@JvmStatic 须在 companion object 内）
+        @JvmStatic external fun nativeCreate(): Long
+        @JvmStatic external fun nativeEval(ptr: Long, source: String): String
+        @JvmStatic external fun nativeDestroy(ptr: Long)
     }
 
     private var ptr: Long = 0L
@@ -93,8 +98,5 @@ class QuickJsRuntime {
         }
     }
 
-    // JNI 声明
-    @JvmStatic external fun nativeCreate(): Long
-    @JvmStatic external fun nativeEval(ptr: Long, source: String): String
-    @JvmStatic external fun nativeDestroy(ptr: Long)
+
 }
