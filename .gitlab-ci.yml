@@ -1,0 +1,27 @@
+stages:
+  - build
+
+variables:
+  PUB_HOSTED_URL: "https://pub.flutter-io.cn"
+  FLUTTER_STORAGE_BASE_URL: "https://storage.flutter-io.cn"
+
+build:apk:
+  stage: build
+  image: ghcr.io/cirruslabs/flutter:3.27.0
+  before_script:
+    - export PUB_HOSTED_URL=https://pub.flutter-io.cn
+    - export FLUTTER_STORAGE_BASE_URL=https://storage.flutter-io.cn
+    - yes | sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973" "cmake;3.22.1" >/dev/null 2>&1 || true
+    - export ANDROID_SDK_ROOT=$ANDROID_HOME
+    - export ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973
+  script:
+    - cd agn-shell/agn-shell
+    - flutter pub get
+    - flutter build apk --release --target-platform android-arm64
+  artifacts:
+    paths:
+      - agn-shell/agn-shell/build/app/outputs/flutter-apk/app-release.apk
+    expire_in: 30 days
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_PIPELINE_SOURCE == "web"

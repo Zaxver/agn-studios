@@ -121,7 +121,7 @@ class GatewayApi {
       final rq = await client.postUrl(uri).timeout(const Duration(seconds: 15));
       rq.headers.set('content-type', 'application/json');
       rq.headers.set('authorization', 'Bearer ${key['realKey'] ?? ''}');
-      rq.write(jsonEncode(body));
+      rq.add(utf8.encode(jsonEncode(body)));
       final rs = await rq.close().timeout(const Duration(seconds: 60));
       final raw = await utf8.decoder.bind(rs).join();
       if (rs.statusCode >= 400) {
@@ -220,7 +220,7 @@ class GatewayApi {
             .timeout(const Duration(seconds: 15));
         rq.headers.set('content-type', 'application/json');
         rq.headers.set('authorization', 'Bearer ${key['realKey'] ?? ''}');
-        rq.write(jsonEncode(forwardBody));
+        rq.add(utf8.encode(jsonEncode(forwardBody)));
         final rs = await rq.close().timeout(const Duration(seconds: 120));
 
         // 上游报错 → 分类冷却 + 换 Key

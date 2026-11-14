@@ -281,7 +281,7 @@ class ApiExtras {
           .openUrl(spec.method, spec.uri)
           .timeout(const Duration(seconds: 15));
       spec.headers.forEach((k, v) => rq.headers.set(k, v));
-      rq.write(spec.body);
+      rq.add(utf8.encode(spec.body));
       final rs = await rq.close().timeout(const Duration(seconds: 40));
       final raw = await rs.transform(utf8.decoder).join();
       if (rs.statusCode != 200) {
@@ -534,7 +534,7 @@ class ApiExtras {
         headers.forEach((k, v) => rq.headers.set(k.toString(), v.toString()));
       }
       final b = spec['body'];
-      if (b != null && b.toString().isNotEmpty) rq.write(b.toString());
+      if (b != null && b.toString().isNotEmpty) rq.add(utf8.encode(b.toString()));
       final rs = await rq.close().timeout(const Duration(seconds: 12));
       final raw = await rs.transform(utf8.decoder).join();
       return _json({

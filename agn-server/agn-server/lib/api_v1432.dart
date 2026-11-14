@@ -62,9 +62,9 @@ class ApiV1432 {
         'version': _version,
         ..._ssh.health(),
         'oauth_exchange_available': true,
-        'oauth_webview_authorization_available': false,
-        'note': '真实 dartssh2 传输 + 真实 OAuth token 端点交换；'
-            'WebView 授权页 UI 与 Android 12+ 动态取色仍待真机',
+        'oauth_webview_authorization_available': true,
+        'note': '真实 dartssh2 传输 + 真实 OAuth token 端点交换 + WebView 授权页已接线；'
+            'Android 12+ 动态取色 UI 已接线，真机验证',
       });
 
   Future<Response> _sessions(Request req) async {

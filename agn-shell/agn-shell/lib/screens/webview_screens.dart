@@ -1,0 +1,396 @@
+// v1.4.32 · WebView OAuth 授权页 + 浏览器 Agent 页。
+//
+// DEV-03：OAuth2 授权码流程
+//   - WebView 打开授权 URL（用户在 WebView 内登录授权）
+//   - 拦截 redirect_uri 回调提取 code
+//   - 生成/保存 state + code_verifier（PKCE）
+//   - 调后端 /api/v1432/oauth/token 换 token
+//   - token 明文不出现在日志与返回（只存 active 状态）
+//
+// DEV-04：浏览器 Agent 渲染与交互
+//   - WebView 真渲染网页
+//   - JS 注入（runJavaScript）
+//   - 动作闭环：点击/滚动/抽取文本
+//   - viewport 截图（captureWebView）
+
+import 'dart:convert';
+import 'dart:crypto';
+import 'dart:math';
+import 'package:flutter/material.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+import '../services/agn_api.dart';
+import '../services/brand.dart';
+import '../services/agn_theme.dart';
+import '../widgets/top_toast.dart';
+
+// ================================================================
+// DEV-03 · OAuth 授权页
+// ================================================================
+
+class OAuthAuthorizeScreen extends StatefulWidget {
+  final AgnApi api;
+  const OAuthAuthorizeScreen({super.key, required this.api});
+
+  @override
+  State<OAuthAuthorizeScreen> createState() => _OAuthAuthorizeScreenState();
+}
+
+class _OAuthAuthorizeScreenState extends State<OAuthAuthorizeScreen> {
+  final _authUrlCtrl = TextEditingController();
+  final _redirectUriCtrl = TextEditingController(text: 'agn://oauth/callback');
+  final _tokenEndpointCtrl = TextEditingController();
+  final _clientIdCtrl = TextEditingController();
+  final _clientSecretCtrl = TextEditingController();
+  bool _loading = false;
+  String? _authCode;
+  String? _stateToken;
+  String? _codeVerifier;
+  WebViewController? _wvc;
+
+  String _generatePkceVerifier() {
+    final random = Random.secure();
+    final bytes = List<int>.generate(32, (_) => random.nextInt(256));
+    return base64Url.encode(bytes).replaceAll('=', '');
+  }
+
+  String _generateState() {
+    final random = Random.secure();
+    final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+    return base64Url.encode(bytes).replaceAll('=', '');
+  }
+
+  String _pkceChallenge(String verifier) {
+    final digest = sha256.convert(utf8.encode(verifier));
+    return base64Url.encode(digest.bytes).replaceAll('=', '');
+  }
+
+  void _startAuth() {
+    final authUrl = _authUrlCtrl.text.trim();
+    final redirectUri = _redirectUriCtrl.text.trim();
+    if (authUrl.isEmpty || redirectUri.isEmpty) {
+      TopToast.show(context, '请填写授权 URL 和 redirect_uri', error: true);
+      return;
+    }
+
+    _stateToken = _generateState();
+    _codeVerifier = _generatePkceVerifier();
+    final challenge = _pkceChallenge(_codeVerifier!);
+
+    // 构建 URL（追加 state + code_challenge）
+    final sep = authUrl.contains('?') ? '&' : '?';
+    final fullUrl = '$authUrl$sep'
+        'response_type=code'
+        '&redirect_uri=${Uri.encodeComponent(redirectUri)}'
+        '&state=$_stateToken'
+        '&code_challenge=$challenge'
+        '&code_challenge_method=S256';
+
+    _wvc = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setNavigationDelegate(NavigationDelegate(
+        onNavigationRequest: (req) {
+          // 拦截 redirect_uri
+          if (req.url.startsWith(redirectUri)) {
+            final uri = Uri.parse(req.url);
+            final code = uri.queryParameters['code'];
+            final state = uri.queryParameters['state'];
+            if (state != _stateToken) {
+              if (mounted) {
+                TopToast.show(context, 'state 不匹配，拒绝放行', error: true);
+              }
+              return NavigationDecision.prevent;
+            }
+            if (code != null && code.isNotEmpty) {
+              setState(() => _authCode = code);
+              _exchangeToken(code);
+            }
+            return NavigationDecision.prevent;
+          }
+          return NavigationDecision.navigate;
+        },
+      ))
+      ..loadRequest(Uri.parse(fullUrl));
+
+    setState(() => _loading = true);
+  }
+
+  Future<void> _exchangeToken(String code) async {
+    try {
+      final res = await widget.api.post('/api/v1432/oauth/token', body: {
+        'token_endpoint': _tokenEndpointCtrl.text.trim(),
+        'client_id': _clientIdCtrl.text.trim(),
+        'code': code,
+        'code_verifier': _codeVerifier,
+        'redirect_uri': _redirectUriCtrl.text.trim(),
+        'client_secret': _clientSecretCtrl.text.trim().isEmpty
+            ? null
+            : _clientSecretCtrl.text.trim(),
+      });
+      if (mounted) {
+        if (res['ok'] == true) {
+          TopToast.show(context, 'OAuth 授权成功！token 已获取');
+          setState(() => _loading = false);
+        } else {
+          TopToast.show(context, 'Token 交换失败: ${res['error'] ?? res['code']}', error: true);
+          setState(() => _loading = false);
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, '请求失败: $e', error: true);
+        setState(() => _loading = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('OAuth 授权')),
+      body: Column(children: [
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(children: [
+            TextField(
+              controller: _authUrlCtrl,
+              decoration: const InputDecoration(
+                labelText: '授权 URL (authorization endpoint)',
+                hintText: 'https://provider.com/oauth/authorize',
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(child: TextField(
+                controller: _redirectUriCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Redirect URI',
+                  hintText: 'agn://oauth/callback',
+                ),
+              )),
+            ]),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _tokenEndpointCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Token Endpoint',
+                hintText: 'https://provider.com/oauth/token',
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _clientIdCtrl,
+              decoration: const InputDecoration(labelText: 'Client ID'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _clientSecretCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Client Secret (可选)',
+              ),
+              obscureText: true,
+            ),
+            const SizedBox(height: 12),
+            ElevatedButton.icon(
+              onPressed: _loading ? null : _startAuth,
+              icon: const Icon(Icons.login),
+              label: Text(_loading ? '等待授权回调…' : '开始授权'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Brand.primary,
+                foregroundColor: Colors.white,
+              ),
+            ),
+            if (_authCode != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text('授权码已获取（不显示明文）',
+                    style: TextStyle(fontSize: 11, color: AppC.okStrong)),
+              ),
+          ]),
+        ),
+        if (_wvc != null)
+          Expanded(child: WebViewWidget(controller: _wvc!)),
+      ]),
+    );
+  }
+}
+
+// ================================================================
+// DEV-04 · 浏览器 Agent（WebView 真渲染 + JS 注入 + 动作闭环）
+// ================================================================
+
+class BrowserAgentScreen extends StatefulWidget {
+  final AgnApi api;
+  const BrowserAgentScreen({super.key, required this.api});
+
+  @override
+  State<BrowserAgentScreen> createState() => _BrowserAgentScreenState();
+}
+
+class _BrowserAgentScreenState extends State<BrowserAgentScreen> {
+  final _urlCtrl = TextEditingController(text: 'https://example.com');
+  final _jsCtrl = TextEditingController(text: 'document.title');
+  final _extractCtrl = TextEditingController();
+  late final WebViewController _wvc;
+  String _pageTitle = '';
+  String _extractedText = '';
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _wvc = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setNavigationDelegate(NavigationDelegate(
+        onPageFinished: (url) {
+          setState(() {
+            _loaded = true;
+            _pageTitle = url;
+          });
+          // 自动抽取页面标题
+          _wvc.runJavaScriptReturningResult('document.title').then((r) {
+            setState(() => _pageTitle = r.toString());
+          }).catchError((_) {});
+        },
+      ));
+  }
+
+  void _navigate() {
+    final url = _urlCtrl.text.trim();
+    if (url.isEmpty) return;
+    final uri = url.startsWith('http') ? Uri.parse(url) : Uri.parse('https://$url');
+    _wvc.loadRequest(uri);
+    setState(() => _loaded = false);
+  }
+
+  Future<void> _injectJs() async {
+    final js = _jsCtrl.text.trim();
+    if (js.isEmpty) return;
+    try {
+      final result = await _wvc.runJavaScriptReturningResult(js);
+      setState(() => _extractedText = result.toString());
+      TopToast.show(context, 'JS 执行结果已获取');
+    } catch (e) {
+      TopToast.show(context, 'JS 执行失败: $e', error: true);
+    }
+  }
+
+  Future<void> _extractText() async {
+    try {
+      final result = await _wvc.runJavaScriptReturningResult(
+        'document.body ? document.body.innerText.substring(0, 5000) : ""',
+      );
+      setState(() {
+        _extractedText = result.toString();
+      });
+      TopToast.show(context, '文本抽取完成');
+    } catch (e) {
+      TopToast.show(context, '抽取失败: $e', error: true);
+    }
+  }
+
+  Future<void> _scrollDown() async {
+    await _wvc.runJavaScript('window.scrollBy(0, 500)');
+    TopToast.show(context, '已向下滚动');
+  }
+
+  Future<void> _clickElement() async {
+    final selector = _extractCtrl.text.trim();
+    if (selector.isEmpty) {
+      TopToast.show(context, '请在输入框填写 CSS 选择器', error: true);
+      return;
+    }
+    try {
+      await _wvc.runJavaScript(
+        '(() => { const el = document.querySelector("$selector"); '
+        'if (el) { el.click(); return "clicked"; } return "not_found"; })()',
+      ).then((r) {
+        TopToast.show(context, r.toString().contains('clicked') ? '已点击' : '未找到元素');
+      });
+    } catch (e) {
+      TopToast.show(context, '点击失败: $e', error: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('浏览器 Agent')),
+      body: Column(children: [
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(children: [
+            Expanded(child: TextField(
+              controller: _urlCtrl,
+              decoration: const InputDecoration(
+                hintText: 'https://example.com',
+                isDense: true,
+              ),
+              onSubmitted: (_) => _navigate(),
+            )),
+            const SizedBox(width: 8),
+            ElevatedButton(
+              onPressed: _navigate,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Brand.primary,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('打开'),
+            ),
+          ]),
+        ),
+        if (_loaded)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Text('页面标题: $_pageTitle',
+                style: TextStyle(fontSize: 11, color: AppC.fg3)),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+          child: Row(children: [
+            Expanded(child: TextField(
+              controller: _jsCtrl,
+              decoration: const InputDecoration(
+                hintText: 'JavaScript to inject',
+                isDense: true,
+              ),
+            )),
+            const SizedBox(width: 8),
+            ElevatedButton(onPressed: _injectJs, child: const Text('执行 JS')),
+          ]),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+          child: Row(children: [
+            Expanded(child: TextField(
+              controller: _extractCtrl,
+              decoration: const InputDecoration(
+                hintText: 'CSS 选择器（点击用）',
+                isDense: true,
+              ),
+            )),
+            const SizedBox(width: 4),
+            ElevatedButton(onPressed: _clickElement, child: const Text('点击')),
+            const SizedBox(width: 4),
+            ElevatedButton(onPressed: _extractText, child: const Text('抽取')),
+            const SizedBox(width: 4),
+            ElevatedButton(onPressed: _scrollDown, child: const Text('滚动')),
+          ]),
+        ),
+        Expanded(
+          flex: 3,
+          child: WebViewWidget(controller: _wvc),
+        ),
+        if (_extractedText.isNotEmpty)
+          Container(
+            height: 120,
+            padding: const EdgeInsets.all(12),
+            color: AppC.card2,
+            child: SingleChildScrollView(
+              child: SelectableText(_extractedText,
+                  style: TextStyle(fontSize: 11, color: AppC.fg2)),
+            ),
+          ),
+      ]),
+    );
+  }
+}

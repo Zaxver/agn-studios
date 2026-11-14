@@ -18,11 +18,13 @@ import '../models/agn_models.dart';
 import '../services/agn_api.dart';
 import '../services/brand.dart';
 import '../services/agn_theme.dart';
+import '../services/dynamic_color_service.dart';
 import '../services/system_channel.dart';
 import '../widgets/top_toast.dart';
 import 'debug_screen.dart';
 import 'gateway_screen.dart';
 import 'tools_screens.dart';
+import 'webview_screens.dart';
 import '../l10n/app_strings.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -228,6 +230,12 @@ class _SettingsScreenState extends State<SettingsScreen>
             _tile(context, Icons.bug_report_outlined, tr('调试器'),
                 tr('权限 · Shizuku/ROOT · 电池 · 终端'),
                 page: DebugScreen(api: api)),
+            _tile(context, Icons.login_outlined, 'OAuth 授权',
+                'WebView 授权码流程 · PKCE · token 交换',
+                page: OAuthAuthorizeScreen(api: api)),
+            _tile(context, Icons.web_outlined, '浏览器 Agent',
+                'WebView 真渲染 · JS 注入 · 点击/滚动/抽取',
+                page: BrowserAgentScreen(api: api)),
             // v1.4.1：「权限设置（AI 能力门控）」空页 tile 删除——系统权限
             // 统一在调试器页（验收：权限页无可操作项）；技能门控随 Skills
             // 置灰暂不开放
@@ -702,6 +710,36 @@ class _ThemePageState extends State<_ThemePage> with _Cfg {
     (tr('樱粉'), Color(0xFFF9A8C9)),
   ];
 
+  bool _dcBusy = false;
+  Map<String, dynamic>? _dcResult;
+
+  Future<void> _resolveDynamicColor() async {
+    setState(() => _dcBusy = true);
+    try {
+      final svc = DynamicColorService();
+      final r = await svc.resolve(
+        dark: cfg(['general', 'theme_mode'], 'dark') == 'dark');
+      if (mounted) setState(() => _dcResult = r);
+      if (r['dynamic_from_wallpaper'] == true) {
+        final scheme = r['scheme'] as Map<String, dynamic>?;
+        final roles = scheme?['roles'] as Map?;
+        final primary = roles?['primary'];
+        if (primary is String && primary.isNotEmpty) {
+          patch({'general': {'theme_color': tr('动态取色')}});
+          TopToast.show(context,
+              '动态取色成功：seed=${r['seed']}，primary=$primary');
+        }
+      } else {
+        TopToast.show(context,
+            '未取到壁纸色（${r['reason']}），已回落到静态 seed');
+      }
+    } catch (e) {
+      if (mounted) TopToast.show(context, '取色异常：$e', error: true);
+    } finally {
+      if (mounted) setState(() => _dcBusy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final pureBlack = cfg(['general', 'pure_black'], true) as bool;
@@ -723,6 +761,31 @@ class _ThemePageState extends State<_ThemePage> with _Cfg {
           _chips([for (final c in _colors) (tr(c.$1), c.$1)], color,
               (v) => patch({'general': {'theme_color': v}}),
               swatch: {for (final c in _colors) c.$1: c.$2}),
+          _secLabel('动态取色（Android 12+）'),
+          Row(children: [
+            ElevatedButton.icon(
+              onPressed: _dcBusy ? null : _resolveDynamicColor,
+              icon: _dcBusy
+                  ? const SizedBox(width: 16, height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.colorize, size: 18),
+              label: Text(_dcBusy ? '取色中…' : '从壁纸取色'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Brand.primary,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              ),
+            ),
+            const SizedBox(width: 12),
+            if (_dcResult != null)
+              Expanded(child: Text(
+                _dcResult!['dynamic_from_wallpaper'] == true
+                    ? 'seed: ${_dcResult!['seed']}'
+                    : '未取到（${_dcResult!['reason']}）',
+                style: TextStyle(fontSize: 11, color: AppC.fg3),
+                maxLines: 2, overflow: TextOverflow.ellipsis,
+              )),
+          ]),
           _secLabel(tr('字体大小')),
           _chips([(tr('小'), '小'), (tr('标准'), '标准'), (tr('大'), '大'), (tr('特大'), '特大')],
               font, (v) => patch({'general': {'font_scale': v}})),

@@ -29,6 +29,8 @@ class MainActivity : FlutterActivity() {
         // v1.4.32：Android 12+ 壁纸动态取色（只读取 seed，失败如实回落；
         // 注册失败同样不影响主流程，真机行为待用户测试）。
         try { DynamicColorChannel(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
+        // v1.4.32：QuickJS-JNI 引擎（真机 JS 求值，后台线程执行不卡 UI）
+        try { QuickJsRuntime().attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "agn/system")
         channel?.setMethodCallHandler { call, result ->
             try {

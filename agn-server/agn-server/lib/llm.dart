@@ -1782,7 +1782,7 @@ class LlmService {
           .openUrl(spec.method, spec.uri)
           .timeout(const Duration(seconds: 15));
       spec.headers.forEach((k, v) => rq.headers.set(k, v));
-      rq.write(spec.body);
+      rq.add(utf8.encode(spec.body));
       final rs = await rq.close().timeout(const Duration(seconds: 60));
       final raw = await rs.transform(utf8.decoder).join();
       if (rs.statusCode != 200) {
