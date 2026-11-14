@@ -1,10 +1,8 @@
 stages:
   - build
-
 variables:
   PUB_HOSTED_URL: "https://pub.flutter-io.cn"
   FLUTTER_STORAGE_BASE_URL: "https://storage.flutter-io.cn"
-
 build:apk:
   stage: build
   image: ubuntu:24.04
@@ -17,12 +15,15 @@ build:apk:
     - git clone --depth 1 --branch stable https://github.com/flutter/flutter.git /opt/flutter
     - export PATH=/opt/flutter/bin:$PATH
     - flutter --version
-    - dart --version
     - curl -sO https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-    - unzip -q commandlinetools-linux-11076708_latest.zip -d /opt/android-sdk
+    - unzip -q commandlinetools-linux-11076708_latest.zip -d /tmp/cmdline-tools-tmp
+    - mkdir -p /opt/android-sdk/cmdline-tools/latest
+    - mv /tmp/cmdline-tools-tmp/* /opt/android-sdk/cmdline-tools/latest/
     - export ANDROID_SDK_ROOT=/opt/android-sdk
+    - export ANDROID_HOME=/opt/android-sdk
     - export PATH=$PATH:$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platform-tools
-    - yes | /opt/android-sdk/cmdline-tools/bin/sdkmanager --sdk_root=/opt/android-sdk "platform-tools" "platforms;android-36" "platforms;android-37" "build-tools;36.0.0" "ndk;27.0.12077973" "cmake;3.22.1" >> /dev/null 2>&1 || true
+    - yes | sdkmanager --licenses > /dev/null 2>&1 || true
+    - yes | sdkmanager "platform-tools" "platforms;android-37" "build-tools;36.0.0" "ndk;27.0.12077973" "cmake;3.22.1" > /dev/null 2>&1 || true
     - export ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973
   script:
     - cd agn-shell/agn-shell
