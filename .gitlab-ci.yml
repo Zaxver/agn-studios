@@ -8,6 +8,8 @@ variables:
 build:apk:
   stage: build
   image: ubuntu:24.04
+  only:
+    - main
   script:
     - export DEBIAN_FRONTEND=noninteractive
     - apt-get update -qq && apt-get install -y -qq curl unzip xz-utils git openjdk-17-jdk > /dev/null 2>&1
@@ -32,6 +34,3 @@ build:apk:
     paths:
       - agn-shell/agn-shell/build/app/outputs/flutter-apk/app-release.apk
     expire_in: 30 days
-  rules:
-    - if: "$CI_COMMIT_BRANCH == "main""
-    - when: on_success
