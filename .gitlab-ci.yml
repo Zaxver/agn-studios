@@ -11,8 +11,27 @@ build:apk:
   only:
     - main
   script:
-    - export DEBIAN_FRONTEND=noninteractive && apt-get update -qq && apt-get install -y -qq curl unzip xz-utils git openjdk-17-jdk > /dev/null 2>&1 && export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 && export ANDROID_SDK_ROOT=/opt/android-sdk && export ANDROID_HOME=/opt/android-sdk && git clone --depth 1 --branch stable https://github.com/flutter/flutter.git /opt/flutter && export PATH="$JAVA_HOME/bin:/opt/flutter/bin:$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platform-tools:$PATH" && flutter --version && curl -sO https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip && unzip -q commandlinetools-linux-11076708_latest.zip -d /tmp/cmdline-tools-tmp && mkdir -p /opt/android-sdk/cmdline-tools/latest && mv /tmp/cmdline-tools-tmp/* /opt/android-sdk/cmdline-tools/latest/ && yes | sdkmanager --licenses > /dev/null 2>&1 || true && yes | sdkmanager "platform-tools" "platforms;android-37" "build-tools;36.0.0" "ndk;27.0.12077973" "cmake;3.22.1" && ls /opt/android-sdk/platforms/ && ls /opt/android-sdk/ndk/ && export ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973
-    - cd agn-shell/agn-shell && /opt/flutter/bin/flutter pub get && /opt/flutter/bin/flutter build apk --release --target-platform android-arm64 --android-skip-build-dependency-validation
+    - export DEBIAN_FRONTEND=noninteractive
+    - apt-get update -qq && apt-get install -y -qq curl unzip xz-utils git openjdk-17-jdk > /dev/null 2>&1
+    - export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+    - git clone --depth 1 --branch stable https://github.com/flutter/flutter.git /opt/flutter
+    - export PATH="$JAVA_HOME/bin:/opt/flutter/bin:$PATH"
+    - flutter --version
+    - curl -sO https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+    - unzip -q commandlinetools-linux-11076708_latest.zip -d /tmp/cmdline-tools
+    - mkdir -p /opt/android-sdk/cmdline-tools/latest
+    - cp -r /tmp/cmdline-tools/cmdline-tools/* /opt/android-sdk/cmdline-tools/latest/
+    - export ANDROID_SDK_ROOT=/opt/android-sdk
+    - export ANDROID_HOME=/opt/android-sdk
+    - export PATH="$JAVA_HOME/bin:/opt/flutter/bin:$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platform-tools:$PATH"
+    - which sdkmanager && sdkmanager --version
+    - yes | sdkmanager --licenses > /dev/null 2>&1 || true
+    - yes | sdkmanager "platform-tools" "platforms;android-37" "build-tools;36.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+    - ls /opt/android-sdk/platforms/ && ls /opt/android-sdk/ndk/
+    - export ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973
+    - cd agn-shell/agn-shell
+    - flutter pub get
+    - flutter build apk --release --target-platform android-arm64 --android-skip-build-dependency-validation
   artifacts:
     paths:
       - agn-shell/agn-shell/build/app/outputs/flutter-apk/app-release.apk
