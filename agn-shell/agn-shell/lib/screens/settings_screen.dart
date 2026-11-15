@@ -1310,6 +1310,7 @@ class _ModelSettingsPageState extends State<_ModelSettingsPage> with _Cfg {
 
   double? _temp; // 拖动中的本地值（松手才落库，拖动中实时回显）
   double? _topP;
+  bool _fetching = false;
   // 数字输入框控制器（每模型 ctx 等）
   final _ctxCtrls = <String, TextEditingController>{};
   final _numCtrls = <String, TextEditingController>{}; // _numberField 复用
@@ -1333,6 +1334,128 @@ class _ModelSettingsPageState extends State<_ModelSettingsPage> with _Cfg {
   }
 
   // ===================== 模型目录管理（v1.4.0 自网关剥离合并至此） =====================
+  /// 自动获取模型：遍历已有提供商 + Key，调用上游 /models 拉取列表，弹窗勾选添加
+  Future<void> _fetchModels() async {
+    if (api.providers.isEmpty) {
+      TopToast.show(context, tr('请先在 API Keys 页添加至少一个提供商'));
+      return;
+    }
+    final keys = api.apiKeys;
+    if (keys.isEmpty) {
+      TopToast.show(context, tr('请先在 API Keys 页添加至少一个 API Key'));
+      return;
+    }
+    // 按提供商分组，取每个提供商的第一个可用 Key
+    final Map<String, String> provKeyMap = {};
+    for (final p in api.providers) {
+      final provName = p['name'] as String;
+      final base = (p['base'] as String?) ?? provName;
+      final matching = keys.where((k) => k.prov == provName && k.status == 'available');
+      if (matching.isNotEmpty) {
+        provKeyMap[base] = matching.first.realKey;
+      }
+    }
+    if (provKeyMap.isEmpty) {
+      TopToast.show(context, tr('没有可用的 API Key（全部冷却中或异常）'));
+      return;
+    }
+    setState(() => _fetching = true);
+    final allModels = <Map<String, dynamic>>[];
+    final errors = <String>[];
+    try {
+      for (final entry in provKeyMap.entries) {
+        try {
+          final models = await api.fetchUpstreamModels(entry.key, entry.value);
+          // 标记来源提供商 base url
+          for (final m in models) {
+            m['_base'] = entry.key;
+          }
+          allModels.addAll(models);
+        } catch (e) {
+          errors.add('${entry.key}: $e');
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _fetching = false);
+    }
+    if (!mounted) return;
+    if (allModels.isEmpty) {
+      TopToast.show(context, trParams('获取失败：{p0}', {'p0': errors.join('; ')}));
+      return;
+    }
+    // 已有模型 ID 集合
+    final existingIds = api.models.map((m) => m['id'] as String).toSet();
+    // 过滤掉已有的
+    final newModels = allModels.where((m) => !existingIds.contains(m['id'] as String)).toList();
+    if (newModels.isEmpty) {
+      TopToast.show(context, trParams('获取到 {p0} 个模型，但全部已存在', {'p0': allModels.length}));
+      return;
+    }
+    // 弹窗勾选
+    final selected = <String>{};
+    selected.addAll(newModels.take(5).map((m) => m['id'] as String));
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          backgroundColor: AppC.sheet,
+          title: Text(trParams('获取到 {p0} 个模型，勾选要启用的（已按常见模型自动标注识图能力）', {'p0': newModels.length}), style: TextStyle(fontSize: 14)),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: newModels.length,
+              itemBuilder: (ctx, i) {
+                final m = newModels[i];
+                final id = m['id'] as String;
+                final vision = m['vision'] == true;
+                return CheckboxListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(id, style: TextStyle(fontSize: 13, color: AppC.fg)),
+                  subtitle: Text(m['_base'] as String, style: TextStyle(fontSize: 10, color: Colors.grey[500])),
+                  trailing: vision ? Icon(Icons.visibility, size: 14, color: Brand.primary) : null,
+                  value: selected.contains(id),
+                  onChanged: (v) => setD(() => v == true ? selected.add(id) : selected.remove(id)),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(tr('取消'))),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(trParams('添加 {p0} 个', {'p0': selected.length}))),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || selected.isEmpty) return;
+    // 批量添加选中的模型
+    int added = 0;
+    for (final m in newModels) {
+      final id = m['id'] as String;
+      if (!selected.contains(id)) continue;
+      // 查找该 base 对应的提供商名
+      final base = m['_base'] as String;
+      String provName = base;
+      for (final p in api.providers) {
+        if ((p['base'] as String?) == base || p['name'] == base) {
+          provName = p['name'] as String;
+          break;
+        }
+      }
+      final ok = await api.addModel(
+          id: id, prov: provName, effort: true,
+          vision: m['vision'] == true, ctx: 32768);
+      if (ok) added++;
+    }
+    if (!mounted) return;
+    TopToast.show(context, trParams('已添加 {p0} 个模型', {'p0': added}));
+    setState(() {});
+  }
 
   /// 添加模型对话框（ID / 提供商 / 上下文 / 识图）→ POST /api/models
   Future<void> _showAddModel() async {
@@ -1584,9 +1707,8 @@ class _ModelSettingsPageState extends State<_ModelSettingsPage> with _Cfg {
         padding: const EdgeInsets.all(16),
         children: [
           _secLabel(tr('模型目录（自网关剥离合并，直接调用网关模型）')),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton.icon(
+          Row(children: [
+            OutlinedButton.icon(
               style: OutlinedButton.styleFrom(
                 foregroundColor: Brand.primary,
                 side: BorderSide(color: Brand.primary),
@@ -1598,7 +1720,23 @@ class _ModelSettingsPageState extends State<_ModelSettingsPage> with _Cfg {
               icon: const Icon(Icons.add, size: 16),
               label: Text(tr('添加模型')),
             ),
-          ),
+            const SizedBox(width: 10),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Brand.primary,
+                side: BorderSide(color: Brand.primary),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                textStyle: const TextStyle(fontSize: 12),
+              ),
+              onPressed: _fetching ? null : _fetchModels,
+              icon: _fetching
+                  ? const SizedBox(width: 16, height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.cloud_download_outlined, size: 16),
+              label: Text(tr('自动获取模型')),
+            ),
+          ]),
           const SizedBox(height: 8),
           if (models.isEmpty)
             Text(tr('暂无模型：请在 API Keys 页添加提供商与 Key，或点击上方「添加模型」'),
