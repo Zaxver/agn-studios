@@ -59,14 +59,14 @@ class OverlayChannel(private val activity: Activity) {
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {
-                result.success(mapOf("ok" to false, "error" to e.message))
+                result.success(mapOf<String, Any>("ok" to false, "error" to e.message))
             }
         }
     }
 
     private fun handleShow(text: String, x: Int, y: Int, w: Int, h: Int): Map<String, Any> {
         if (!Settings.canDrawOverlays(activity)) {
-            return mapOf("ok" to false, "error" to "overlay_permission_not_granted",
+            return mapOf<String, Any>("ok" to false, "error" to "overlay_permission_not_granted",
                 "hint" to "请在设置中授予悬浮窗权限")
         }
         if (overlayView != null) {
@@ -111,21 +111,21 @@ class OverlayChannel(private val activity: Activity) {
 
         try {
             wm.addView(container, lp)
-            return mapOf("ok" to true, "x" to x, "y" to y, "w" to w, "h" to h)
+            return mapOf<String, Any>("ok" to true, "x" to x, "y" to y, "w" to w, "h" to h)
         } catch (e: Exception) {
-            return mapOf("ok" to false, "error" to e.message)
+            return mapOf<String, Any>("ok" to false, "error" to e.message)
         }
     }
 
     private fun handleUpdate(text: String): Map<String, Any> {
         val view = overlayView
-            ?: return mapOf("ok" to false, "error" to "not_showing")
+            ?: return mapOf<String, Any>("ok" to false, "error" to "not_showing")
         try {
             val tv = (view as? FrameLayout)?.getChildAt(0) as? TextView
             tv?.text = text
-            return mapOf("ok" to true)
+            return mapOf<String, Any>("ok" to true)
         } catch (e: Exception) {
-            return mapOf("ok" to false, "error" to e.message)
+            return mapOf<String, Any>("ok" to false, "error" to e.message)
         }
     }
 
@@ -138,9 +138,9 @@ class OverlayChannel(private val activity: Activity) {
             }
             overlayView = null
             params = null
-            return mapOf("ok" to true)
+            return mapOf<String, Any>("ok" to true)
         } catch (e: Exception) {
-            return mapOf("ok" to false, "error" to e.message)
+            return mapOf<String, Any>("ok" to false, "error" to e.message)
         }
     }
 }

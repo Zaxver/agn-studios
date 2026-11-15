@@ -260,8 +260,8 @@ class AgnAccessibilityService : AccessibilityService() {
         val action = when (direction) {
             "up" -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
             "down" -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-            "left" -> AccessibilityNodeInfo.ACTION_SCROLL_LEFT
-            "right" -> AccessibilityNodeInfo.ACTION_SCROLL_RIGHT
+            "left" -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            "right" -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
             else -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
         }
         val ok = scrollable.performAction(action)

@@ -81,7 +81,7 @@ class ScreenCaptureChannel(private val activity: Activity) {
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "error: ${e.message}")
-                result.success(mapOf("ok" to false, "error" to e.message))
+                result.success(mapOf<String, Any>("ok" to false, "error" to e.message))
             }
         }
     }
@@ -122,7 +122,8 @@ class ScreenCaptureChannel(private val activity: Activity) {
                     imageReader = null
                 }
             }
-            proj.registerCallback(callback, Handler(activity.mainLooper))
+            val cb = callback!!
+            proj.registerCallback(cb, Handler(activity.mainLooper))
             projection = proj
             pr?.success("granted")
         } catch (e: Exception) {
@@ -133,7 +134,7 @@ class ScreenCaptureChannel(private val activity: Activity) {
     /// 截屏并返回 base64 PNG
     private fun handleCaptureScreen(): Map<String, Any> {
         val proj = projection
-            ?: return mapOf("ok" to false, "error" to "not_authorized",
+            ?: return mapOf<String, Any>("ok" to false, "error" to "not_authorized",
                 "hint" to "请先调用 requestPermission 授权屏幕录制")
 
         val metrics = DisplayMetrics()
@@ -162,7 +163,7 @@ class ScreenCaptureChannel(private val activity: Activity) {
             // 等待帧就绪
             val image = waitForImage(reader, 3000)
             if (image == null) {
-                return mapOf("ok" to false, "error" to "frame_timeout")
+                return mapOf<String, Any>("ok" to false, "error" to "frame_timeout")
             }
 
             image.use {
@@ -189,7 +190,7 @@ class ScreenCaptureChannel(private val activity: Activity) {
                 cropped.compress(Bitmap.CompressFormat.PNG, 80, baos)
                 val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
 
-                return mapOf(
+                return mapOf<String, Any>(
                     "ok" to true,
                     "b64" to b64,
                     "format" to "png",
@@ -198,7 +199,7 @@ class ScreenCaptureChannel(private val activity: Activity) {
                 )
             }
         } catch (e: Exception) {
-            return mapOf("ok" to false, "error" to e.message)
+            return mapOf<String, Any>("ok" to false, "error" to e.message)
         } finally {
             virtualDisplay?.release()
             virtualDisplay = null
@@ -208,7 +209,7 @@ class ScreenCaptureChannel(private val activity: Activity) {
     /// 截屏并返回原始 RGBA_8888 base64（交给 Rust screen.frame.rle 处理）
     private fun handleCaptureScreenRaw(): Map<String, Any> {
         val proj = projection
-            ?: return mapOf("ok" to false, "error" to "not_authorized")
+            ?: return mapOf<String, Any>("ok" to false, "error" to "not_authorized")
 
         val metrics = DisplayMetrics()
         @Suppress("DEPRECATION")
@@ -235,7 +236,7 @@ class ScreenCaptureChannel(private val activity: Activity) {
 
             val image = waitForImage(reader, 3000)
             if (image == null) {
-                return mapOf("ok" to false, "error" to "frame_timeout")
+                return mapOf<String, Any>("ok" to false, "error" to "frame_timeout")
             }
 
             image.use {
@@ -258,7 +259,7 @@ class ScreenCaptureChannel(private val activity: Activity) {
                 }
 
                 val b64 = Base64.encodeToString(cleanBytes, Base64.NO_WRAP)
-                return mapOf(
+                return mapOf<String, Any>(
                     "ok" to true,
                     "b64" to b64,
                     "format" to "rgba_8888",
@@ -268,7 +269,7 @@ class ScreenCaptureChannel(private val activity: Activity) {
                 )
             }
         } catch (e: Exception) {
-            return mapOf("ok" to false, "error" to e.message)
+            return mapOf<String, Any>("ok" to false, "error" to e.message)
         } finally {
             virtualDisplay?.release()
             virtualDisplay = null
