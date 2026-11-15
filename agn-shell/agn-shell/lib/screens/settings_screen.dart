@@ -1414,7 +1414,7 @@ class _ModelSettingsPageState extends State<_ModelSettingsPage> with _Cfg {
                   contentPadding: EdgeInsets.zero,
                   title: Text(id, style: TextStyle(fontSize: 13, color: AppC.fg)),
                   subtitle: Text(m['_base'] as String, style: TextStyle(fontSize: 10, color: Colors.grey[500])),
-                  trailing: vision ? Icon(Icons.visibility, size: 14, color: Brand.primary) : null,
+                  secondary: vision ? Icon(Icons.visibility, size: 14, color: Brand.primary) : null,
                   value: selected.contains(id),
                   onChanged: (v) => setD(() => v == true ? selected.add(id) : selected.remove(id)),
                 );
