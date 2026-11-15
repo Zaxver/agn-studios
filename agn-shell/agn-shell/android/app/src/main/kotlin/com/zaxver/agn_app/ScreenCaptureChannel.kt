@@ -81,7 +81,7 @@ class ScreenCaptureChannel(private val activity: Activity) {
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "error: ${e.message}")
-                result.success(mapOf<String, Any>("ok" to false, "error" to e.message))
+                result.success(mapOf<String, Any>("ok" to false, "error" to (e.message ?: "unknown")))
             }
         }
     }
@@ -108,7 +108,7 @@ class ScreenCaptureChannel(private val activity: Activity) {
                     as MediaProjectionManager
             projection?.stop()
             val proj = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                mpm.getMediaProjection(resultCode, data)
+                mpm.getMediaProjection(resultCode, data)!!
             } else {
                 pr?.success("unsupported")
                 return
@@ -199,7 +199,7 @@ class ScreenCaptureChannel(private val activity: Activity) {
                 )
             }
         } catch (e: Exception) {
-            return mapOf<String, Any>("ok" to false, "error" to e.message)
+            return mapOf<String, Any>("ok" to false, "error" to (e.message ?: "unknown"))
         } finally {
             virtualDisplay?.release()
             virtualDisplay = null
@@ -269,7 +269,7 @@ class ScreenCaptureChannel(private val activity: Activity) {
                 )
             }
         } catch (e: Exception) {
-            return mapOf<String, Any>("ok" to false, "error" to e.message)
+            return mapOf<String, Any>("ok" to false, "error" to (e.message ?: "unknown"))
         } finally {
             virtualDisplay?.release()
             virtualDisplay = null

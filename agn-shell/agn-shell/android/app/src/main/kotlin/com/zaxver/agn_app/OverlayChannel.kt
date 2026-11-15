@@ -59,7 +59,7 @@ class OverlayChannel(private val activity: Activity) {
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {
-                result.success(mapOf<String, Any>("ok" to false, "error" to e.message))
+                result.success(mapOf<String, Any>("ok" to false, "error" to (e.message ?: "unknown")))
             }
         }
     }
@@ -113,7 +113,7 @@ class OverlayChannel(private val activity: Activity) {
             wm.addView(container, lp)
             return mapOf<String, Any>("ok" to true, "x" to x, "y" to y, "w" to w, "h" to h)
         } catch (e: Exception) {
-            return mapOf<String, Any>("ok" to false, "error" to e.message)
+            return mapOf<String, Any>("ok" to false, "error" to (e.message ?: "unknown"))
         }
     }
 
@@ -125,7 +125,7 @@ class OverlayChannel(private val activity: Activity) {
             tv?.text = text
             return mapOf<String, Any>("ok" to true)
         } catch (e: Exception) {
-            return mapOf<String, Any>("ok" to false, "error" to e.message)
+            return mapOf<String, Any>("ok" to false, "error" to (e.message ?: "unknown"))
         }
     }
 
@@ -140,7 +140,7 @@ class OverlayChannel(private val activity: Activity) {
             params = null
             return mapOf<String, Any>("ok" to true)
         } catch (e: Exception) {
-            return mapOf<String, Any>("ok" to false, "error" to e.message)
+            return mapOf<String, Any>("ok" to false, "error" to (e.message ?: "unknown"))
         }
     }
 }
