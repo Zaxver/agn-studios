@@ -44,6 +44,19 @@
 
 ---
 
+## 三四、v1.4.33 变更记录（Function 阶段：接线断点 + 薄封装补齐）
+
+> 依据 GitLab 远端 `main@f6727b0` 与《Function-Phase-Task-Analysis.md》/
+> 《Latest-check.md》两份再次分析报告；**施工基线改为 REPO**（用户新推代码），
+> 真实 `data/` 未触碰，广播局域网不动，方案 B（rust + flutter）不变。
+> 完整交付说明见《AGN-Function阶段交付说明-v1.4.33.md》。
+
+- **P0 六项接线**：5 个 Kotlin 原生通道接进 Dart（`device_tool_router.dart` / `bridge_dispatch.dart`）、13 个新工具进 Agent 工具链、能力矩阵改「代码接线事实 + 真机证据 ledger 回填」（`implemented_on_device` 默认 0、静态状态不改）、OAuth 账号闭环（进程内存 vault + 主循环 active token 优先 + 过期真刷新）、浏览器 Agent 闭环（`/api/browser/*` 校验前置 + `browser_*` 工具 + 活跃 WebView 桥，截图如实不可用）、待真机清单与 4 份历史文档口径同步。
+- **P1 深度**：四协议多轮工具调用、子 Agent 真循环、群聊真按 persona 生成发言、Skills frontmatter 真消费（`allowed-tools` 执行期裁剪 / 角色绑定 / 渐进加载真工具 schema）、搜索升级（12 家 provider / 服务端渲染抓取规格 / `DeepSearchPlanner` LLM 驱动多轮 + 引用标注）。
+- **如实边界**：QuickJS `.so` 运行时真加载 / ToolPkg 运行时 / 浏览器截图通道 / 系统级真执行仍需真机，未冒充完成；本地静态抽取不冒充 JS 渲染；无命中不伪造结果或引用。
+- **全量验收**：Rust 219/219 + clippy 0 warning + C ABI PASS；后端 `dart analyze` 0 issue / `dart test` 1067+8skip；前端 0 error / 0 warning（267 info）/ `flutter test` 343/343；AOT 冒烟 150/150；APK 92.9 MB（`versionCode=41`）；源码包 309 文件 / 2.75 MB。
+- **自动推送**：`publish 1.4.33` → commit `542930a`（66 文件 / 8341 insertions）→ tag/Release `v1.4.33` → Assets `391941571`（APK）/ `391941626`（源码 zip）。发布脚本新增 `AGN_SYNC_SKIP_COPY=1`（施工基线=REPO 时跳过旧 Handoff 单向复制，避免覆盖用户新推代码）。二次 sync 与远端核验详见《AGN-Studios-GitLab-发布清单.md》。
+
 ## 三三、v1.4.32 变更记录（真机侧先行 · 先尝试，不行则留待真机测试）
 
 > **用户指令**：「先尝试，如实在不行就放着我稍后测试」。本版对 v1.4.31 列出的「v1.4.32+ 仍待（需真机 / 授权 / 平台通道 / 联网）」逐项尝试，能真跑通的真跑通，跑不通的如实放下并产出《AGN-待真机测试清单.md》。方案 B（**rust + flutter**）不变；广播局域网、WebUI、既有主循环与全部旧端点零回归；真实 `data/` 全程未触碰。

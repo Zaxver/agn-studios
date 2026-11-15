@@ -1,6 +1,6 @@
 # AGN Server
 
-AGN Studios 后端服务（**v1.4.30**，Dart / shelf 编排 + **Rust `agn-core` 核心层（C ABI `.so`，经 `ffi` 加载）**）。
+AGN Studios 后端服务（**v1.4.33**，Dart / shelf 编排 + **Rust `agn-core` 核心层（C ABI `.so`，经 `ffi` 加载）**）。
 
 > **方案 B · rust + flutter**：Rust 只承担性能敏感 / 密码学 / 编码 / 流解析原语，跑在后端 isolate 热路径；Dart shelf 继续负责 REST / WS / SSE 编排。`.so` 由顶层 `agn-core/build.sh` 产出（linux-x64 放本服务同级目录、android arm64 放 `jniLibs`）；**`.so` 缺失 / ABI 不匹配 / 运行期异常一律自动降级为纯 Dart 实现，绝不阻断启动**。详见 `agn-core/README.md`。
 
@@ -96,6 +96,17 @@ lib/card_generator.dart        v1.4.30：角色卡结构化 prompt / 解析 / �
 ```
 
 > Rust 源码在仓库根 `agn-core/`（不在本 Dart 包内）；`pubspec.yaml` 仅需 `ffi: ^2.1.3`。Rust QR 编码器见 `agn-core/src/qr.rs`（零依赖，`agn_qr_matrix` C ABI）；v1.4.29 原生原语见 `agn-core/src/native_ui.rs` / `native_exec.rs`（统一 `agn_native_dispatch` C ABI）。
+
+## v1.4.33 新增（Function 阶段：接线断点 + 薄封装补齐）
+
+> 依据 GitLab 远端 `main` 的《Function-Phase-Task-Analysis.md》/《Latest-check.md》
+> 两份再次分析报告。完整交付说明见 `docs/AGN-Function阶段交付说明-v1.4.33.md`。
+
+- **P0 接线**：`device_tool_schemas.dart`（8 原生 + 5 浏览器工具）接入 `llm.dart._toolSchemas()` / `_runTool()`；`native_capabilities.dart` 改「代码接线事实 + 真机证据 `DeviceImplementationLedger` 回填」，`api_v1429.dart` 新增 `/api/native/wiring`、`/api/native/evidence`、`/api/native/evidence/revoke`；`oauth_token_vault.dart` 进程内存态 + `_effectiveApiKey()` 让主循环优先取 active token（过期真刷新、明文不写盘/不回显）；`api_v1432.dart` 加 `/api/v1432/oauth/status`、`/revoke`。
+- **P1 深度**：`provider_spec.dart` 四协议多轮工具调用映射；`sub_agent_loop.dart` + `delegateToSubAgent()` 真循环；`group_chat.dart` / `api_v1430.dart` 群聊真按 persona 生成发言并写回独立 history；`skill_md.dart` frontmatter 真消费 + `skill_guard.dart` 执行期裁剪 + `load_skill` 返回真工具 schema。
+- **P1-12 搜索升级**：`search_providers.dart` 新增 firecrawl / perplexity / linkup / zhipu 共 **12 家 / 9 家 API 型**（请求规格构造 + 容错 JSON 解析，畸形如实返空）；`web_scraper.dart` 抽出 `extractReadableText` + `buildRenderFetchSpec`（Firecrawl / Jina Reader）+ `parseRenderedContent`，`ScrapeResult` 恒标注 `rendered` / `render_note`（本地静态抽取**不冒充** JS 渲染）；`research_kit.dart` 新增 `DeepSearchPlanner`（LLM 驱动多轮、`plan:llm`、规划失败确定性兜底、引用映射），`llm.dart` 加可注入 `searchExecutor` / `deepSearchPlanner`，默认分支逐字零回归。
+- **回归**：`dart analyze` 0 issue / `dart test` **1067 通过 / 8 skip**；AOT 冒烟 `smoke_v1433.py` **150/150**（含 8 项新端点断言）；health 版本 `1.4.33`，Rust C ABI 亦为 `1.4.33`。
+- **如实边界**：QuickJS `.so` 运行时真加载 / ToolPkg 运行时 / 浏览器截图通道 / 系统级真执行仍需真机，未冒充完成；无命中不伪造结果或引用。
 
 ## v1.4.32 新增（真机侧先行）
 

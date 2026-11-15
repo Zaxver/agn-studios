@@ -69,6 +69,11 @@
   - **真机侧地基**：`DynamicColorChannel.kt`（API 31+ WallpaperColors 读 seed，失败如实回落）+ `dynamic_color_service.dart`；QuickJS NDK 交叉编译地基（`tools/build_quickjs_groundwork.py`，arm64 `.so` 1.2 MB / 6 个 `JS_*` C API + linux 版真求值 43）。
   - 全量验收：Rust 219/219 + clippy 0 warning + C ABI smoke 45 项、后端 943/8skip、前端 297/297、AOT 冒烟 **142/142**、APK **90.1 MB**（`versionCode=40`）、源码包 **279 文件 / 2.14 MB**。
   - **🔴 如实边界**：WebView 真授权页 UI 与浏览器 WebView 真渲染/交互**本版未实现**；QuickJS-JNI 完整引擎（JNI 桥未接）、Android 12+ 动态取色真机有效性、18 项系统级真执行仍需真机 + 授权。逐项「怎么测 / 预期 / 失败判定」见 `docs/AGN-待真机测试清单.md`，**绝不冒充完成**；在线市场 / 一切发声 / 虚拟形象继续永久排除或暂缓。
+- **Function 阶段（v1.4.33）**：按 GitLab 远端 `main` 两份再次分析报告最大程度补齐「接线断点 + 薄封装」，方案 B（**rust + flutter**）不变：
+  - **P0 六项接线**：5 个 Kotlin 原生通道接进 Dart（`device_tool_router.dart` / `bridge_dispatch.dart`，未知工具逐字回落旧 su 链路）、13 个新工具注册进 Agent 工具链、能力矩阵升级为「代码接线事实 + 真机证据 ledger 回填」（`implemented_on_device` 默认 0、静态状态不改）、OAuth 账号闭环（`oauth_token_vault.dart` 进程内存态 + 主循环 active token 优先 + 过期真刷新 + 失败回落 Key 池）、浏览器 Agent 闭环（页面动作先过 `/api/browser/*` 校验，`browser_*` 工具下发活跃 WebView 页，截图如实不可用）、待真机清单与 4 份历史文档口径同步。
+  - **P1 深度**：四协议多轮工具调用、子 Agent 真循环、群聊真按 persona 生成发言、Skills frontmatter 真消费（`allowed-tools` 执行期裁剪 / 角色绑定 / 渐进加载真工具 schema）、搜索升级（**12 家 provider / 9 家 API 型**、服务端渲染抓取规格、`DeepSearchPlanner` LLM 驱动多轮 + 引用标注）。
+  - 全量验收：Rust 219/219 + clippy 0 warning + C ABI PASS、后端 `dart analyze` 0 issue / `dart test` **1067+8skip**、前端 `flutter analyze` 0 error/0 warning / `flutter test` **343**、AOT 冒烟 **150/150**、APK **97.4 MB**（`versionCode=41`）、源码包 **309 文件 / 2.75 MB**。
+  - **🔴 口径更新**：上方 v1.4.32 的「WebView 授权页 / 浏览器真渲染未实现」「QuickJS JNI 桥未接」已随用户新推代码与本版接线闭环为 **「代码已实现、待真机验证」**；QuickJS `.so` 运行时真加载 / ToolPkg 运行时 / 系统级真执行仍需真机，不冒充完成。详见 `docs/AGN-Function阶段交付说明-v1.4.33.md` 与 `docs/AGN-待真机测试清单.md`。
 - **本地 Mock 服务端**：`tools/agn_mock_server.py`，12 种预设场景，可完整测试客户端（卡住、快速输出、模拟调用工具等）。
 
 ## 快速开始
