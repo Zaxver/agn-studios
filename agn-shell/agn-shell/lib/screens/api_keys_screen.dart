@@ -632,30 +632,42 @@ class _AddKeysDialog extends StatefulWidget {
 }
 
 class _AddKeysDialogState extends State<_AddKeysDialog> {
-  String _prov = tr('商汤');
+  String _prov = '';
   final _inputCtrl = TextEditingController();
-
   @override
   void dispose() {
     _inputCtrl.dispose();
     super.dispose();
   }
-
   List<String> get _provOptions {
     final names = widget.api.providers
         .map((p) => p['name'] as String)
         .where((n) => n.isNotEmpty)
         .toSet()
         .toList();
-    if (names.isEmpty) return [tr('商汤')];
     return names;
   }
-
   @override
   Widget build(BuildContext context) {
-    // 提供商目录变化时纠正当前选中值
     final options = _provOptions;
-    if (!options.contains(_prov)) _prov = options.first;
+    // 没有提供商时：提示先添加提供商，不显示 Key 输入区
+    if (options.isEmpty) {
+      return AlertDialog(
+        backgroundColor: AgC.raised,
+        title: Text(tr('添加 Key'), style: TextStyle(fontSize: 15)),
+        content: Text(
+          tr('请先添加至少一个提供商，再添加 API Key。'),
+          style: TextStyle(color: AgC.textSecondary, fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(tr('知道了')),
+          ),
+        ],
+      );
+    }
+    if (_prov.isEmpty || !options.contains(_prov)) _prov = options.first;
     return AlertDialog(
       backgroundColor: AgC.raised,
       title: Text(tr('添加 Key'), style: TextStyle(fontSize: 15)),
