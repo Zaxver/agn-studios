@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">AGN 无障碍服务：提供屏幕节点读取、自动点击和手势注入功能，用于自动化操作和 AI 工具调用。</string>
+</resources>

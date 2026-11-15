@@ -22,6 +22,9 @@ import com.zaxver.agn_app.NativeCapabilities
 /// 自启动厂商适配 / Termux）。所有方法幂等、不崩溃（未知设备一律回退兜底页）。
 class MainActivity : FlutterActivity() {
     private var channel: MethodChannel? = null
+    // v1.4.32 · DEV-05
+    private var screenCaptureChannel: ScreenCaptureChannel? = null
+    private var overlayChannel: OverlayChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -31,6 +34,14 @@ class MainActivity : FlutterActivity() {
         try { DynamicColorChannel(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         // v1.4.32：QuickJS-JNI 引擎（真机 JS 求值，后台线程执行不卡 UI）
         try { QuickJsRuntime().attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
+        // v1.4.32 · DEV-05：无障碍服务通道（真实节点树/点击/手势）
+        try { AgnAccessibilityService.attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
+        // v1.4.32 · DEV-05：MediaProjection 截屏通道
+        screenCaptureChannel = ScreenCaptureChannel(this)
+        try { screenCaptureChannel?.attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
+        // v1.4.32 · DEV-05：悬浮窗通道
+        overlayChannel = OverlayChannel(this)
+        try { overlayChannel?.attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "agn/system")
         channel?.setMethodCallHandler { call, result ->
             try {
@@ -97,6 +108,12 @@ class MainActivity : FlutterActivity() {
                 result.success(false) // 检测类调用一律不崩
             }
         }
+    }
+
+    // ---------- v1.4.32 · DEV-05：MediaProjection onActivityResult ----------
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        screenCaptureChannel?.onActivityResult(requestCode, resultCode, data)
     }
 
     // ---------- 包检测 ----------
