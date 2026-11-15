@@ -19,6 +19,13 @@ class QuickJsRuntime {
 
         init {
             try {
+                // 先加载 libquickjs.so，再加载 JNI 桥——避免 RPATH 硬编码导致 dlopen 失败
+                try {
+                    System.loadLibrary("quickjs")
+                    Log.i(TAG, "libquickjs.so pre-loaded")
+                } catch (e: UnsatisfiedLinkError) {
+                    Log.w(TAG, "libquickjs.so pre-load failed (will retry via JNI): ${e.message}")
+                }
                 System.loadLibrary("agn_quickjs_jni")
                 Log.i(TAG, "libagn_quickjs_jni.so loaded")
             } catch (e: UnsatisfiedLinkError) {

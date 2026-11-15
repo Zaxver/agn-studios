@@ -41,14 +41,16 @@ import 'tool_pkg.dart'
         toolPkgInstallPlan,
         toolPkgSummary,
         validateToolPkg;
+import 'tool_pkg_runtime.dart' show ToolPkgRuntime;
 
 /// v1.4.28 全部新增 REST 端点的注册器。
 class ApiV1428 {
   ApiV1428(this.store, {this.llm, this.workspaceDir = ''});
-
   final Store store;
   final LlmService? llm;
   final String workspaceDir;
+  /// v1.4.34: ToolPkg 运行时实例（进程内存态）。
+  final ToolPkgRuntime toolPkgRuntime = ToolPkgRuntime();
 
   void register(Router root) {
     // —— Rust QR 真二维码（P2-10）——
@@ -66,6 +68,10 @@ class ApiV1428 {
     root.get('/api/tool-pkgs', _listToolPkgs);
     root.post('/api/tool-pkgs/validate', _validateToolPkg);
     root.post('/api/tool-pkgs/install-plan', _toolPkgPlan);
+    // v1.4.34: ToolPkg 运行时（DEV-06）
+    root.post('/api/tool-pkgs/install', _toolPkgInstall);
+    root.delete('/api/tool-pkgs/<name>', _toolPkgUninstall);
+    root.get('/api/tool-pkgs/runtime', _toolPkgRuntimeSummary);
     // —— HTTP 代理（P2-1）——
     root.get('/api/proxy/config', _getProxy);
     root.post('/api/proxy/config', _setProxy);
@@ -337,6 +343,45 @@ class ApiV1428 {
       'permissions': filterPermissions(m, granted),
       'summary': toolPkgSummary(m),
     });
+  }
+  // v1.4.34: ToolPkg 运行时端点（DEV-06）
+  Future<Response> _toolPkgInstall(Request req) async {
+    final body = await _body(req);
+    final manifest = body['manifest'] ?? body;
+    final v = validateToolPkg(manifest);
+    if (v['ok'] != true) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'errors': v['errors'],
+        'warnings': v['warnings'],
+      }, 422);
+    }
+    final m = (manifest is Map<String, dynamic>
+        ? manifest
+        : <String, dynamic>{}) as Map<String, dynamic>;
+    final granted = ((body['granted'] as List?) ?? const [])
+        .map((x) => x.toString())
+        .toList();
+    final enabledTools = ((body['enabled_tools'] as List?) ?? const [])
+        .map((x) => x.toString())
+        .toList();
+    final result = toolPkgRuntime.install(m,
+        enabledTools: enabledTools, grantedPermissions: granted);
+    // 持久化已安装列表到 config extras
+    if (result['ok'] == true) {
+      _v28()['tool_pkgs_installed'] = toolPkgRuntime.toJsonList();
+      _persist();
+    }
+    return _json(result, result['ok'] == true ? 200 : 422);
+  }
+  Response _toolPkgUninstall(Request req, String name) {
+    final result = toolPkgRuntime.uninstall(name);
+    _v28()['tool_pkgs_installed'] = toolPkgRuntime.toJsonList();
+    _persist();
+    return _json(result);
+  }
+  Response _toolPkgRuntimeSummary(Request req) {
+    return _json(toolPkgRuntime.summary());
   }
 
   // ---------------- HTTP 代理（P2-1）----------------
