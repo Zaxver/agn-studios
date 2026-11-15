@@ -1,5 +1,18 @@
 # AGN Studios — 项目交付包（Handoff）
 
+> **⚠️ v1.4.33 Function 阶段口径更新（2026-11-15）**：本文「三三、v1.4.32」
+> 及以下涉及「WebView 授权页 / 浏览器真渲染与交互**本版未实现**」「QuickJS
+> 只到地基、JNI 桥未接、刻意不把 `.so` 打进 APK」「`implemented_on_device`
+> 恒为 0」「8 家搜索 provider」等表述均为 **v1.4.32 历史状态**，现已改变：
+> 用户新推代码已包含 `AgnAccessibilityService.kt` / `ScreenCaptureChannel.kt` /
+> `OverlayChannel.kt` / `QuickJsRuntime.kt` / `quickjs_jni.c` /
+> `jniLibs/arm64-v8a/libquickjs.so` 与 `webview_screens.dart`（OAuth 授权页 +
+> 浏览器 Agent 页）；v1.4.33 本轮补齐 P0 六项接线、P1 深度、P1-12 搜索升级
+> （12 家 provider / 渲染抓取规格 / LLM 驱动多轮）。**代码链路已闭环且离线验证，
+> 但真机渲染 / 授权 / JNI 运行时加载 / 系统级真执行仍待真机，不冒充完成。**
+> 当前准确口径见《AGN-待真机测试清单.md（v1.4.33）》与
+> 《AGN-Function阶段交付说明-v1.4.33.md》。本文历史记录原样保留，仅作沿革参考。
+
 **版本：v1.4.32 ｜ 交接日期：2026-11-13 ｜ 平台：Android (arm64) + 服务端全平台**
 **技术栈：Flutter (Dart) 客户端 + Dart/shelf 编排后端 + Rust (`agn-core`) 核心层（方案 B：FFI/C ABI）**
 

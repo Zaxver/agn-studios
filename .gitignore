@@ -22,6 +22,15 @@ coverage/
 *.aab
 *.aar
 
+# Rust / Cargo 构建产物（v1.4.33：本地重编 .so 会生成，绝不入库）
+agn-core/target/
+**/target/
+
+# Python 缓存（tools/ 下的冒烟/打包脚本编译产物）
+__pycache__/
+**/__pycache__/
+*.pyc
+
 # 本地数据与敏感信息
 .env
 *.pem

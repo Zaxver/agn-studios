@@ -1,6 +1,6 @@
 [package]
 name = "agn-core"
-version = "1.4.32"
+version = "1.4.33"
 edition = "2021"
 description = "AGN Studios Rust core: performance-critical primitives exposed through a stable C ABI"
 license = "MIT"

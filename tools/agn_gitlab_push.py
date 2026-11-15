@@ -193,9 +193,53 @@ def ensure_assets(ver, st):
 
 
 # ---------------- 源码同步 ----------------
+def _commit_and_push():
+    """git add -A → commit（有变化才提交）→ push main。
+    v1.4.33：版本号优先从 REPO 读（施工基线即 REPO），回落旧 SRC。"""
+    subprocess.run(["git", "add", "-A"], cwd=REPO, check=True)
+    diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=REPO)
+    ver = "?"
+    for cand in (
+        os.path.join(REPO, "agn-shell/agn-shell/pubspec.yaml"),
+        os.path.join(SRC, "agn-shell/agn-shell/pubspec.yaml"),
+    ):
+        try:
+            for line in open(cand):
+                if line.startswith("version:"):
+                    ver = line.split(":", 1)[1].strip().split("+")[0]
+                    break
+        except Exception:
+            pass
+        if ver != "?":
+            break
+    if diff.returncode == 0:
+        log("源码无变化，跳过 commit")
+        return True
+    msg = f"feat: 源码同步 v{ver}（自动推送）"
+    subprocess.run(["git", "commit", "-m", msg], cwd=REPO, check=True)
+    # push 用带 token 的临时 URL，不写入 .git/config（token 不落盘）
+    push_url = f"https://oauth2:{urllib.parse.quote(token(), safe='')}@{REMOTE.split('https://')[1]}"
+    p = subprocess.run(["git", "push", push_url, "main:main"],
+                       cwd=REPO, capture_output=True, text=True)
+    out = (p.stdout + p.stderr).replace(token(), "<hidden>")
+    if p.returncode != 0:
+        log(f"  ✗ push 失败：{out[:600]}")
+        return False
+    log(f"  ✓ main 已推送（v{ver}）: {out.strip()[:200]}")
+    return True
+
+
 def sync_source():
-    """把工作副本源码同步到 git repo 并 push main。"""
+    """把工作副本源码同步到 git repo 并 push main。
+
+    v1.4.33：施工基线就是 REPO（用户在远端 main 上推了新代码，本轮直接在
+    REPO 改动）。此时 HANDOFF 是旧版，单向复制会覆盖最新源码 —— 用环境变量
+    AGN_SYNC_SKIP_COPY=1 跳过复制，只 commit/push REPO 当前状态。
+    """
     import shutil
+    if os.environ.get("AGN_SYNC_SKIP_COPY") == "1":
+        log("  [skip-copy] 施工基线=REPO，跳过 Handoff 单向复制")
+        return _commit_and_push()
     if not os.path.isdir(os.path.join(REPO, ".git")):
         sys.exit(f"git 仓库不存在：{REPO}")
     pairs = [
@@ -254,32 +298,7 @@ def sync_source():
             if os.path.isfile(p):
                 shutil.copy2(p, os.path.join(tools, name))
 
-    subprocess.run(["git", "add", "-A"], cwd=REPO, check=True)
-    diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=REPO)
-    ver = "?"
-    try:
-        for line in open(os.path.join(SRC, "agn-shell/agn-shell/pubspec.yaml")):
-            if line.startswith("version:"):
-                ver = line.split(":", 1)[1].strip().split("+")[0]
-                break
-    except Exception:
-        pass
-    if diff.returncode == 0:
-        log("源码无变化，跳过 commit")
-        return True
-    msg = f"feat: 源码同步 v{ver}（自动推送）"
-    subprocess.run(["git", "commit", "-m", msg], cwd=REPO, check=True)
-    # push 用带 token 的临时 URL，不写入 .git/config（token 不落盘）
-    push_url = f"https://oauth2:{urllib.parse.quote(token(), safe='')}@{REMOTE.split('https://')[1]}"
-    p = subprocess.run(["git", "push", push_url, "main:main"],
-                       cwd=REPO, capture_output=True, text=True)
-    # 输出里可能含 token，先脱敏
-    out = (p.stdout + p.stderr).replace(token(), "<hidden>")
-    if p.returncode != 0:
-        log(f"  ✗ push 失败：{out[:600]}")
-        return False
-    log(f"  ✓ main 已推送（v{ver}）: {out.strip()[:200]}")
-    return True
+    return _commit_and_push()
 
 
 # ---------------- tag + Release ----------------

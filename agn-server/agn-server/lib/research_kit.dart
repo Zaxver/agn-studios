@@ -619,3 +619,362 @@ String timeInfoLine(DateTime now) {
   return '现在是 ${info['date']} ${_two(now.hour)}:${_two(now.minute)}'
       '（${info['weekday']}），第 ${info['quarter']} 季度';
 }
+
+// ---------------------------------------------------------------------------
+// v1.4.33 P1-12：LLM 驱动多轮深度搜索 + 引用标注
+// 纯逻辑状态机，零 IO、零网络、零上游依赖，全部由调用方注入回调。
+// 旧 buildDeepSearchQueries / mergeSearchRounds / formatCitations / citeInText
+// 逐字保留，作为「无 LLM 时的确定性兜底」（G4 别修坏）。
+// ---------------------------------------------------------------------------
+
+const int kDeepSearchMaxRounds = 5;
+
+/// LLM 规划出的查询集合。[fromLlm]=false 表示回落确定性兜底，如实标注。
+class PlannedQueries {
+  final List<String> queries;
+  final bool fromLlm;
+  final String? fallbackReason;
+  const PlannedQueries(this.queries,
+      {this.fromLlm = false, this.fallbackReason});
+}
+
+/// 解析 LLM 输出的下一轮查询。兼容 JSON 数组、```json 围栏、编号/项目符号行、
+/// 普通每行一条；去空、去包裹引号、去重、clamp 1..maxRounds。
+///
+/// 空 / 畸形 / 非数组 → 回落 [deterministicFallback]（默认
+/// [buildDeepSearchQueries]），并置 fromLlm:false + fallbackReason，
+/// **绝不伪造「LLM 已规划」**。LLM 明确输出 `[]` 表示无需继续（fromLlm:true）。
+PlannedQueries parsePlannedQueries(
+  String llmOutput, {
+  String fallbackQuery = '',
+  int maxRounds = 3,
+  List<String>? deterministicFallback,
+}) {
+  final cap = math.min(kDeepSearchMaxRounds, math.max(1, maxRounds));
+  final fb = deterministicFallback ??
+      buildDeepSearchQueries(fallbackQuery, rounds: cap);
+  PlannedQueries fallback(String reason) => PlannedQueries(
+        fb.take(cap).toList(),
+        fromLlm: false,
+        fallbackReason: reason,
+      );
+
+  var raw = llmOutput.trim();
+  if (raw.isEmpty) return fallback('LLM 未返回内容');
+  final fence = RegExp(r'```(?:json)?\s*([\s\S]*?)```', caseSensitive: false)
+      .firstMatch(raw);
+  if (fence != null) raw = fence.group(1)!.trim();
+
+  final parsed = <String>[];
+  if (raw.startsWith('[')) {
+    try {
+      final j = jsonDecode(raw);
+      if (j is! List) return fallback('LLM 输出不是数组');
+      if (j.isEmpty) {
+        return const PlannedQueries(<String>[], fromLlm: true);
+      }
+      for (final e in j) {
+        final s = _s(e).trim();
+        if (s.isNotEmpty) parsed.add(s);
+      }
+    } catch (_) {
+      return fallback('LLM 输出 JSON 解析失败');
+    }
+  } else {
+    for (final line in const LineSplitter().convert(raw)) {
+      var s = line.trim().replaceFirst(
+          RegExp(r'^(?:\d+[\.\)、]\s*|[-*•]\s+)'), '').trim();
+      if (s.length >= 2 &&
+          ((s.startsWith('"') && s.endsWith('"')) ||
+              (s.startsWith("'") && s.endsWith("'")))) {
+        s = s.substring(1, s.length - 1).trim();
+      }
+      if (s.isEmpty || s.startsWith('{') || s.startsWith('}')) continue;
+      parsed.add(s);
+    }
+  }
+
+  final seen = <String>{};
+  final out = <String>[];
+  for (final s in parsed) {
+    if (seen.add(s) && out.length < cap) out.add(s);
+  }
+  if (out.isEmpty) return fallback('LLM 输出无可用查询');
+  return PlannedQueries(out, fromLlm: true);
+}
+
+/// 构造给 LLM 的「下一轮检索规划」消息（纯函数）。
+/// 把上一轮命中摘要喂回 LLM 驱动多轮；要求只输出 JSON 数组，不编造事实。
+List<Map<String, dynamic>> buildDeepSearchPlanMessages({
+  required String query,
+  required int round,
+  required int maxRounds,
+  required List<Map<String, dynamic>> priorHits,
+  int maxHints = 6,
+}) {
+  final hints = <String>[];
+  for (final h in priorHits.take(maxHints)) {
+    final m = _asMap(h);
+    final title = _s(m['title']).trim();
+    final url = _s(m['url']).trim();
+    if (title.isEmpty && url.isEmpty) continue;
+    hints.add('- ${title.isEmpty ? url : title}'
+        '${url.isNotEmpty ? '（$url）' : ''}');
+  }
+  final cap = math.min(kDeepSearchMaxRounds, math.max(1, maxRounds));
+  final remain = math.max(1, cap - round);
+  final sys = '你是检索规划器。根据用户的原始问题与已获得的检索结果，'
+      '规划下一轮更有针对性的搜索查询，用于补齐信息缺口、交叉验证、寻找一手来源。'
+      '只输出一个 JSON 字符串数组，最多 $remain 条，不要输出解释、不要编造事实。'
+      '若已无必要继续，输出 []。';
+  final user = <String>[
+    '原始问题：$query',
+    '当前是第 $round/$cap 轮之后的规划。',
+    if (hints.isEmpty)
+      '已获得命中：无（请换角度检索，不要假装已有结果）。'
+    else
+      '已获得命中：\n${hints.join('\n')}',
+    '请输出下一轮查询的 JSON 数组。',
+  ].join('\n');
+  return <Map<String, dynamic>>[
+    <String, dynamic>{'role': 'system', 'content': sys},
+    <String, dynamic>{'role': 'user', 'content': user},
+  ];
+}
+
+/// 生成引用映射表，并可选在回答文本中按 url / title 命中处标注 [n]。
+/// 纯函数；未命中的引用如实计入 unmatched，不伪造标注。
+Map<String, dynamic> annotateCitationReport(
+  List<Map<String, dynamic>> hits, {
+  String answerText = '',
+  int maxMarks = 12,
+}) {
+  final map = <Map<String, dynamic>>[];
+  for (var i = 0; i < hits.length; i++) {
+    final m = _asMap(hits[i]);
+    map.add(<String, dynamic>{
+      'citation': _toInt(m['citation'], i + 1),
+      'title': _s(m['title']),
+      'url': _s(m['url']),
+      'snippet': _s(m['snippet']),
+    });
+  }
+  var annotated = answerText;
+  var marks = 0;
+  var unmatched = 0;
+  if (answerText.isNotEmpty) {
+    for (final e in map) {
+      if (marks >= maxMarks) break;
+      final title = (e['title'] as String).trim();
+      final url = (e['url'] as String).trim();
+      var hit = false;
+      for (final k in <String>[
+        if (url.isNotEmpty) url,
+        if (title.length >= 4) title,
+      ]) {
+        final needle = k.length > 24 ? k.substring(0, 24) : k;
+        final idx = annotated.indexOf(needle);
+        if (idx < 0) continue;
+        final end = idx + needle.length;
+        annotated = '${annotated.substring(0, end)}'
+            '[${e['citation']}]${annotated.substring(end)}';
+        marks++;
+        hit = true;
+        break;
+      }
+      if (!hit) unmatched++;
+    }
+  }
+  return <String, dynamic>{
+    'citation_map': map,
+    'annotated_text': annotated,
+    'citation_count': map.length,
+    'marks_applied': marks,
+    'unmatched': unmatched,
+  };
+}
+
+/// 多轮深度搜索报告（如实标注 LLM 规划 / 兜底 / 无命中不伪造）。
+class DeepSearchReport {
+  final String query;
+  final List<String> queries;
+  final List<Map<String, dynamic>> perRound;
+  final List<Map<String, dynamic>> hits;
+  final String citationsText;
+  final Map<String, dynamic> citationReport;
+  final int llmPlannedRounds;
+  final int fallbackRounds;
+  final List<String> fallbackReasons;
+
+  const DeepSearchReport({
+    required this.query,
+    required this.queries,
+    required this.perRound,
+    required this.hits,
+    required this.citationsText,
+    required this.citationReport,
+    required this.llmPlannedRounds,
+    required this.fallbackRounds,
+    required this.fallbackReasons,
+  });
+
+  bool get hasHits => hits.isNotEmpty;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'query': query,
+        'rounds': perRound.length,
+        'queries': queries,
+        'per_round': perRound,
+        'hits': hits,
+        'citations_text': citationsText,
+        'citation_count': citationReport['citation_count'],
+        'citation_map': citationReport['citation_map'],
+        'llm_planned_rounds': llmPlannedRounds,
+        'fallback_rounds': fallbackRounds,
+        'fallback_reasons': fallbackReasons,
+        'has_hits': hasHits,
+        'honest_note': '多轮查询由 LLM 规划或确定性后缀兜底；命中完全来自注入的 '
+            'search 执行器，无命中即如实返回空，绝不伪造。引用编号由 '
+            'mergeSearchRounds 稳定分配。',
+      };
+
+  /// 供工具结果回灌的可见文本（无命中如实说明，不伪造引用）。
+  String toVisibleText() {
+    if (!hasHits) {
+      return '深度搜索未获得可用命中（共 ${perRound.length} 轮）：'
+          '${fallbackReasons.isEmpty ? '检索执行器未返回命中' : fallbackReasons.join(' / ')}。'
+          '未伪造任何结果或引用。';
+    }
+    final modes = llmPlannedRounds > 0
+        ? 'LLM 规划 $llmPlannedRounds 轮 / 兜底 $fallbackRounds 轮'
+        : '确定性后缀兜底 $fallbackRounds 轮（未启用 LLM 规划）';
+    return '深度搜索完成（${perRound.length} 轮 / ${hits.length} 条命中，$modes）'
+        '\n\n$citationsText';
+  }
+}
+
+/// LLM 驱动多轮深度搜索状态机（纯逻辑，零 IO）。
+///
+/// - [plan]：可选 LLM 规划回调（返回文本）；null / 异常 / 输出畸形 → 确定性
+///   后缀兜底，并在报告里如实标注 fallback_reasons。
+/// - [search]：每轮检索回调（返回命中列表）；null / 异常 → 该轮空命中，
+///   **绝不伪造**。
+/// - 不联网、不调用真实上游；全部注入，便于离线端到端验证。
+class DeepSearchPlanner {
+  final String query;
+  final int maxRounds;
+  final int maxResults;
+  final Future<String?> Function(List<Map<String, dynamic>> messages)? plan;
+  final Future<List<Map<String, dynamic>>> Function(String q)? search;
+
+  const DeepSearchPlanner({
+    required this.query,
+    this.maxRounds = 3,
+    this.maxResults = 12,
+    this.plan,
+    this.search,
+  });
+
+  Future<DeepSearchReport> run() async {
+    final cap = math.min(kDeepSearchMaxRounds, math.max(1, maxRounds));
+    final deterministic = buildDeepSearchQueries(query, rounds: cap);
+    final queue = <String>[query];
+    final used = <String>[];
+    final allRounds = <List<Map<String, dynamic>>>[];
+    final perRound = <Map<String, dynamic>>[];
+    final fallbackReasons = <String>[];
+    var llmRounds = 0;
+    var fallbackRounds = 0;
+    var lastFromLlm = false;
+
+    for (var round = 1; round <= cap && queue.isNotEmpty; round++) {
+      final q = queue.removeAt(0);
+      used.add(q);
+      List<Map<String, dynamic>> hits = <Map<String, dynamic>>[];
+      String? roundError;
+      if (search == null) {
+        roundError = '未提供检索执行器（本轮无命中，未伪造）';
+      } else {
+        try {
+          hits = (await search!(q)).map(_asMap).toList();
+        } catch (e) {
+          roundError = '检索执行失败: $e';
+        }
+      }
+      allRounds.add(hits);
+      perRound.add(<String, dynamic>{
+        'round': round,
+        'query': q,
+        'hit_count': hits.length,
+        'source': round == 1
+            ? 'original'
+            : (lastFromLlm ? 'llm' : 'deterministic'),
+        if (roundError != null) 'error': roundError,
+      });
+      if (round >= cap) break;
+
+      if (plan == null) {
+        if (round < deterministic.length) queue.add(deterministic[round]);
+        fallbackRounds++;
+        lastFromLlm = false;
+        if (fallbackReasons.isEmpty) {
+          fallbackReasons.add('未注入 LLM 规划器，使用确定性后缀兜底');
+        }
+        continue;
+      }
+
+      final prior = <Map<String, dynamic>>[
+        for (final r in allRounds) ...r,
+      ];
+      final msgs = buildDeepSearchPlanMessages(
+          query: query, round: round, maxRounds: cap, priorHits: prior);
+      String? out;
+      try {
+        out = await plan!(msgs);
+      } catch (e) {
+        fallbackReasons.add('LLM 规划异常: $e');
+      }
+      final pq = parsePlannedQueries(
+        out ?? '',
+        fallbackQuery: query,
+        maxRounds: cap,
+        deterministicFallback: <String>[
+          if (round < deterministic.length) deterministic[round],
+        ],
+      );
+      lastFromLlm = pq.fromLlm;
+      if (pq.fromLlm) {
+        llmRounds++;
+      } else {
+        fallbackRounds++;
+        if (pq.fallbackReason != null) {
+          fallbackReasons.add(pq.fallbackReason!);
+        }
+      }
+      // LLM 明确输出 []（fromLlm:true 且空）→ 判定无需继续，停止多轮。
+      if (pq.fromLlm && pq.queries.isEmpty) break;
+      for (final nq in pq.queries) {
+        if (used.length + queue.length >= cap) break;
+        if (nq.trim().isEmpty || used.contains(nq) || queue.contains(nq)) {
+          continue;
+        }
+        queue.add(nq);
+      }
+    }
+
+    final merged = mergeSearchRounds(allRounds, maxResults: maxResults);
+    final cites = formatCitations(merged);
+    final citationReport = annotateCitationReport(merged);
+    return DeepSearchReport(
+      query: query,
+      queries: used,
+      perRound: perRound,
+      hits: merged,
+      citationsText: cites,
+      citationReport: citationReport,
+      llmPlannedRounds: llmRounds,
+      fallbackRounds: fallbackRounds,
+      fallbackReasons: fallbackReasons,
+    );
+  }
+}

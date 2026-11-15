@@ -180,7 +180,7 @@ lib/card_generator.dart        v1.4.30：角色卡结构化 prompt / 解析 / �
 
 ## v1.4.24 新增
 
-- 联网搜索扩展至 8 家 provider（含 5 家 API 型）+ 网页正文抓取工具 `scrape_web`
+- 联网搜索扩展至 12 家 provider（含 9 家 API 型：tavily/exa/jina/brave/searxng + v1.4.33 新增 firecrawl/perplexity/linkup/zhipu）+ 网页正文抓取工具 `scrape_web`；v1.4.33 P1-12 追加服务端渲染抓取规格（Firecrawl / Jina Reader，纯函数构造、如实标注「本地静态抽取未执行 JS 渲染」）与 LLM 驱动多轮深度搜索（`deep_research` 传 `plan:llm`，命中/引用绝不伪造）
 - 本地 Skills 协议：`skills/<name>/SKILL.md` frontmatter + 渐进加载 + `load_skill` 工具
 - MCP App 配置 UI 与按工具启用（`GET/POST /api/mcp/config`）
 - MCP stdio 的 Android 可执行前提探测：缺运行时时给出明确原因并建议改用远程 SSE

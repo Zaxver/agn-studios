@@ -21,7 +21,7 @@ use std::cell::RefCell;
 use std::ffi::{c_char, CStr, CString};
 use std::time::Instant;
 
-const VERSION: &str = "1.4.32";
+const VERSION: &str = "1.4.33";
 pub const ABI_VERSION: u32 = 1;
 
 thread_local! {
@@ -715,6 +715,6 @@ mod native_dispatch_tests {
         // v1.4.31：health 如实列出新增的 JS 子集搜索原语
         assert!(h.contains("\"js.expr.eval\""), "h={h}");
         assert!(h.contains("\"js.search.text\""), "h={h}");
-        assert!(h.contains("\"version\":\"1.4.32\""), "h={h}");
+        assert!(h.contains("\"version\":\"1.4.33\""), "h={h}");
     }
 }

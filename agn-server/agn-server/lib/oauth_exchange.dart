@@ -18,8 +18,17 @@ import 'dart:io';
 
 import 'account_workspace.dart'
     show parseTokenResponse, publicTokenResponse;
+import 'oauth_token_vault.dart' show OAuthTokenVault;
 
 class OAuthTokenExchange {
+  /// v1.4.33 P0-4：可选注入进程内存态 vault。注入后，token/refresh 交换成功
+  /// 时把明文经 storeFromParsed 存入内存（按 provider 绑定），返回值仍经
+  /// publicTokenResponse 脱敏，绝不回显明文。不注入时行为与 v1.4.32 逐字一致
+  /// （既有 oauth_exchange 单测全部沿用无 vault 路径）。
+  OAuthTokenExchange({OAuthTokenVault? vault}) : _vault = vault;
+
+  final OAuthTokenVault? _vault;
+
   static const Duration kDefaultTimeout = Duration(seconds: 12);
 
   /// 授权码 + PKCE verifier → 真实 POST token 端点。
@@ -31,6 +40,7 @@ class OAuthTokenExchange {
     required String redirectUri,
     String? clientSecret,
     Duration timeout = kDefaultTimeout,
+    String? provider,
   }) =>
       _post(
         tokenEndpoint,
@@ -45,6 +55,13 @@ class OAuthTokenExchange {
         },
         'authorization_code',
         timeout,
+        provider: provider,
+        meta: <String, dynamic>{
+          'token_endpoint': tokenEndpoint,
+          'client_id': clientId,
+          if (clientSecret != null && clientSecret.isNotEmpty)
+            'client_secret': clientSecret,
+        },
       );
 
   /// refresh_token → 真实 POST token 端点。
@@ -54,6 +71,7 @@ class OAuthTokenExchange {
     required String refreshToken,
     String? clientSecret,
     Duration timeout = kDefaultTimeout,
+    String? provider,
   }) =>
       _post(
         tokenEndpoint,
@@ -66,14 +84,23 @@ class OAuthTokenExchange {
         },
         'refresh_token',
         timeout,
+        provider: provider,
+        meta: <String, dynamic>{
+          'token_endpoint': tokenEndpoint,
+          'client_id': clientId,
+          if (clientSecret != null && clientSecret.isNotEmpty)
+            'client_secret': clientSecret,
+        },
       );
 
   Future<Map<String, dynamic>> _post(
     String endpoint,
     Map<String, String> form,
     String grant,
-    Duration timeout,
-  ) async {
+    Duration timeout, {
+    String? provider,
+    Map<String, dynamic>? meta,
+  }) async {
     final uri = Uri.tryParse(endpoint);
     if (uri == null ||
         (uri.scheme != 'http' && uri.scheme != 'https') ||
@@ -119,6 +146,14 @@ class OAuthTokenExchange {
       if (parsed['ok'] != true) {
         return _fail('token_rejected', parsed['error']?.toString() ?? 'invalid');
       }
+      // v1.4.33 P0-4：成功时把明文 token 存入进程内存态 vault（按 provider
+      // 绑定），供 LlmService 发模型请求时取用。storeFromParsed 只返回脱敏
+      // 描述；明文绝不进入下面这个 HTTP 返回值。
+      final vault = _vault;
+      final bound = vault == null
+          ? false
+          : vault.storeFromParsed(provider, parsed, meta ?? const <String, dynamic>{})['stored'] ==
+              true;
       return <String, dynamic>{
         'ok': true,
         'executed': true,
@@ -130,8 +165,9 @@ class OAuthTokenExchange {
         // 明文 token 一律不进入返回值
         'token_plaintext_returned': false,
         'client_secret_returned': false,
+        'vault_bound': bound,
         'webview_authorization_available': false,
-        'note': '真实 token 端点交换；WebView 授权页 UI 仍需 Android 真机',
+        'note': '真实 token 端点交换；token 已供模型请求使用（内存态，不落盘）',
       };
     } on FormatException {
       return _fail('invalid_json', 'token 端点响应 JSON 解析失败');

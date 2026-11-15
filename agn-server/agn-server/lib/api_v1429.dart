@@ -1,9 +1,11 @@
 // v1.4.29 · 第 1 期原生能力平台通道骨架 + Rust 重能力渐进的统一 REST 聚合层。
+// v1.4.33 P0-1：能力矩阵契约升级（代码接线 + 真机证据回填）。
 //
 // 设计原则（G7「不冒充完成」/ G4「别修坏」/ G2「不卡顿」）：
 //  - 18 项系统级能力（P1 第二层 8 项 + B 类 10 项）以**诚实能力矩阵**呈现：
-//    状态只有 primitive_ready / skeleton / needs_permission / needs_device，
-//    `implemented_on_device` 恒为 0。系统级真执行需真机 + 用户授权，本版不冒充完成。
+//    状态只有 primitive_ready / skeleton / needs_permission / needs_device；
+//    implemented_on_device 默认为 0，仅在收到带合法 source 的真机执行证据后
+//    按内存 ledger 如实回填。系统级真执行需真机 + 用户授权，绝不冒充完成。
 //  - Rust 侧 11 个可离线完整验证的纯计算原语（PTY/ANSI、工作流 DAG、增量写、
 //    proot 校验、GGUF 头、无障碍树、帧 RLE/差分）通过统一 C ABI 真实调用；
 //    `.so` 缺失 / ABI 不匹配 / 异常一律优雅降级并如实报错，绝不伪造结果。
@@ -23,8 +25,12 @@ import 'native_capabilities.dart'
         allRustOps,
         capabilitiesByGroup,
         capabilitySummary,
+        deviceImplementationLedger,
         findCapability,
         isHonestMatrix,
+        kCodeWiredCapabilities,
+        kCodeWiredMethods,
+        kDeviceEvidenceSources,
         kNativeCapabilities,
         validateProbeResult;
 
@@ -51,6 +57,10 @@ class ApiV1429 {
     root.get('/api/native/capabilities', _getCapabilities);
     root.get('/api/native/capabilities/<id>', _getCapability);
     root.get('/api/native/summary', _getSummary);
+    // v1.4.33 P0-1：代码接线概况 + 真机执行证据回填 / 撤销。
+    root.get('/api/native/wiring', _getWiring);
+    root.post('/api/native/evidence', _postEvidence);
+    root.post('/api/native/evidence/revoke', _postEvidenceRevoke);
     // —— Rust 原生原语（统一分派 C ABI）——
     root.get('/api/native/ops', _getOps);
     root.post('/api/native/dispatch', _dispatch);
@@ -89,7 +99,7 @@ class ApiV1429 {
         : kNativeCapabilities;
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.32',
+      'version': '1.4.33',
       'total': list.length,
       'capabilities': list.map((c) => c.toJson()).toList(),
       'disclaimer': capabilitySummary()['disclaimer'],
@@ -108,6 +118,63 @@ class ApiV1429 {
   }
 
   Response _getSummary(Request req) => _json(capabilitySummary());
+
+  /// v1.4.33 P0-1：代码接线概况（纯代码事实，不等于真机已验证）。
+  Response _getWiring(Request req) => _json(<String, dynamic>{
+        'ok': true,
+        'code_wired_count': kCodeWiredCapabilities.length,
+        'code_wired_ids': kCodeWiredCapabilities.toList()..sort(),
+        'methods': kCodeWiredMethods,
+        'implemented_on_device': deviceImplementationLedger.count,
+        'matrix_honest': isHonestMatrix(),
+        'disclaimer': capabilitySummary()['disclaimer'],
+        'note': '本表只列代码接线事实；真机授权 / 真执行状态一律以 '
+            '/api/native/summary 的 device_evidence 为准，未登记即为未验证',
+      });
+
+  /// 真机执行证据回填：只登记外部声明，服务端不校验真伪、不改静态矩阵状态。
+  Future<Response> _postEvidence(Request req) async {
+    final b = await _body(req);
+    final id = (b['id'] ?? '').toString();
+    final source = (b['source'] ?? '').toString();
+    if (!kCodeWiredCapabilities.contains(id)) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': '能力 $id 不在代码接线清单内，拒绝登记',
+        'allowed': kCodeWiredCapabilities.toList()..sort(),
+      }, 400);
+    }
+    if (!kDeviceEvidenceSources.contains(source.trim())) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': 'source 必须是合法真机证据来源',
+        'allowed': kDeviceEvidenceSources.toList()..sort(),
+      }, 400);
+    }
+    final stored = deviceImplementationLedger.record(id,
+        source: source, detail: (b['detail'] ?? '').toString());
+    return _json(<String, dynamic>{
+      'ok': stored,
+      'stored': stored,
+      'implemented_on_device': deviceImplementationLedger.count,
+      'matrix_honest': isHonestMatrix(),
+      'server_verified': false,
+      'static_status_changed': false,
+      'disclaimer': capabilitySummary()['disclaimer'],
+      'note': '服务端仅记录外部声明的真机证据，不校验真伪；静态矩阵状态不变',
+    });
+  }
+
+  Future<Response> _postEvidenceRevoke(Request req) async {
+    final b = await _body(req);
+    final id = (b['id'] ?? '').toString();
+    return _json(<String, dynamic>{
+      'ok': true,
+      'revoked': deviceImplementationLedger.revoke(id),
+      'implemented_on_device': deviceImplementationLedger.count,
+      'matrix_honest': isHonestMatrix(),
+    });
+  }
 
   // ---------------- Rust 原生原语 ----------------
 
@@ -191,10 +258,11 @@ class ApiV1429 {
     final missing = _declaredOps.difference(rustOps);
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.32',
+      'version': '1.4.33',
       'matrix_honest': isHonestMatrix(),
       'capabilities': kNativeCapabilities.length,
-      'implemented_on_device': 0,
+      'implemented_on_device': capabilitySummary()['implemented_on_device'],
+      'code_wired_count': kCodeWiredCapabilities.length,
       'rust_engine': rustOk ? 'agn-core' : 'dart-fallback',
       'rust_ops_total': rustOps.length,
       'declared_ops': _declaredOps.length,

@@ -1,16 +1,22 @@
-// v1.4.29 后端原生能力矩阵（子任务 3 独占）。
+// v1.4.29 后端原生能力矩阵；v1.4.33 P0-1 契约升级。
 //
-// 总原则（契约 §四 / G7）：本版只交付「Rust 可离线验证的纯计算原语」与
-// 「Kotlin 平台通道探测/跳转骨架」。系统级真执行（无障碍真点击、
+// 总原则（契约 §四 / G7，v1.4.33 延续）：状态只允许 primitiveReady /
+// skeleton / needsPermission / needsDevice 四种诚实取值；没有 done /
+// implemented / ✅；18 项 needsDevice 全为 true。系统级真执行（无障碍真点击、
 // MediaProjection 真截屏、proot 真跑、本地 GGUF 真推理、Shizuku 真执行等）
-// 一律需真机 + 用户授权，本版绝不冒充已完成。
+// 一律需真机 + 用户授权，绝不冒充已完成。
 //
-// 因此：状态只允许 primitiveReady / skeleton / needsPermission / needsDevice；
-// 没有 done / implemented / ✅；18 项 needsDevice 全为 true；
-// implemented_on_device 恒为 0。
+// v1.4.33 P0-1 修正（Function-Phase-Task-Analysis.md / Latest-check.md §2）：
+// 旧版把 implemented_on_device 写死为 0、isHonestMatrix() 断言 == 0，
+// 与「Kotlin 5 个通道真实现 + Dart 路由 + Agent 工具链接线」的既成事实矛盾。
+// 本版改为两层如实口径：
+//   1) 静态代码接线：kCodeWiredCapabilities 列出纯代码已接线的能力（可离线
+//      核验，不等于真机已验证）；
+//   2) 真机执行证据：DeviceImplementationLedger 进程内存登记，只有收到带
+//      合法 source 的真机/真执行证据才回填 implemented_on_device；默认 0。
+// 静态 status / needsDevice 不因接线而改变，绝不把「代码已写」说成「真机完成」。
 //
-// 本文件为纯 Dart，能力数据全部内联，不 import 项目内其它 lib，
-// 避免与主 agent / 其它子任务并行改动产生冲突。
+// 本文件为纯 Dart，能力数据全部内联。
 //
 // JSON 键约定：toJson() 使用类字段名（camelCase，与项目既有 toJson 一致，
 // 见 tool_runtime.dart）；capabilitySummary()/validateProbeResult() 的结果键
@@ -48,7 +54,96 @@ const List<String> kNativeCapabilityStatusStrings = <String>[
 
 /// 诚实矩阵免责声明：capabilitySummary() 与 validateProbeResult() 均携带。
 const String kHonestMatrixDisclaimer =
-    '本版仅交付 Rust 可验证原语 + Kotlin 平台通道骨架；系统级真执行需真机 + 用户授权，未冒充完成';
+    '本版交付 Rust 可验证原语 + Kotlin 平台通道真实现 + Dart/Agent 工具链接线；'
+    '系统级真执行仍需真机与用户授权；implemented_on_device 仅在收到真机执行证据后回填，'
+    '未登记时为 0，本矩阵未冒充完成';
+
+/// v1.4.33 P0-1：纯代码层面已接线的能力（Kotlin 通道 + Dart 路由 + Agent 工具）。
+/// 这是**代码事实**，可离线核验；绝不代表真机已授权 / 已验证 / 已执行。
+const Set<String> kCodeWiredCapabilities = <String>{
+  'a11y_automation',
+  'media_projection',
+  'overlay_window',
+  'js_runtime',
+  'browser_agent',
+};
+
+/// 各接线能力对应的真通道 / 工具方法（诊断用）。刻意不并入 channelMethods
+/// 全集，避免污染 v1.4.29 契约里「Kotlin 探测 / 设置跳转方法」的语义。
+const Map<String, List<String>> kCodeWiredMethods = <String, List<String>>{
+  'a11y_automation': <String>[
+    'agn/a11y.getFlatTree',
+    'agn/a11y.gestureClick',
+    'agn/a11y.clickByText',
+    'agn/a11y.performScroll',
+    'agn/a11y.globalAction',
+    'agn/a11y.gestureSwipe',
+  ],
+  'media_projection': <String>[
+    'agn/screen_capture.requestPermission',
+    'agn/screen_capture.captureScreen',
+  ],
+  'overlay_window': <String>[
+    'agn/overlay.show',
+    'agn/overlay.update',
+    'agn/overlay.dismiss',
+  ],
+  'js_runtime': <String>['agn/quickjs.evalOneShot'],
+  'browser_agent': <String>[
+    'browser_navigate',
+    'browser_click',
+    'browser_scroll',
+    'browser_extract',
+  ],
+};
+
+/// 允许的真机证据来源（防随手伪造：至少声明来自哪一侧）。
+const Set<String> kDeviceEvidenceSources = <String>{
+  'kotlin_channel',
+  'device_execution',
+  'manual_device_test',
+  'autotest_handoff',
+};
+
+/// v1.4.33 P0-1：进程内存态真机执行证据登记。
+///
+/// 铁律：只登记「外部声明的证据」，服务端不校验真伪、不改静态矩阵 status /
+/// needsDevice；evidence() 明确携带 server_verified:false。进程重启即清空，
+/// 默认 implemented_on_device == 0，绝不默认冒充真机完成。
+class DeviceImplementationLedger {
+  final Map<String, Map<String, dynamic>> _items =
+      <String, Map<String, dynamic>>{};
+
+  bool record(String id, {required String source, String detail = ''}) {
+    if (!kCodeWiredCapabilities.contains(id)) return false;
+    final s = source.trim();
+    if (!kDeviceEvidenceSources.contains(s)) return false;
+    _items[id] = <String, dynamic>{
+      'id': id,
+      'source': s,
+      'detail': detail.trim().isEmpty ? '真机/真执行证据已登记' : detail.trim(),
+      'recorded_at_ms': DateTime.now().millisecondsSinceEpoch,
+      'server_verified': false,
+      'static_status_changed': false,
+    };
+    return true;
+  }
+
+  int get count => _items.length;
+
+  bool has(String id) => _items.containsKey(id);
+
+  bool revoke(String id) => _items.remove(id) != null;
+
+  void clear() => _items.clear();
+
+  List<Map<String, dynamic>> evidence() =>
+      _items.values.map((e) => Map<String, dynamic>.from(e)).toList();
+}
+
+/// 全局单例：ApiV1429 登记 / capabilitySummary() 读取，同一 AOT isolate 共享。
+final DeviceImplementationLedger deviceImplementationLedger =
+    DeviceImplementationLedger();
 
 /// 单条原生能力。
 class NativeCapability {
@@ -121,19 +216,23 @@ const List<NativeCapability> kNativeCapabilities = <NativeCapability>[
     id: 'a11y_automation',
     title: '无障碍节点树自动化',
     group: 'P1',
-    status: NativeCapabilityStatus.primitiveReady,
+    status: NativeCapabilityStatus.skeleton,
     requiredPermissions: <String>['BIND_ACCESSIBILITY_SERVICE', '无障碍服务开关'],
     rustOps: <String>['a11y.tree.flatten', 'a11y.tree.find'],
-    notes: '仅交付节点树扁平化/查找纯计算原语；真实点击需无障碍服务被用户授权且真机运行。',
+    channelMethods: <String>['getFlatTree'],
+    notes: 'v1.4.33：Kotlin agn/a11y 通道真实现 + Dart 路由 + Agent 工具链接线'
+        '（纯代码接线，可离线核验）；真实点击仍需无障碍服务被用户授权且真机运行，未冒充完成。',
   ),
   NativeCapability(
     id: 'media_projection',
     title: 'MediaProjection 截屏',
     group: 'P1',
-    status: NativeCapabilityStatus.primitiveReady,
+    status: NativeCapabilityStatus.skeleton,
     requiredPermissions: <String>['MediaProjection 用户授权', '前台服务'],
     rustOps: <String>['screen.frame.rle', 'screen.frame.diff'],
-    notes: '仅交付帧 RLE 编码/帧差纯计算原语；真实截屏需 MediaProjection 授权与真机。',
+    channelMethods: <String>['captureScreen'],
+    notes: 'v1.4.33：Kotlin agn/screen_capture 通道 + screenshot 工具已接线；'
+        '真实截屏仍需 MediaProjection 用户授权与真机，未冒充完成。',
   ),
   NativeCapability(
     id: 'local_inference',
@@ -164,7 +263,8 @@ const List<NativeCapability> kNativeCapabilities = <NativeCapability>[
       'openAccessibilitySettings',
       'openUsageAccessSettings',
     ],
-    notes: '平台通道仅接线能力探测与设置跳转骨架；真实网页操作需真机与用户授权。',
+    notes: 'v1.4.33：WebView 页面动作经 /api/browser/* 校验 + browser_* Agent '
+        '工具已接线；真实网页操作仍需活跃 WebView 页面与设备，未冒充完成。',
   ),
   NativeCapability(
     id: 'visual_workflow',
@@ -205,7 +305,8 @@ const List<NativeCapability> kNativeCapabilities = <NativeCapability>[
     status: NativeCapabilityStatus.skeleton,
     requiredPermissions: <String>['SYSTEM_ALERT_WINDOW'],
     channelMethods: <String>['openOverlaySettings', 'requestPermission'],
-    notes: '仅接线 canDrawOverlays 探测与悬浮窗设置跳转；真实覆盖绘制需真机授权。',
+    notes: 'v1.4.33：Kotlin agn/overlay 通道 + overlay_* Agent 工具已接线（代码层）；'
+        '真实覆盖绘制仍需 SYSTEM_ALERT_WINDOW 授权与真机，未冒充完成。',
   ),
   NativeCapability(
     id: 'tasker_intent',
@@ -254,9 +355,11 @@ const List<NativeCapability> kNativeCapabilities = <NativeCapability>[
     id: 'js_runtime',
     title: 'JS 运行时',
     group: 'B',
-    status: NativeCapabilityStatus.needsDevice,
-    requiredPermissions: <String>['待真机确认'],
-    notes: '本版未交付 JS 引擎绑定，仅占位；需真机评估运行时，未标完成。',
+    status: NativeCapabilityStatus.skeleton,
+    requiredPermissions: <String>['QuickJS JNI 与 libquickjs.so 真机加载'],
+    channelMethods: <String>['evalOneShot'],
+    notes: 'v1.4.33：Kotlin QuickJsRuntime JNI + Dart js_eval 工具已接线（代码层）；'
+        '.so 真加载与真执行仍需真机，未冒充完成。',
   ),
   NativeCapability(
     id: 'pty_multi_session',
@@ -302,8 +405,13 @@ NativeCapability? findCapability(String id) {
 List<NativeCapability> capabilitiesByGroup(String group) =>
     kNativeCapabilities.where((c) => c.group == group).toList();
 
-/// 能力矩阵汇总：total / by_status / by_group / implemented_on_device / disclaimer。
-/// implemented_on_device 恒为 0（契约 §四 / G7）。
+/// 能力矩阵汇总：total / by_status / by_group / implemented_on_device /
+/// code_wired_count / code_wired_ids / device_evidence / disclaimer。
+///
+/// v1.4.33 P0-1：implemented_on_device 不再写死 0 —— 默认仍为 0（无任何
+/// 真机证据），收到带合法 source 的真机 / 真执行证据后按
+/// deviceImplementationLedger.count 如实回填；静态 status 与 needsDevice
+/// 永不因接线或登记而改变（绝不冒充真机完成）。
 Map<String, dynamic> capabilitySummary() {
   final byStatus = <String, int>{};
   final byGroup = <String, int>{};
@@ -320,7 +428,10 @@ Map<String, dynamic> capabilitySummary() {
     'total': kNativeCapabilities.length,
     'by_status': byStatus,
     'by_group': byGroup,
-    'implemented_on_device': 0,
+    'implemented_on_device': deviceImplementationLedger.count,
+    'code_wired_count': kCodeWiredCapabilities.length,
+    'code_wired_ids': kCodeWiredCapabilities.toList()..sort(),
+    'device_evidence': deviceImplementationLedger.evidence(),
     'disclaimer': kHonestMatrixDisclaimer,
   };
 }
@@ -353,7 +464,9 @@ List<String> allChannelMethods() {
 /// - 状态全在 4 种诚实取值内（无 done/implemented/完成态）；
 /// - 每项 needsDevice == true；
 /// - primitiveReady 必有 rustOps 依据、skeleton 必有 channelMethods 依据；
-/// - implemented_on_device == 0。
+/// - v1.4.33 P0-1：不再断言 implemented_on_device == 0（写死口径已过时），
+///   改为校验证据计数自洽——计数必须等于已登记证据数、非负、且不超过
+///   代码已接线能力数。真机证据可以如实回填，但绝不改变静态矩阵状态。
 bool isHonestMatrix() {
   const allowed = <NativeCapabilityStatus>{
     NativeCapabilityStatus.primitiveReady,
@@ -371,7 +484,14 @@ bool isHonestMatrix() {
       return false;
     }
   }
-  return capabilitySummary()['implemented_on_device'] == 0;
+  final summary = capabilitySummary();
+  final n = summary['implemented_on_device'];
+  final evidence = summary['device_evidence'] as List;
+  return n is int &&
+      n >= 0 &&
+      n == evidence.length &&
+      n == deviceImplementationLedger.count &&
+      n <= kCodeWiredCapabilities.length;
 }
 
 /// 把 Kotlin 探测结果归一化为诚实、安全的结构。

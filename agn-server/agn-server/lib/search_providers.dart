@@ -8,7 +8,21 @@ library;
 import 'dart:convert';
 
 /// 支持的搜索 provider。
-enum SearchProvider { ddg, bing, tavily, exa, jina, brave, searxng, custom }
+enum SearchProvider {
+  ddg,
+  bing,
+  tavily,
+  exa,
+  jina,
+  brave,
+  searxng,
+  // v1.4.33 P1-12：新增 4 家可配置 API 型 provider。
+  firecrawl,
+  perplexity,
+  linkup,
+  zhipu,
+  custom,
+}
 
 /// 从配置值解析 provider，未知/空 → 默认 ddg。
 SearchProvider resolveSearchProvider(dynamic raw) {
@@ -27,6 +41,17 @@ SearchProvider resolveSearchProvider(dynamic raw) {
       return SearchProvider.brave;
     case 'searxng':
       return SearchProvider.searxng;
+    case 'firecrawl':
+      return SearchProvider.firecrawl;
+    case 'perplexity':
+    case 'sonar':
+      return SearchProvider.perplexity;
+    case 'linkup':
+      return SearchProvider.linkup;
+    case 'zhipu':
+    case 'bigmodel':
+    case 'glm':
+      return SearchProvider.zhipu;
     case 'ddg':
     default:
       return SearchProvider.ddg;
@@ -42,8 +67,17 @@ String searchProviderName(SearchProvider p) =>
       SearchProvider.jina: 'jina',
       SearchProvider.brave: 'brave',
       SearchProvider.searxng: 'searxng',
+      SearchProvider.firecrawl: 'firecrawl',
+      SearchProvider.perplexity: 'perplexity',
+      SearchProvider.linkup: 'linkup',
+      SearchProvider.zhipu: 'zhipu',
       SearchProvider.custom: 'custom',
     }[p]!;
+
+/// 是否为走 [buildApiSearchSpec] 请求规格的 API 型 provider。
+bool isApiSearchProvider(SearchProvider p) => p != SearchProvider.ddg &&
+    p != SearchProvider.bing &&
+    p != SearchProvider.custom;
 
 /// 构造搜索请求 Uri。custom 用 [customEndpoint]（为空时退回 ddg 地址）；
 /// 支持 `{q}` 占位符，否则自动追加 `?q=` / `&q=`。
@@ -70,6 +104,10 @@ Uri buildSearchUri(SearchProvider p, String query,
     case SearchProvider.jina:
     case SearchProvider.brave:
     case SearchProvider.searxng:
+    case SearchProvider.firecrawl:
+    case SearchProvider.perplexity:
+    case SearchProvider.linkup:
+    case SearchProvider.zhipu:
       return Uri.parse('https://html.duckduckgo.com/html/?q=$q');
   }
 }
@@ -208,6 +246,71 @@ ApiSearchSpec? buildApiSearchSpec(
         method: 'GET',
         headers: const <String, String>{'Accept': 'application/json'},
       );
+    // v1.4.33 P1-12：4 家新增 API provider。请求规格按各家公开搜索端点
+    // 构造；本层只构造/解析，不联网、不校验 key。真连通需用户配置
+    // api_key 且联网，未配置/返回异常由 makeSearchOutcome 如实报错，
+    // 绝不伪造命中。字段名差异由解析层做多路径容错。
+    case SearchProvider.firecrawl:
+      return ApiSearchSpec(
+        uri: Uri.parse('https://api.firecrawl.dev/v1/search'),
+        method: 'POST',
+        headers: <String, String>{
+          'content-type': 'application/json',
+          'Authorization': 'Bearer $apiKey',
+        },
+        body: jsonEncode(<String, dynamic>{'query': query, 'limit': n}),
+      );
+    case SearchProvider.perplexity:
+      return ApiSearchSpec(
+        uri: Uri.parse('https://api.perplexity.ai/chat/completions'),
+        method: 'POST',
+        headers: <String, String>{
+          'content-type': 'application/json',
+          'Authorization': 'Bearer $apiKey',
+        },
+        body: jsonEncode(<String, dynamic>{
+          'model': 'sonar',
+          'messages': <Map<String, dynamic>>[
+            <String, dynamic>{'role': 'user', 'content': query},
+          ],
+          'return_citations': true,
+        }),
+      );
+    case SearchProvider.linkup:
+      return ApiSearchSpec(
+        uri: Uri.parse('https://api.linkup.so/v1/search'),
+        method: 'POST',
+        headers: <String, String>{
+          'content-type': 'application/json',
+          'Authorization': 'Bearer $apiKey',
+        },
+        body: jsonEncode(<String, dynamic>{
+          'q': query,
+          'depth': 'standard',
+          'outputType': 'searchResults',
+        }),
+      );
+    case SearchProvider.zhipu:
+      return ApiSearchSpec(
+        uri: Uri.parse('https://open.bigmodel.cn/api/paas/v4/chat/completions'),
+        method: 'POST',
+        headers: <String, String>{
+          'content-type': 'application/json',
+          'Authorization': 'Bearer $apiKey',
+        },
+        body: jsonEncode(<String, dynamic>{
+          'model': 'glm-4-plus',
+          'messages': <Map<String, dynamic>>[
+            <String, dynamic>{'role': 'user', 'content': query},
+          ],
+          'tools': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'type': 'web_search',
+              'web_search': <String, dynamic>{'enable': true},
+            },
+          ],
+        }),
+      );
     case SearchProvider.ddg:
     case SearchProvider.bing:
     case SearchProvider.custom:
@@ -244,6 +347,26 @@ List<SearchHit> parseSearchResults(SearchProvider p, String body,
     case SearchProvider.searxng:
       return _parseJsonHits(body, maxResults,
           root: 'results', title: 'title', url: 'url', content: 'content');
+    case SearchProvider.firecrawl:
+      return _parseFlexibleHits(body, maxResults,
+          roots: <String>['data', 'results'],
+          titles: <String>['title'],
+          urls: <String>['url', 'link'],
+          contents: <String>['description', 'content', 'markdown']);
+    case SearchProvider.perplexity:
+      return _parsePerplexity(body, maxResults);
+    case SearchProvider.linkup:
+      return _parseFlexibleHits(body, maxResults,
+          roots: <String>['results', 'sources'],
+          titles: <String>['name', 'title'],
+          urls: <String>['url', 'link'],
+          contents: <String>['content', 'snippet']);
+    case SearchProvider.zhipu:
+      return _parseFlexibleHits(body, maxResults,
+          roots: <String>['web_search', 'search_result', 'search_results'],
+          titles: <String>['title'],
+          urls: <String>['link', 'url', 'media'],
+          contents: <String>['content', 'snippet']);
   }
 }
 
@@ -269,6 +392,97 @@ List<SearchHit> _parseJsonHits(String body, int maxResults,
             url: (e[url] ?? '').toString(),
           ),
     ];
+  } catch (_) {
+    return const <SearchHit>[];
+  }
+}
+
+/// v1.4.33 P1-12：多字段名容错的 JSON 命中解析。
+/// 新 API provider 不同版本/端点的列表路径与字段名略有差异，故按
+/// [roots] 依次尝试取列表，每条命中按 [titles]/[urls]/[contents] 顺序取
+/// 第一个非空值。畸形输入 / 路径不命中一律返回空（绝不伪造、绝不抛出）。
+List<SearchHit> _parseFlexibleHits(
+  String body,
+  int maxResults, {
+  required List<String> roots,
+  required List<String> titles,
+  required List<String> urls,
+  required List<String> contents,
+}) {
+  try {
+    final j = jsonDecode(body);
+    if (j is! Map) return const <SearchHit>[];
+    List<dynamic>? list;
+    for (final root in roots) {
+      dynamic node = j;
+      var ok = true;
+      for (final key in root.split('.')) {
+        if (node is! Map) {
+          ok = false;
+          break;
+        }
+        node = node[key];
+      }
+      if (ok && node is List) {
+        list = node;
+        break;
+      }
+    }
+    if (list == null) return const <SearchHit>[];
+    String pick(Map<dynamic, dynamic> e, List<String> keys) {
+      for (final k in keys) {
+        final v = e[k];
+        if (v != null && v.toString().trim().isNotEmpty) return v.toString();
+      }
+      return '';
+    }
+
+    return <SearchHit>[
+      for (final e in list.take(maxResults))
+        if (e is Map)
+          SearchHit(
+            title: pick(e, titles),
+            url: pick(e, urls),
+            snippet: pick(e, contents),
+          ),
+    ];
+  } catch (_) {
+    return const <SearchHit>[];
+  }
+}
+
+/// Perplexity Sonar：`choices[0].message.content` 综述 + 顶层
+/// `citations`（URL 列表）逐条转命中。畸形输入返回空，不抛。
+List<SearchHit> _parsePerplexity(String body, int maxResults) {
+  try {
+    final j = jsonDecode(body);
+    if (j is! Map) return const <SearchHit>[];
+    final out = <SearchHit>[];
+    final choices = j['choices'];
+    if (choices is List && choices.isNotEmpty && choices.first is Map) {
+      final msg = (choices.first as Map)['message'];
+      if (msg is Map) {
+        final content = (msg['content'] ?? '').toString().trim();
+        if (content.isNotEmpty) {
+          out.add(SearchHit(title: 'Perplexity 综述', snippet: content));
+        }
+      }
+    }
+    final citations = j['citations'];
+    if (citations is List) {
+      final remain = maxResults - out.length;
+      if (remain > 0) {
+        for (final c in citations.take(remain)) {
+          final u = c.toString().trim();
+          if (u.isEmpty) continue;
+          var host = u;
+          final uri = Uri.tryParse(u);
+          if (uri != null && uri.host.isNotEmpty) host = uri.host;
+          out.add(SearchHit(title: host, url: u));
+        }
+      }
+    }
+    return out;
   } catch (_) {
     return const <SearchHit>[];
   }

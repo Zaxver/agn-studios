@@ -263,7 +263,7 @@ class AgnServer {
   static shelf.Response _rustStatus(Request req) => _jsonResponse(
       <String, dynamic>{
         'ok': true,
-        'version': '1.4.32',
+        'version': '1.4.33',
         'core': AgnCore.instance.status(),
         'health': AgnCore.instance.health(),
       });
@@ -315,7 +315,7 @@ class AgnServer {
   static shelf.Response _agnDiscovery(Store store) =>
       _jsonResponse(<String, dynamic>{
         'service': 'agn-server',
-        'version': '1.4.32',
+        'version': '1.4.33',
         'port': _boundPort,
         'host': _boundHost,
         'loopback_only': _boundLoopback,

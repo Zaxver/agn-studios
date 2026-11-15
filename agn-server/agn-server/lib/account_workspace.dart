@@ -12,7 +12,7 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart' as crypto;
 
-const String kSoftwareVersion = '1.4.32';
+const String kSoftwareVersion = '1.4.33';
 
 // ==================== 通用小工具 ====================
 

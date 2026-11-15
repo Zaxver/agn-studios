@@ -129,11 +129,15 @@ List<Map<String, dynamic>> advancedToolSchemas() {
       <String, dynamic>{'type': 'object', 'description': desc};
 
   return <Map<String, dynamic>>[
-    fn('deep_research', '对问题做多轮深度检索，合并去重并生成带编号的引用清单',
+    fn('deep_research', '对问题做多轮深度检索，合并去重并生成带编号的引用清单；'
+        'plan=llm 时由模型根据上一轮命中动态规划下一轮查询',
         <String, dynamic>{
           'query': str('检索问题'),
           'rounds': integer('检索轮数，默认 3'),
           'max_results': integer('最多保留结果数，默认 12'),
+          // v1.4.33 P1-12：LLM 驱动多轮（可选，默认确定性后缀，别修坏）。
+          'plan': str('规划模式：deterministic（默认，固定后缀多轮）或 llm'
+              '（模型根据上一轮命中动态规划下一轮查询）'),
         },
         req: _required('deep_research')),
     fn('cite_text', '把检索命中格式化为带编号的引用文本，便于在回答中标注来源',

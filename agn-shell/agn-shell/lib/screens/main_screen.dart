@@ -19,6 +19,8 @@ import '../models/agn_models.dart';
 import '../services/agn_api.dart';
 import '../services/agn_theme.dart';
 import '../services/brand.dart';
+// v1.4.33 P0-2/3/5：统一桥接分发（原生设备通道 / 浏览器 Agent / 既有 system）。
+import '../services/bridge_dispatch.dart' show BridgeDispatcher;
 import '../services/system_channel.dart';
 import 'settings_screen.dart';
 import 'gateway_screen.dart';
@@ -109,6 +111,8 @@ class _MainScreenState extends State<MainScreen> {
   dynamic _ws;
   StreamSubscription? _wsSub;
   bool _wsConnected = false;
+  /// v1.4.33 P0-2/3/5：统一桥接分发（设备通道优先 / 浏览器页 / 既有 su 回退）。
+  final BridgeDispatcher _bridgeDispatcher = BridgeDispatcher();
   final _inputCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
   final _drawerKey = GlobalKey<ScaffoldState>();
@@ -155,7 +159,9 @@ class _MainScreenState extends State<MainScreen> {
       } catch (_) {}
       return;
     }
-    final r = await SystemChannel.bridge(tool, args);
+    // v1.4.33：按工具路由到 5 个原生 MethodChannel / 活跃 WebView；
+    // 未知工具与既有设备工具失败回落仍逐字走 SystemChannel.bridge（别修坏）。
+    final r = await _bridgeDispatcher.execute(tool, args);
     try {
       _ws?.sink?.add(jsonEncode({
         'type': 'bridge_result',

@@ -81,6 +81,11 @@ UpstreamRequestSpec buildUpstreamRequest({
   List<Map<String, dynamic>>? tools,
   Map<String, String>? customHeaders,
   Map<String, dynamic>? bodyOverrides,
+  // v1.4.33 P1-7：可选协议增强项（不影响任何既有调用方）：
+  //   previous_response_id → Responses 多轮续接
+  //   anthropic_thinking   → Anthropic extended thinking 配置（Map）
+  //   cache_control        → Anthropic system prompt 缓存标记（Map）
+  Map<String, dynamic>? protocolOptions,
 }) {
   final trimmed = _trimBase(base);
   Uri uri = Uri.parse(trimmed);
@@ -122,15 +127,52 @@ UpstreamRequestSpec buildUpstreamRequest({
         'authorization': 'Bearer $apiKey',
       };
       final input = <Map<String, dynamic>>[];
-      for (final m in messages) {
-        final role = m['role']?.toString() ?? 'user';
-        final textType = (role == 'assistant' || role == 'model')
-            ? 'output_text'
-            : 'input_text';
-        input.add(<String, dynamic>{
-          'role': role,
-          'content': _responsesContent(m['content'], textType),
-        });
+      if (hasToolRound(messages)) {
+        // v1.4.33 P1-7：多轮工具调用 → Responses 原生 function_call /
+        // function_call_output 项（此前把 role:'tool' 当 input_text 塞进 input，
+        // 上游无法把结果与调用配对，多轮工具链直接断）。
+        for (final m in messages) {
+          final role = m['role']?.toString() ?? 'user';
+          if (role == 'tool' && m['tool_call_id'] != null) {
+            input.add(<String, dynamic>{
+              'type': 'function_call_output',
+              'call_id': m['tool_call_id'].toString(),
+              'output': _textOf(m['content']),
+            });
+            continue;
+          }
+          final calls = _toolCallsOf(m);
+          if (calls.isNotEmpty) {
+            for (final c in calls) {
+              input.add(<String, dynamic>{
+                'type': 'function_call',
+                'call_id': c['id'] as String,
+                'name': c['name'] as String,
+                'arguments': _argsToString(c['arguments']),
+              });
+            }
+            continue;
+          }
+          final textType = (role == 'assistant' || role == 'model')
+              ? 'output_text'
+              : 'input_text';
+          input.add(<String, dynamic>{
+            'role': role,
+            'content': _responsesContent(m['content'], textType),
+          });
+        }
+      } else {
+        // 普通对话：逐字保持 v1.4.25 旧行为。
+        for (final m in messages) {
+          final role = m['role']?.toString() ?? 'user';
+          final textType = (role == 'assistant' || role == 'model')
+              ? 'output_text'
+              : 'input_text';
+          input.add(<String, dynamic>{
+            'role': role,
+            'content': _responsesContent(m['content'], textType),
+          });
+        }
       }
       body = <String, dynamic>{
         'model': model,
@@ -141,6 +183,10 @@ UpstreamRequestSpec buildUpstreamRequest({
       };
       if (tools != null && tools.isNotEmpty) {
         body['tools'] = _responsesTools(tools);
+      }
+      final prevId = protocolOptions?['previous_response_id'];
+      if (prevId is String && prevId.isNotEmpty) {
+        body['previous_response_id'] = prevId;
       }
       break;
 
@@ -154,15 +200,69 @@ UpstreamRequestSpec buildUpstreamRequest({
       };
       final sysParts = <String>[];
       final anthMessages = <Map<String, dynamic>>[];
-      for (final m in messages) {
-        final role = m['role']?.toString() ?? 'user';
-        if (role == 'system' || role == 'developer') {
-          sysParts.add(_textOf(m['content']));
-        } else if (role == 'user' || role == 'assistant') {
-          anthMessages.add(<String, dynamic>{
-            'role': role,
-            'content': m['content'],
-          });
+      if (hasToolRound(messages)) {
+        // v1.4.33 P1-7：assistant.tool_calls → tool_use blocks，
+        // role:'tool' → tool_result blocks（并入紧随其后的 user turn）。
+        // 连续多条 tool 结果合并为一个 user 消息，符合 Anthropic 交替轮次要求。
+        List<Map<String, dynamic>>? pendingToolResults;
+        void flushToolResults() {
+          final pending = pendingToolResults;
+          if (pending != null && pending.isNotEmpty) {
+            anthMessages.add(<String, dynamic>{
+              'role': 'user',
+              'content': pending,
+            });
+          }
+          pendingToolResults = null;
+        }
+
+        for (final m in messages) {
+          final role = m['role']?.toString() ?? 'user';
+          if (role == 'system' || role == 'developer') {
+            sysParts.add(_textOf(m['content']));
+            continue;
+          }
+          if (role == 'tool') {
+            pendingToolResults ??= <Map<String, dynamic>>[];
+            pendingToolResults!.add(<String, dynamic>{
+              'type': 'tool_result',
+              'tool_use_id': (m['tool_call_id'] ?? '').toString(),
+              'content': _textOf(m['content']),
+            });
+            continue;
+          }
+          if (role == 'user' || role == 'assistant') {
+            flushToolResults();
+            final blocks = _anthropicBlocks(m['content']);
+            final calls = _toolCallsOf(m);
+            for (final c in calls) {
+              blocks.add(<String, dynamic>{
+                'type': 'tool_use',
+                'id': c['id'] as String,
+                'name': c['name'] as String,
+                'input': _argsToMap(c['arguments']),
+              });
+            }
+            if (blocks.isEmpty) {
+              blocks.add(<String, dynamic>{'type': 'text', 'text': ''});
+            }
+            anthMessages.add(<String, dynamic>{'role': role, 'content': blocks});
+          }
+        }
+        flushToolResults();
+      } else {
+        // 普通对话：逐字保持 v1.4.25 旧行为（system 抽取、tool 剥离、
+        // content 原样透传），不影响既有测试与常规聊天。
+        for (final m in messages) {
+          final role = m['role']?.toString() ?? 'user';
+          if (role == 'system' || role == 'developer') {
+            sysParts.add(_textOf(m['content']));
+          } else if (role == 'user' || role == 'assistant') {
+            anthMessages.add(<String, dynamic>{
+              'role': role,
+              'content': m['content'],
+            });
+          }
         }
       }
       body = <String, dynamic>{
@@ -175,6 +275,21 @@ UpstreamRequestSpec buildUpstreamRequest({
       if (sysParts.isNotEmpty) body['system'] = sysParts.join('\n');
       if (tools != null && tools.isNotEmpty) {
         body['tools'] = _anthropicTools(tools);
+      }
+      final thinking = protocolOptions?['anthropic_thinking'];
+      if (thinking is Map) {
+        body['thinking'] = Map<String, dynamic>.from(thinking);
+      }
+      final cacheControl = protocolOptions?['cache_control'];
+      if (cacheControl is Map && sysParts.isNotEmpty) {
+        // Anthropic 只对 block 形式的 system 支持 cache_control。
+        body['system'] = <Map<String, dynamic>>[
+          <String, dynamic>{
+            'type': 'text',
+            'text': sysParts.join('\n'),
+            'cache_control': Map<String, dynamic>.from(cacheControl),
+          },
+        ];
       }
       break;
 
@@ -191,14 +306,58 @@ UpstreamRequestSpec buildUpstreamRequest({
       uri = Uri.parse(sb.toString());
       headers = <String, String>{'content-type': 'application/json'};
       final contents = <Map<String, dynamic>>[];
-      for (final m in messages) {
-        final role = m['role']?.toString() ?? 'user';
-        contents.add(<String, dynamic>{
-          'role': (role == 'assistant' || role == 'model') ? 'model' : 'user',
-          'parts': <Map<String, dynamic>>[
-            <String, dynamic>{'text': _textOf(m['content'])}
-          ],
-        });
+      final sysParts = <String>[];
+      if (hasToolRound(messages)) {
+        // v1.4.33 P1-7：system 抽到 systemInstruction；assistant.tool_calls →
+        // functionCall parts；role:'tool' → functionResponse parts；
+        // image_url → inlineData。否则 Gemini 模型既不会发起工具调用，
+        // 也收不到工具结果，多轮工具链完全断。
+        for (final m in messages) {
+          final role = m['role']?.toString() ?? 'user';
+          if (role == 'system' || role == 'developer') {
+            sysParts.add(_textOf(m['content']));
+            continue;
+          }
+          final parts = <Map<String, dynamic>>[];
+          if (role == 'tool') {
+            parts.add(<String, dynamic>{
+              'functionResponse': <String, dynamic>{
+                'name': (m['name'] ?? m['tool_call_id'] ?? '').toString(),
+                'response': <String, dynamic>{
+                  'output': _textOf(m['content']),
+                },
+              },
+            });
+          } else {
+            parts.addAll(_googleParts(m['content']));
+            for (final c in _toolCallsOf(m)) {
+              parts.add(<String, dynamic>{
+                'functionCall': <String, dynamic>{
+                  'name': c['name'] as String,
+                  'args': _argsToMap(c['arguments']),
+                },
+              });
+            }
+          }
+          if (parts.isEmpty) {
+            parts.add(<String, dynamic>{'text': ''});
+          }
+          contents.add(<String, dynamic>{
+            'role': (role == 'assistant' || role == 'model') ? 'model' : 'user',
+            'parts': parts,
+          });
+        }
+      } else {
+        // 普通对话：逐字保持 v1.4.25 旧行为。
+        for (final m in messages) {
+          final role = m['role']?.toString() ?? 'user';
+          contents.add(<String, dynamic>{
+            'role': (role == 'assistant' || role == 'model') ? 'model' : 'user',
+            'parts': <Map<String, dynamic>>[
+              <String, dynamic>{'text': _textOf(m['content'])}
+            ],
+          });
+        }
       }
       body = <String, dynamic>{
         'contents': contents,
@@ -207,6 +366,20 @@ UpstreamRequestSpec buildUpstreamRequest({
           'maxOutputTokens': maxTokens,
         },
       };
+      if (sysParts.isNotEmpty) {
+        body['systemInstruction'] = <String, dynamic>{
+          'parts': <Map<String, dynamic>>[
+            <String, dynamic>{'text': sysParts.join('\n')},
+          ],
+        };
+      }
+      // 无条件补齐 tools：此前整个 Gemini case 没有 body['tools']，
+      // 模型永远不会发起 functionCall。
+      if (tools != null && tools.isNotEmpty) {
+        body['tools'] = <Map<String, dynamic>>[
+          <String, dynamic>{'functionDeclarations': _googleTools(tools)},
+        ];
+      }
       break;
   }
 
@@ -399,6 +572,181 @@ Map<String, dynamic> decodeNonStreamResponse(
 // ───────────────────────── 私有辅助 ─────────────────────────
 
 String _trimBase(String base) => base.replaceAll(RegExp(r'/+$'), '');
+
+// ─────────── v1.4.33 P1-7：多轮工具结果映射（按消息内容分流） ───────────
+//
+// 主循环工具轮的消息形状（见 llm.dart:1486 / token_estimator.dart:278）：
+//   {'role':'assistant', 'content':..., 'tool_calls':[
+//      {'id':..., 'type':'function', 'function':{'name':..., 'arguments': Map}}]}
+//   {'role':'tool', 'tool_call_id':..., 'content': 'result'}
+// 内部模型是 OpenAI Chat 风格。v1.4.25 之前只有 OpenAI Chat 原生可用，
+// Responses / Anthropic / Gemini 会把 role:'tool' 丢弃或塞错位置，导致
+// 切成这三种协议后「多轮工具调用直接断链」。
+//
+// 设计约束（G4 别修坏）：仅当 messages 里确实存在工具轮结构时才启用新映射；
+// 普通对话（大量既有测试与常规聊天）逐字保持 v1.4.25 旧行为，断言不变。
+
+/// 是否存在真实工具轮（assistant 带 tool_calls，或 tool 消息带 tool_call_id）。
+bool hasToolRound(List<Map<String, dynamic>> messages) {
+  for (final m in messages) {
+    final tc = m['tool_calls'];
+    if (tc is List && tc.isNotEmpty) return true;
+    if (m['role']?.toString() == 'tool' && m['tool_call_id'] != null) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// 把 OpenAI function.arguments（可能是 Map 或 JSON 字符串）稳健地转成字符串。
+String _argsToString(dynamic a) {
+  if (a == null) return '{}';
+  if (a is String) return a;
+  try {
+    return jsonEncode(a);
+  } catch (_) {
+    return '{}';
+  }
+}
+
+/// 把 OpenAI function.arguments 稳健地转成 Map（Gemini args / Anthropic input）。
+Map<String, dynamic> _argsToMap(dynamic a) {
+  if (a is Map) return Map<String, dynamic>.from(a);
+  if (a is String) {
+    final m = _decodeToolArgs(a);
+    m.remove('_raw');
+    return m;
+  }
+  return <String, dynamic>{};
+}
+
+/// 从 assistant 的 tool_calls 里取出归一化的 function 描述列表。
+List<Map<String, dynamic>> _toolCallsOf(Map<String, dynamic> m) {
+  final tc = m['tool_calls'];
+  if (tc is! List) return const <Map<String, dynamic>>[];
+  final out = <Map<String, dynamic>>[];
+  for (final raw in tc) {
+    final t = _asMap(raw);
+    if (t == null) continue;
+    final fn = _asMap(t['function']) ?? t;
+    out.add(<String, dynamic>{
+      'id': (t['id'] ?? '').toString(),
+      'name': fn['name']?.toString() ?? '',
+      'arguments': fn['arguments'],
+    });
+  }
+  return out;
+}
+
+/// Anthropic content：把 OpenAI 的 text / image_url 转成 Anthropic blocks，
+/// 绝不把 OpenAI 的 image_url 数组原样透传（会导致 400）。
+List<Map<String, dynamic>> _anthropicBlocks(dynamic content) {
+  final out = <Map<String, dynamic>>[];
+  if (content is String) {
+    if (content.isNotEmpty) out.add(<String, dynamic>{'type': 'text', 'text': content});
+    return out;
+  }
+  if (content is List) {
+    for (final p in content) {
+      if (p is String) {
+        out.add(<String, dynamic>{'type': 'text', 'text': p});
+        continue;
+      }
+      final pm = _asMap(p);
+      if (pm == null) continue;
+      if (pm['text'] != null) {
+        out.add(<String, dynamic>{'type': 'text', 'text': pm['text'].toString()});
+        continue;
+      }
+      final iu = pm['image_url'] ?? pm['imageUrl'];
+      if (iu != null) {
+        final url = (_asMap(iu)?['url'] ?? iu).toString();
+        final src = _anthropicImageSource(url);
+        if (src != null) {
+          out.add(<String, dynamic>{'type': 'image', 'source': src});
+        }
+      }
+    }
+    return out;
+  }
+  if (content != null) {
+    out.add(<String, dynamic>{'type': 'text', 'text': content.toString()});
+  }
+  return out;
+}
+
+/// data:image/...;base64,xxx → base64 source；http(s) → url source；否则 null。
+Map<String, dynamic>? _anthropicImageSource(String url) {
+  final m = RegExp(r'^data:(image/[A-Za-z0-9.+-]+);base64,(.+)$').firstMatch(url);
+  if (m != null) {
+    return <String, dynamic>{
+      'type': 'base64',
+      'media_type': m.group(1),
+      'data': m.group(2),
+    };
+  }
+  if (url.startsWith('http://') || url.startsWith('https://')) {
+    return <String, dynamic>{'type': 'url', 'url': url};
+  }
+  return null;
+}
+
+/// Gemini parts：text → {text}，image_url(data base64) → {inlineData}。
+List<Map<String, dynamic>> _googleParts(dynamic content) {
+  final out = <Map<String, dynamic>>[];
+  if (content is String) {
+    if (content.isNotEmpty) out.add(<String, dynamic>{'text': content});
+    return out;
+  }
+  if (content is List) {
+    for (final p in content) {
+      if (p is String) {
+        out.add(<String, dynamic>{'text': p});
+        continue;
+      }
+      final pm = _asMap(p);
+      if (pm == null) continue;
+      if (pm['text'] != null) {
+        out.add(<String, dynamic>{'text': pm['text'].toString()});
+        continue;
+      }
+      final iu = pm['image_url'] ?? pm['imageUrl'];
+      if (iu != null) {
+        final url = (_asMap(iu)?['url'] ?? iu).toString();
+        final m = RegExp(r'^data:(image/[A-Za-z0-9.+-]+);base64,(.+)$')
+            .firstMatch(url);
+        if (m != null) {
+          out.add(<String, dynamic>{
+            'inlineData': <String, dynamic>{
+              'mimeType': m.group(1),
+              'data': m.group(2),
+            },
+          });
+        }
+      }
+    }
+    return out;
+  }
+  if (content != null) {
+    out.add(<String, dynamic>{'text': content.toString()});
+  }
+  return out;
+}
+
+/// OpenAI function schema → Gemini functionDeclarations。
+List<Map<String, dynamic>> _googleTools(List<Map<String, dynamic>> tools) {
+  final out = <Map<String, dynamic>>[];
+  for (final t in tools) {
+    final fn = _asMap(t['function']) ?? t;
+    out.add(<String, dynamic>{
+      'name': fn['name']?.toString() ?? '',
+      'description': fn['description']?.toString() ?? '',
+      'parameters': _asMap(fn['parameters']) ??
+          <String, dynamic>{'type': 'object', 'properties': <String, dynamic>{}},
+    });
+  }
+  return out;
+}
 
 Map<String, dynamic>? _asMap(dynamic v) =>
     v is Map ? Map<String, dynamic>.from(v) : null;

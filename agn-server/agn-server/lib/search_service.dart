@@ -1,5 +1,7 @@
-/// v1.4.24：联网搜索执行层 —— 统一驱动 HTML 型与 API 型 provider。
-/// 仅依赖 dart:io 的 HttpClient + search_providers.dart 的纯函数。
+/// v1.4.24 / v1.4.33 P1-12：联网搜索执行层 —— 统一驱动 HTML 型与
+/// 12 家 API 型 provider（新增 firecrawl/perplexity/linkup/zhipu）。
+/// 仅依赖 dart:io 的 HttpClient + search_providers.dart 的纯函数；
+/// 本层不联网校验 key，未配置/异常由 makeSearchOutcome 如实报错。
 library;
 
 import 'dart:convert';

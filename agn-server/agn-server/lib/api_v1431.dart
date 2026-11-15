@@ -40,6 +40,8 @@ import 'account_workspace.dart'
         validateBrowserAction,
         validateSshCommand;
 import 'agn_ffi.dart' show agnNativeDispatch, agnNativeOps;
+// v1.4.33 P0-1：能力矩阵 implemented_on_device 不再写死，读取真实回填计数。
+import 'native_capabilities.dart' show capabilitySummary;
 import 'creation_software.dart'
     show
         buildM3ColorScheme,
@@ -57,7 +59,7 @@ class ApiV1431 {
   final OAuthAccountRegistry _oauth = OAuthAccountRegistry();
   final SshWorkspaceRegistry _ssh = SshWorkspaceRegistry();
 
-  static const String _version = '1.4.32';
+  static const String _version = '1.4.33';
 
   static const Set<String> _jsOps = <String>{
     'js.expr.eval',
@@ -158,7 +160,7 @@ class ApiV1431 {
       'browser_action_types': kBrowserActionTypes.toList()..sort(),
       'm3_tones': kM3Tones,
       'card_upstream_available': llm != null,
-      'implemented_on_device': 0,
+      'implemented_on_device': capabilitySummary()['implemented_on_device'],
       'disclaimer':
           '本版只交付无需真机、可离线完整验证的软件侧能力（数据层/状态机/算法层/Rust 原语）；'
               'WebView 真授权、真 SSH 传输、浏览器真渲染、QuickJS-JNI、Android 12+ 壁纸动态取色仍需设备/网络/新依赖，绝不冒充完成',

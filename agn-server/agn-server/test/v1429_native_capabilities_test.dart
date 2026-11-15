@@ -53,6 +53,10 @@ const Set<String> kExpectedChannelMethods = <String>{
   'pickDocumentTree',
   'requestPermission',
   'deviceInfo',
+  // v1.4.33 P0-1：Kotlin 真通道方法（3 项状态升级为 skeleton 的依据）。
+  'getFlatTree',
+  'captureScreen',
+  'evalOneShot',
 };
 
 const Map<NativeCapabilityStatus, String> kStatusStrings =
@@ -105,14 +109,16 @@ void main() {
   });
 
   group('状态分布与诚实性', () {
-    test('6. 状态分布 primitive_ready=8 / skeleton=8 / '
-        'needs_permission=0 / needs_device=2', () {
+    test('6. v1.4.33 状态分布 primitive_ready=6 / skeleton=11 / '
+        'needs_permission=0 / needs_device=1', () {
+      // a11y_automation / media_projection / js_runtime 已从「仅原语 / 占位」
+      // 升级为 skeleton（Kotlin 真通道 + Dart 路由已接线），但仍非完成态。
       final byStatus =
           capabilitySummary()['by_status'] as Map<String, int>;
-      expect(byStatus['primitive_ready'], 8);
-      expect(byStatus['skeleton'], 8);
+      expect(byStatus['primitive_ready'], 6);
+      expect(byStatus['skeleton'], 11);
       expect(byStatus['needs_permission'], 0);
-      expect(byStatus['needs_device'], 2);
+      expect(byStatus['needs_device'], 1);
       // 四个键都显式存在
       expect(byStatus.keys.toSet(), equals(kNativeCapabilityStatusStrings.toSet()));
     });
@@ -142,15 +148,13 @@ void main() {
       expect(kNativeCapabilities.every((c) => c.needsDevice), isTrue);
     });
 
-    test('9. primitiveReady 恰 8 项、id 精确、均带 rustOps', () {
+    test('9. primitiveReady 恰 6 项、id 精确、均带 rustOps', () {
       final ready = kNativeCapabilities
           .where((c) => c.status == NativeCapabilityStatus.primitiveReady)
           .toList();
-      expect(ready.length, 8);
+      expect(ready.length, 6);
       expect(ready.map((c) => c.id).toSet(), equals(<String>{
         'proot_exec',
-        'a11y_automation',
-        'media_projection',
         'local_inference',
         'visual_workflow',
         'storage_migration',
@@ -162,11 +166,11 @@ void main() {
       }
     });
 
-    test('10. skeleton 恰 8 项、id 精确、均带 channelMethods', () {
+    test('10. skeleton 恰 11 项、id 精确、均带 channelMethods', () {
       final skeleton = kNativeCapabilities
           .where((c) => c.status == NativeCapabilityStatus.skeleton)
           .toList();
-      expect(skeleton.length, 8);
+      expect(skeleton.length, 11);
       expect(skeleton.map((c) => c.id).toSet(), equals(<String>{
         'browser_agent',
         'shizuku_adb',
@@ -176,6 +180,9 @@ void main() {
         'saf_filesystem',
         'foreground_service',
         'widget_assistant',
+        'a11y_automation',
+        'media_projection',
+        'js_runtime',
       }));
       for (final c in skeleton) {
         expect(c.channelMethods, isNotEmpty,
@@ -183,17 +190,20 @@ void main() {
       }
     });
 
-    test('11. needsDevice 状态恰 2 项：media_generation_silent / js_runtime', () {
+    test('11. needsDevice 状态恰 1 项：media_generation_silent', () {
       final nd = kNativeCapabilities
           .where((c) => c.status == NativeCapabilityStatus.needsDevice)
           .map((c) => c.id)
           .toList();
-      expect(nd.length, 2);
-      expect(nd.toSet(), equals(<String>{'media_generation_silent', 'js_runtime'}));
+      expect(nd.length, 1);
+      expect(nd.toSet(), equals(<String>{'media_generation_silent'}));
     });
 
-    test('12. implemented_on_device == 0', () {
+    test('12. implemented_on_device 默认 0（非写死，未登记证据时如实为 0）', () {
+      // v1.4.33 P0-1：默认无真机证据 → 0；真回填后按 ledger 计数变化，
+      // 由 v1433_capability_wiring_test.dart 覆盖，本测试钉死默认值。
       expect(capabilitySummary()['implemented_on_device'], 0);
+      expect(isHonestMatrix(), isTrue);
     });
 
     test('13. summary 携带契约免责声明且文案正确', () {
@@ -234,10 +244,10 @@ void main() {
       expect(ops.toSet().length, ops.length);
     });
 
-    test('18. allChannelMethods() 包含契约 10 个方法名', () {
+    test('18. allChannelMethods() 包含契约 10 个 + v1.4.33 真通道 3 个', () {
       final methods = allChannelMethods();
       expect(methods.toSet(), equals(kExpectedChannelMethods));
-      expect(methods.length, 10);
+      expect(methods.length, 13);
     });
 
     test('19. allChannelMethods() 无重复', () {
@@ -266,7 +276,9 @@ void main() {
       expect(c, isNotNull);
       expect(c!.id, 'a11y_automation');
       expect(c.group, 'P1');
-      expect(c.status, NativeCapabilityStatus.primitiveReady);
+      // v1.4.33 P0-1：Kotlin 通道 + Dart 路由已接线 → skeleton（仍非完成态）。
+      expect(c.status, NativeCapabilityStatus.skeleton);
+      expect(c.channelMethods, contains('getFlatTree'));
       expect(c.rustOps, contains('a11y.tree.flatten'));
     });
 

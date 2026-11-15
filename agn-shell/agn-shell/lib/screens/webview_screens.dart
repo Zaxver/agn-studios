@@ -19,6 +19,9 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../services/agn_api.dart';
+// v1.4.33 P0-5：页面动作经 /api/browser/* 校验，并注册进 Agent 工具链。
+import '../services/browser_action_executor.dart';
+import '../services/browser_bridge.dart' show browserBridgeRegistry;
 import '../services/brand.dart';
 import '../services/agn_theme.dart';
 import '../widgets/top_toast.dart';
@@ -218,6 +221,23 @@ class _OAuthAuthorizeScreenState extends State<OAuthAuthorizeScreen> {
 // DEV-04 · 浏览器 Agent（WebView 真渲染 + JS 注入 + 动作闭环）
 // ================================================================
 
+/// WebViewController → BrowserWebViewOps 适配（本文件唯一依赖真 WebView 的桥）。
+/// 动作执行器本身保持纯 Dart，可离线完整单测。
+class _WebViewOps implements BrowserWebViewOps {
+  _WebViewOps(this._c);
+  final WebViewController _c;
+
+  @override
+  Future<void> loadUrl(String url) => _c.loadRequest(Uri.parse(url));
+
+  @override
+  Future<Object?> runJsReturning(String js) =>
+      _c.runJavaScriptReturningResult(js);
+
+  @override
+  Future<void> runJs(String js) => _c.runJavaScript(js);
+}
+
 class BrowserAgentScreen extends StatefulWidget {
   final AgnApi api;
   const BrowserAgentScreen({super.key, required this.api});
@@ -231,6 +251,7 @@ class _BrowserAgentScreenState extends State<BrowserAgentScreen> {
   final _jsCtrl = TextEditingController(text: 'document.title');
   final _extractCtrl = TextEditingController();
   late final WebViewController _wvc;
+  late final BrowserActionExecutor _executor;
   String _pageTitle = '';
   String _extractedText = '';
   bool _loaded = false;
@@ -252,45 +273,66 @@ class _BrowserAgentScreenState extends State<BrowserAgentScreen> {
           }).catchError((_) {});
         },
       ));
+
+    // v1.4.33 P0-5：把本页面的 WebView 动作注册给 Agent 工具链。
+    // 页面活跃期间 browser_* 才可执行，退出页面即如实失效。
+    _executor = BrowserActionExecutor(
+      apiPost: (path, body) => widget.api.httpPost(path, body: body),
+      webView: _WebViewOps(_wvc),
+    );
+    browserBridgeRegistry.register(_executor.execute);
   }
 
-  void _navigate() {
+  @override
+  void dispose() {
+    browserBridgeRegistry.unregister();
+    _urlCtrl.dispose();
+    _jsCtrl.dispose();
+    _extractCtrl.dispose();
+    super.dispose();
+  }
+
+  /// 页面按钮与 Agent bridge 共用同一执行器：动作都先过 /api/browser/* 校验。
+  Future<Map<String, dynamic>> _run(
+      String tool, Map<String, dynamic> args) async {
+    final r = await _executor.execute(tool, args);
+    if (!mounted) return r;
+    final out = (r['output'] ?? '').toString();
+    setState(() => _extractedText = out);
+    TopToast.show(context,
+        r['success'] == true ? '$tool 执行完成' : out,
+        error: r['success'] != true);
+    return r;
+  }
+
+  Future<void> _navigate() async {
     final url = _urlCtrl.text.trim();
     if (url.isEmpty) return;
-    final uri = url.startsWith('http') ? Uri.parse(url) : Uri.parse('https://$url');
-    _wvc.loadRequest(uri);
-    setState(() => _loaded = false);
+    final r = await _run('browser_navigate', <String, dynamic>{'url': url});
+    if (r['success'] == true && mounted) setState(() => _loaded = false);
   }
 
   Future<void> _injectJs() async {
+    // 自由 JS 注入是本地调试入口，不属于 browser_* 工具链，保留原行为。
     final js = _jsCtrl.text.trim();
     if (js.isEmpty) return;
     try {
       final result = await _wvc.runJavaScriptReturningResult(js);
+      if (!mounted) return;
       setState(() => _extractedText = result.toString());
       TopToast.show(context, 'JS 执行结果已获取');
     } catch (e) {
+      if (!mounted) return;
       TopToast.show(context, 'JS 执行失败: $e', error: true);
     }
   }
 
   Future<void> _extractText() async {
-    try {
-      final result = await _wvc.runJavaScriptReturningResult(
-        'document.body ? document.body.innerText.substring(0, 5000) : ""',
-      );
-      setState(() {
-        _extractedText = result.toString();
-      });
-      TopToast.show(context, '文本抽取完成');
-    } catch (e) {
-      TopToast.show(context, '抽取失败: $e', error: true);
-    }
+    await _run('browser_extract', <String, dynamic>{'kind': 'text'});
   }
 
   Future<void> _scrollDown() async {
-    await _wvc.runJavaScript('window.scrollBy(0, 500)');
-    TopToast.show(context, '已向下滚动');
+    await _run('browser_scroll', <String, dynamic>{'direction': 'down'});
   }
 
   Future<void> _clickElement() async {
@@ -299,16 +341,7 @@ class _BrowserAgentScreenState extends State<BrowserAgentScreen> {
       TopToast.show(context, '请在输入框填写 CSS 选择器', error: true);
       return;
     }
-    try {
-      await _wvc.runJavaScriptReturningResult(
-        '(() => { const el = document.querySelector("$selector"); '
-        'if (el) { el.click(); return "clicked"; } return "not_found"; })()',
-      ).then((r) {
-        TopToast.show(context, r.toString().contains('clicked') ? '已点击' : '未找到元素');
-      });
-    } catch (e) {
-      TopToast.show(context, '点击失败: $e', error: true);
-    }
+    await _run('browser_click', <String, dynamic>{'selector': selector});
   }
 
   @override

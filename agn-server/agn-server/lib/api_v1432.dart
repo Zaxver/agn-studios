@@ -12,16 +12,24 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
 import 'oauth_exchange.dart' show OAuthTokenExchange;
+import 'oauth_token_vault.dart' show OAuthTokenVault, oauthTokenVault;
 import 'ssh_transport.dart' show SshTransportRegistry;
 
 class ApiV1432 {
-  ApiV1432({SshTransportRegistry? transport, OAuthTokenExchange? oauth})
-      : _ssh = transport ?? SshTransportRegistry(),
-        _oauth = oauth ?? OAuthTokenExchange();
+  /// v1.4.33 P0-4：默认注入进程内存态 vault，与 LlmService 共享同一实例，
+  /// 使「换到 token」→「用账号发模型请求」闭环。测试可注入独立 vault 做隔离。
+  ApiV1432({
+    SshTransportRegistry? transport,
+    OAuthTokenExchange? oauth,
+    OAuthTokenVault? vault,
+  })  : _ssh = transport ?? SshTransportRegistry(),
+        _vault = vault ?? oauthTokenVault,
+        _oauth = oauth ?? OAuthTokenExchange(vault: vault ?? oauthTokenVault);
 
   final SshTransportRegistry _ssh;
   final OAuthTokenExchange _oauth;
-  static const String _version = '1.4.32';
+  final OAuthTokenVault _vault;
+  static const String _version = '1.4.33';
 
   static const Map<String, int> _status = <String, int>{
     'invalid_params': 400,
@@ -56,6 +64,9 @@ class ApiV1432 {
     // v1.4.32：真实 OAuth2 token 端点交换（后端 HTTP，WebView 授权页 UI 仍需真机）
     root.post('/api/v1432/oauth/token', _oauthToken);
     root.post('/api/v1432/oauth/refresh', _oauthRefresh);
+    // v1.4.33 P0-4：账号闭环——脱敏状态查询 / 解绑（绝不回显明文 token）
+    root.get('/api/v1432/oauth/status', _oauthStatus);
+    root.post('/api/v1432/oauth/revoke', _oauthRevoke);
   }
 
   Future<Response> _health(Request req) async => _ok(<String, dynamic>{
@@ -165,6 +176,11 @@ class ApiV1432 {
       clientSecret: body['client_secret'] is String
           ? body['client_secret'] as String
           : null,
+      // v1.4.33 P0-4：绑定 AGN 提供商名，vault 才能把 token 用于该 provider 的
+      // 模型请求。不传则不绑定（保持 v1.4.32 行为），绝不猜测/伪造 provider。
+      provider: body['provider'] is String
+          ? body['provider'] as String
+          : null,
     ));
   }
 
@@ -187,7 +203,28 @@ class ApiV1432 {
       clientSecret: body['client_secret'] is String
           ? body['client_secret'] as String
           : null,
+      provider: body['provider'] is String
+          ? body['provider'] as String
+          : null,
     ));
+  }
+
+  /// 脱敏状态：只回显 provider / 指纹 / 过期标记，绝不回显明文 token。
+  Future<Response> _oauthStatus(Request req) async =>
+      _ok(<String, dynamic>{'ok': true, ..._vault.status()});
+
+  Future<Response> _oauthRevoke(Request req) async {
+    final body = await _body(req);
+    if (body == null) return _badRequest('请求体必须是 JSON 对象');
+    final provider = body['provider'];
+    if (provider is! String || provider.isEmpty) {
+      return _badRequest('provider 必须为非空字符串');
+    }
+    return _ok(<String, dynamic>{
+      'ok': true,
+      'revoked': _vault.revoke(provider),
+      'token_plaintext_returned': false,
+    });
   }
 
   Response _from(Map<String, dynamic> r) {

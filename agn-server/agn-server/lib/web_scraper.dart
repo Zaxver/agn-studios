@@ -1,4 +1,9 @@
-/// v1.4.24：网页正文抓取 —— 仅取 http/https，去噪后返回纯文本，失败不抛。
+/// v1.4.24 / v1.4.33 P1-12：网页正文抓取 + 服务端渲染抓取规格。
+///
+/// 诚实边界（报告 §5 #12）：本地纯 Dart 只做「静态 HTML 抽取」，
+/// **不执行 JavaScript**。真 JS 渲染需外部渲染服务（Firecrawl /
+/// Jina Reader 等，需 api_key 且联网）。未配置渲染服务时 [ScrapeResult.rendered]
+/// 恒为 false，绝不冒充已渲染；失败一律返回带 error 的结果，不抛。
 library;
 
 import 'dart:convert';
@@ -6,20 +11,46 @@ import 'dart:io';
 
 const Duration _timeout = Duration(seconds: 10);
 
+/// 静态抽取说明（本地纯 Dart，无 JS 渲染）。
+const String kStaticRenderNote = '静态 HTML 正文抽取（本地执行，未运行 JavaScript）；'
+    '如需 JS 渲染页面，请配置外部渲染服务（Firecrawl / Jina Reader，需联网与 api_key）。';
+
+/// 渲染服务不可用时说明（如实标注，绝不伪造命中）。
+const String kRenderUnavailableNote = '外部渲染服务未返回可用正文；'
+    '本次未获得 JS 渲染内容，不伪造结果。';
+
 /// 网页正文抓取结果（成功/失败同构）。
 class ScrapeResult {
   final String title;
   final String text;
   final String url;
   final String? error;
+
+  /// 是否由外部渲染服务返回（真 JS 渲染）。本地静态抽取恒为 false。
+  final bool rendered;
+
+  /// 渲染状态说明（如实标注，供上层回灌 / 日志）。
+  final String renderNote;
+
   const ScrapeResult({
     this.title = '',
     this.text = '',
     this.url = '',
     this.error,
+    this.rendered = false,
+    this.renderNote = kStaticRenderNote,
   });
 
   bool get ok => error == null;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'title': title,
+        'text': text,
+        'url': url,
+        'error': error,
+        'rendered': rendered,
+        'render_note': renderNote,
+      };
 
   String toVisibleText() {
     if (!ok) {
@@ -38,9 +69,178 @@ String _decode(String s) => s
     .replaceAll('&#x27;', "'")
     .replaceAll('&amp;', '&');
 
-/// 抓取 [rawUrl] 的网页正文：去 script/style/nav/HTML 注释 → 抽 `<title>` →
-/// 去标签 → 解码常见实体 → 压缩空白 → 截断到 [maxChars]。
-/// 失败一律返回带 error 的 [ScrapeResult]，不抛异常。仅允许 http/https。
+/// 纯函数：把 HTML 抽成正文（无 IO、可离线验证）。
+///
+/// 顺序严格沿用 v1.4.24：**先去标签再解码实体**，这样 `&lt;标题&gt;`
+/// 解码出的 `<标题>` 不会被当标签误删。新增能力：
+///  - 去 header/footer/aside/noscript 噪声；
+///  - 若存在 `<main>` / `<article>`，优先只取其正文区。
+/// [rendered] / [renderNote] 仅供外部渲染服务解析结果使用，本函数恒静态。
+ScrapeResult extractReadableText(
+  String html, {
+  int maxChars = 12000,
+  String url = '',
+  bool rendered = false,
+  String renderNote = kStaticRenderNote,
+}) {
+  var s = html;
+  for (final tag in <String>[
+    'script',
+    'style',
+    'nav',
+    'header',
+    'footer',
+    'aside',
+    'noscript',
+  ]) {
+    s = s.replaceAll(
+        RegExp('<$tag[^>]*>.*?</$tag>', caseSensitive: false, dotAll: true),
+        ' ');
+  }
+  s = s.replaceAll(RegExp(r'<!--.*?-->', dotAll: true), ' ');
+
+  // 优先 main / article 正文区（存在时只取该区，避免侧栏/页脚混入）。
+  final mainMatch = RegExp(r'<(?:main|article)[^>]*>(.*?)</(?:main|article)>',
+          caseSensitive: false, dotAll: true)
+      .firstMatch(s);
+  final scope = mainMatch != null ? mainMatch.group(1)! : s;
+
+  final tm = RegExp(r'<title[^>]*>(.*?)</title>',
+          caseSensitive: false, dotAll: true)
+      .firstMatch(s);
+  final title = _decode(
+          (tm?.group(1) ?? '').replaceAll(RegExp(r'<[^>]+>'), ' '))
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
+  var text = _decode(scope.replaceAll(RegExp(r'<[^>]+>'), ' '))
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  if (maxChars > 0 && text.length > maxChars) {
+    text = text.substring(0, maxChars);
+  }
+  return ScrapeResult(
+    title: title,
+    text: text,
+    url: url,
+    rendered: rendered,
+    renderNote: renderNote,
+  );
+}
+
+// ───────── v1.4.33 P1-12：服务端渲染抓取规格（纯函数，不联网） ─────────
+
+/// 外部渲染服务的请求规格（真 JS 渲染由服务端完成，需 api_key 且联网）。
+class RenderFetchSpec {
+  final Uri uri;
+  final String method;
+  final Map<String, String> headers;
+  final String? body;
+  final String provider;
+
+  const RenderFetchSpec({
+    required this.uri,
+    required this.method,
+    this.headers = const <String, String>{},
+    this.body,
+    required this.provider,
+  });
+}
+
+/// 构造「服务端渲染抓取」请求规格（纯函数）。
+///
+/// - `firecrawl`（默认）：POST /v1/scrape，body `{url, formats:["markdown"]}`；
+/// - `jina`：GET https://r.jina.ai/<url>（Reader 返回渲染后文本）。
+///
+/// 本函数只构造规格、**不联网、不校验 key**；真抓取需调用方发请求并如实
+/// 处理失败。未配置 apiKey 时仍返回规格（不带 Authorization），由服务端报错。
+RenderFetchSpec buildRenderFetchSpec(
+  String rawUrl, {
+  String provider = 'firecrawl',
+  String apiKey = '',
+  String endpoint = '',
+}) {
+  final u = rawUrl.trim();
+  final p = provider.trim().toLowerCase();
+  if (p == 'jina' || p == 'reader') {
+    return RenderFetchSpec(
+      uri: Uri.parse('https://r.jina.ai/$u'),
+      method: 'GET',
+      headers: <String, String>{
+        if (apiKey.isNotEmpty) 'Authorization': 'Bearer $apiKey',
+        'Accept': 'text/plain',
+      },
+      provider: 'jina',
+    );
+  }
+  final ep = endpoint.trim().isEmpty
+      ? 'https://api.firecrawl.dev/v1/scrape'
+      : endpoint.trim();
+  return RenderFetchSpec(
+    uri: Uri.parse(ep),
+    method: 'POST',
+    headers: <String, String>{
+      'content-type': 'application/json',
+      if (apiKey.isNotEmpty) 'Authorization': 'Bearer $apiKey',
+    },
+    body: jsonEncode(<String, dynamic>{
+      'url': u,
+      'formats': <String>['markdown'],
+    }),
+    provider: 'firecrawl',
+  );
+}
+
+/// 解析外部渲染服务返回内容为 [ScrapeResult]（成功时 rendered:true）。
+///
+/// 兼容 Firecrawl `{data:{markdown|content|text, title}}`、Jina Reader 纯文本。
+/// 无正文 / 畸形 / 非 JSON 非文本一律返回带 error 且 rendered:false 的结果，
+/// **绝不冒充已渲染**。
+ScrapeResult parseRenderedContent(String body, String url,
+    {int maxChars = 12000}) {
+  try {
+    final t = body.trimLeft();
+    var text = '';
+    var title = '';
+    if (t.startsWith('{') || t.startsWith('[')) {
+      final j = jsonDecode(body);
+      if (j is Map) {
+        final data = j['data'];
+        final node = data is Map ? data : j;
+        text = (node['markdown'] ?? node['content'] ?? node['text'] ?? '')
+            .toString();
+        title = (node['title'] ?? '').toString();
+      }
+    } else {
+      text = body;
+    }
+    if (text.trim().isEmpty) {
+      return ScrapeResult(
+          url: url, error: '渲染服务未返回正文', renderNote: kRenderUnavailableNote);
+    }
+    var cleaned = _decode(text.replaceAll(RegExp(r'<[^>]+>'), ' '))
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (maxChars > 0 && cleaned.length > maxChars) {
+      cleaned = cleaned.substring(0, maxChars);
+    }
+    return ScrapeResult(
+      title: title.isEmpty ? url : title,
+      text: cleaned,
+      url: url,
+      rendered: true,
+      renderNote: '由外部渲染服务返回（JS 渲染在服务端完成），非本地静态抽取',
+    );
+  } catch (e) {
+    return ScrapeResult(
+        url: url,
+        error: '解析渲染结果失败: $e',
+        renderNote: kRenderUnavailableNote);
+  }
+}
+
+/// 抓取 [rawUrl] 的网页正文（静态 HTML 抽取），失败不抛、仅允许 http/https。
+/// 真 JS 渲染不在本函数内完成，返回的 [ScrapeResult.rendered] 恒为 false。
 Future<ScrapeResult> scrapeWebPage(String rawUrl,
     {int maxChars = 12000}) async {
   final url = rawUrl.trim();
@@ -60,36 +260,7 @@ Future<ScrapeResult> scrapeWebPage(String rawUrl,
     }
     final html =
         await res.transform(utf8.decoder).join().timeout(_timeout);
-
-    var s = html;
-    s = s.replaceAll(
-        RegExp(r'<script[^>]*>.*?</script>',
-            caseSensitive: false, dotAll: true),
-        ' ');
-    s = s.replaceAll(
-        RegExp(r'<style[^>]*>.*?</style>',
-            caseSensitive: false, dotAll: true),
-        ' ');
-    s = s.replaceAll(
-        RegExp(r'<nav[^>]*>.*?</nav>', caseSensitive: false, dotAll: true),
-        ' ');
-    s = s.replaceAll(RegExp(r'<!--.*?-->', dotAll: true), ' ');
-
-    final tm = RegExp(r'<title[^>]*>(.*?)</title>',
-            caseSensitive: false, dotAll: true)
-        .firstMatch(s);
-    final title = _decode(
-            (tm?.group(1) ?? '').replaceAll(RegExp(r'<[^>]+>'), ' '))
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-
-    var text = _decode(s.replaceAll(RegExp(r'<[^>]+>'), ' '))
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-    if (maxChars > 0 && text.length > maxChars) {
-      text = text.substring(0, maxChars);
-    }
-    return ScrapeResult(title: title, text: text, url: rawUrl);
+    return extractReadableText(html, maxChars: maxChars, url: rawUrl);
   } catch (e) {
     return ScrapeResult(url: rawUrl, error: '抓取失败: $e');
   } finally {

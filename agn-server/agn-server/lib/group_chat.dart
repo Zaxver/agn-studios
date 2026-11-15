@@ -101,6 +101,25 @@ class GroupChatRoom {
     return picked.id;
   }
 
+  /// v1.4.33 P1-9：@ 触发指定角色（与 policy 无关）。
+  /// 名字或 id 大小写不敏感命中即返回该成员 id；无命中返回 null。
+  /// 单独抽出，供 REST /turn 在轮转调度之前优先判定，避免只有
+  /// mentionFirst 策略才响应 @（报告 §3.4「@ 触发指定角色」）。
+  String? mentionedSpeaker(String? lastText) {
+    final mentions =
+        lastText == null ? const <String>[] : parseMentions(lastText);
+    for (final mention in mentions) {
+      final lower = mention.toLowerCase();
+      for (final member in members) {
+        if (member.name.toLowerCase() == lower ||
+            member.id.toLowerCase() == lower) {
+          return member.id;
+        }
+      }
+    }
+    return null;
+  }
+
   void pushMessage(Map<String, dynamic> msg) {
     final entry = <String, dynamic>{...msg};
     var memberId = entry['member_id'];
@@ -156,6 +175,49 @@ class GroupChatRegistry {
         'ok': true,
         'total': _rooms.length,
         'rooms': _rooms.values.map((r) => r.toJson()).toList(),
-        'version': '1.4.32',
+        'version': '1.4.33',
       };
+}
+
+/// v1.4.33 P1-9：按 persona + 独立 history + @ 触发构造发言生成消息。
+///
+/// 纯函数：不联网、不落库。system 注入角色设定与「只以本角色发言」约束；
+/// 只读取该成员的独立历史（historyFor），不泄漏其它成员会话；
+/// [lastText] 作为本轮用户消息置于末尾。[maxHistory] 夹到 0..50。
+List<Map<String, dynamic>> buildGroupTurnMessages({
+  required GroupMember speaker,
+  required String lastText,
+  required List<Map<String, dynamic>> independentHistory,
+  List<String> mentions = const <String>[],
+  int maxHistory = 12,
+}) {
+  final persona = speaker.persona.trim();
+  final sys = <String>[
+    if (persona.isNotEmpty) '【角色设定】$persona',
+    '你是群聊成员「${speaker.name}」（id=${speaker.id}）。'
+        '请以第一人称发言，保持角色语气；不要替其他成员说话，'
+        '不要输出旁白、舞台说明或角色名前缀。',
+    if (mentions.isNotEmpty) '本轮被 @ 点名发言：${mentions.join('、')}',
+  ].join('\n');
+  final msgs = <Map<String, dynamic>>[
+    <String, dynamic>{'role': 'system', 'content': sys},
+  ];
+  final cap = maxHistory.clamp(0, 50).toInt();
+  final start = independentHistory.length > cap
+      ? independentHistory.length - cap
+      : 0;
+  for (var i = start; i < independentHistory.length; i++) {
+    final h = independentHistory[i];
+    final content = (h['content'] ?? '').toString();
+    if (content.trim().isEmpty) continue;
+    final role = (h['role'] ?? 'user').toString();
+    msgs.add(<String, dynamic>{
+      'role': role == 'assistant' ? 'assistant' : 'user',
+      'content': content,
+    });
+  }
+  if (lastText.trim().isNotEmpty) {
+    msgs.add(<String, dynamic>{'role': 'user', 'content': lastText});
+  }
+  return msgs;
 }

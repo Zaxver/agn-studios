@@ -23,7 +23,12 @@ import 'agn_ffi.dart' show agnNativeDispatch, agnNativeOps;
 import 'card_generator.dart'
     show buildCardGenPrompt, parseCardDraft, validateCard;
 import 'group_chat.dart'
-    show GroupChatRegistry, GroupMember, TurnPolicy, parseMentions;
+    show
+        GroupChatRegistry,
+        GroupMember,
+        TurnPolicy,
+        buildGroupTurnMessages,
+        parseMentions;
 import 'llm.dart' show LlmService;
 import 'native_capabilities.dart' show capabilitySummary, isHonestMatrix;
 import 'parallel_chat.dart' show ParallelChatRegistry;
@@ -122,7 +127,7 @@ class ApiV1430 {
 
   Response _parallelTasks(Request req) => _json(<String, dynamic>{
         'ok': true,
-        'version': '1.4.32',
+        'version': '1.4.33',
         'total': registry.tasks.length,
         'tasks': registry.tasks.map((t) => t.toJson()).toList(),
       });
@@ -148,7 +153,7 @@ class ApiV1430 {
   /// 并发上限可运行时热调整（1..8），由 ParallelChatRegistry 校验越界。
   Response _parallelConfig(Request req) => _json(<String, dynamic>{
         'ok': true,
-        'version': '1.4.32',
+        'version': '1.4.33',
         'max_concurrent': registry.maxConcurrent,
         'runtime_adjustable': true,
         'allowed_range': '1..8',
@@ -168,7 +173,7 @@ class ApiV1430 {
     final ok = registry.setMaxConcurrent(raw);
     return _json(<String, dynamic>{
       'ok': ok,
-      'version': '1.4.32',
+      'version': '1.4.33',
       'max_concurrent': registry.maxConcurrent,
       'note': ok ? '并发上限已更新' : '越界（允许 1..8），未修改',
     }, ok ? 200 : 400);
@@ -214,7 +219,7 @@ class ApiV1430 {
     final room = _groups.create(id, members, policy: policy);
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.32',
+      'version': '1.4.33',
       'room': room.toJson(),
     });
   }
@@ -245,7 +250,7 @@ class ApiV1430 {
     }
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.32',
+      'version': '1.4.33',
       'room': room.toJson(),
     });
   }
@@ -266,16 +271,74 @@ class ApiV1430 {
     final b = await _body(req);
     final lastText = (b['last_text'] ?? '').toString();
     final seed = b['seed'] is int ? b['seed'] as int : null;
-    final speaker = room.nextSpeaker(lastText: lastText, seed: seed);
-    return _json(<String, dynamic>{
+    final mentions = parseMentions(lastText);
+    // v1.4.33 P1-9：@ 点名优先（与 policy 无关），否则沿用轮转 / 随机调度。
+    final speaker = room.mentionedSpeaker(lastText) ??
+        room.nextSpeaker(lastText: lastText, seed: seed);
+    final result = <String, dynamic>{
       'ok': speaker != null,
-      'version': '1.4.32',
+      'version': '1.4.33',
       'room_id': id,
       'policy': room.policy.name,
       'next_speaker': speaker,
-      'mentions': parseMentions(lastText),
-      'note': speaker == null ? '房间无成员，无法选出发言者' : '轮转调度 / @ 优先',
-    }, speaker == null ? 422 : 200);
+      'mentions': mentions,
+      'note': speaker == null
+          ? '房间无成员，无法选出发言者'
+          : (mentions.isNotEmpty ? '@ 点名优先 / 轮转调度' : '轮转调度 / @ 优先'),
+    };
+    // v1.4.33 P1-9：真按 persona 调上游生成发言，写回该成员独立 history。
+    // generate:false 或未注入 LlmService 时逐字保留旧「仅调度」行为；
+    // 上游无 Key / 失败 / 异常一律如实降级，绝不伪造 AI 发言。
+    if (speaker != null && llm != null && b['generate'] != false) {
+      GroupMember? member;
+      for (final m in room.members) {
+        if (m.id == speaker) {
+          member = m;
+          break;
+        }
+      }
+      if (member != null) {
+        final messages = buildGroupTurnMessages(
+          speaker: member,
+          lastText: lastText,
+          independentHistory: room.historyFor(speaker),
+          mentions: mentions,
+        );
+        try {
+          final text = await llm!.completeOnce(messages, 512);
+          if (text != null && text.trim().isNotEmpty) {
+            room.pushMessage(<String, dynamic>{
+              'role': 'assistant',
+              'member_id': speaker,
+              'content': text.trim(),
+              'generated': true,
+            });
+            result['generated'] = true;
+            result['generated_text'] = text.trim();
+            result['upstream_called'] = true;
+            result['independent_history'] = room.historyFor(speaker);
+            result['history_total'] = room.history.length;
+            result['note'] = '已按 persona 调上游真生成发言并写回独立 history';
+          } else {
+            result['generated'] = false;
+            result['upstream_called'] = true;
+            result['reason'] = '上游未返回可用文本（无可用模型 / Key 或调用失败），'
+                '如实降级为仅调度';
+          }
+        } catch (e) {
+          result['generated'] = false;
+          result['upstream_called'] = true;
+          result['reason'] = '发言生成异常：$e';
+        }
+      }
+    } else if (speaker != null) {
+      result['generated'] = false;
+      result['upstream_called'] = false;
+      result['reason'] = llm == null
+          ? '未注入 LlmService，仅做调度'
+          : '请求指定 generate:false，仅做调度';
+    }
+    return _json(result, speaker == null ? 422 : 200);
   }
 
   Future<Response> _groupMessage(Request req, String id) async {
@@ -296,7 +359,7 @@ class ApiV1430 {
     final filterId = (b['member_id'] ?? '').toString();
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.32',
+      'version': '1.4.33',
       'room_id': id,
       'history_total': room.history.length,
       'independent_history': filterId.isEmpty
@@ -312,7 +375,7 @@ class ApiV1430 {
     final mentions = parseMentions(text);
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.32',
+      'version': '1.4.33',
       'text': text,
       'mentions': mentions,
       'count': mentions.length,
@@ -331,7 +394,7 @@ class ApiV1430 {
     final lang = (b['lang'] ?? 'zh').toString();
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.32',
+      'version': '1.4.33',
       'upstream_called': false,
       'note': '本端点只返回结构化 prompt / schema；AI 真生成需上游 Key，本版不伪造卡片内容',
       'prompt': buildCardGenPrompt(idea, lang: lang),
@@ -344,7 +407,7 @@ class ApiV1430 {
     final r = parseCardDraft(raw);
     return _json(<String, dynamic>{
       'ok': r['ok'] == true,
-      'version': '1.4.32',
+      'version': '1.4.33',
       'result': r,
     }, r['ok'] == true ? 200 : 422);
   }
@@ -355,7 +418,7 @@ class ApiV1430 {
     final r = validateCard(card);
     return _json(<String, dynamic>{
       'ok': r['ok'] == true,
-      'version': '1.4.32',
+      'version': '1.4.33',
       'result': r,
     }, r['ok'] == true ? 200 : 422);
   }
@@ -381,7 +444,7 @@ class ApiV1430 {
     // `.so` 缺失 / 降级 / Rust 报错一律 503，绝不把失败伪装成成功（G7）。
     return _json(<String, dynamic>{
       'ok': ok,
-      'version': '1.4.32',
+      'version': '1.4.33',
       'engine': r['engine'] ?? (ok ? 'agn-core' : 'dart-fallback'),
       'result': r,
     }, ok ? 200 : 503);
@@ -394,7 +457,7 @@ class ApiV1430 {
     final cfg = normalizeRenderConfig(advanced['render_config']);
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.32',
+      'version': '1.4.33',
       'render_config': cfg,
       'keys': cfg.keys.toList()..sort(),
       'frontend_consumed': true,
@@ -416,7 +479,7 @@ class ApiV1430 {
     final cap = capabilitySummary();
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.32',
+      'version': '1.4.33',
       'rust_engine': rustOk ? 'agn-core' : 'dart-fallback',
       'rust_ops_total': rustOps.length,
       'code_diff_ops_declared': _codeOps.length,

@@ -1,0 +1,174 @@
+// v1.4.33 · P0-2/3/5：原生通道 + 浏览器 Agent 工具「真接线」回归。
+//
+// 只验证两件报告点名的断点：
+//  1) _toolSchemas() 是否真包含这 13 个工具（Agent 看得见）；
+//  2) _runTool() 是否真把它们下发到 WS bridge（Agent 够得到）。
+// 权限门控与未知工具回落一并钉死，保证「别修坏」。
+import 'dart:io';
+
+import 'package:agn_server/device_tool_schemas.dart';
+import 'package:agn_server/llm.dart';
+import 'package:agn_server/store.dart';
+import 'package:test/test.dart';
+
+void main() {
+  Store seedStore() {
+    final dir = Directory.systemTemp.createTempSync('agn-v1433-tools-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    return Store(dir.path)..seed();
+  }
+
+  void disableConfirm(Store s) {
+    final agent = Map<String, dynamic>.from(s.config['agent'] as Map);
+    agent['tool_confirm'] = false;
+    s.config['agent'] = agent;
+  }
+
+  Set<String> schemaNames(List<Map<String, dynamic>> schemas) =>
+      schemas
+          .map((s) => ((s['function'] as Map)['name'] ?? '').toString())
+          .toSet();
+
+  void assertSchemaShape(List<Map<String, dynamic>> schemas) {
+    for (final s in schemas) {
+      expect(s['type'], 'function');
+      final fn = s['function'] as Map;
+      expect(fn['name'], isA<String>());
+      expect((fn['name'] as String).isNotEmpty, isTrue);
+      expect(fn['description'], isA<String>());
+      expect((fn['description'] as String).isNotEmpty, isTrue);
+      final params = fn['parameters'] as Map;
+      expect(params['type'], 'object');
+      expect(params['properties'], isA<Map>());
+    }
+  }
+
+  group('T. 工具声明', () {
+    test('T1 deviceToolSchemas 8 项结构合法且名称唯一', () {
+      final s = deviceToolSchemas();
+      expect(s.length, 8);
+      assertSchemaShape(s);
+      expect(schemaNames(s), kDeviceToolNames);
+    });
+
+    test('T2 browserToolSchemas 5 项结构合法且名称唯一', () {
+      final s = browserToolSchemas();
+      expect(s.length, 5);
+      assertSchemaShape(s);
+      expect(schemaNames(s), kBrowserToolNames);
+    });
+
+    test('T3 必需参数声明与工具名一一对应', () {
+      final byName = <String, Map<String, dynamic>>{
+        for (final s in <Map<String, dynamic>>[
+          ...deviceToolSchemas(),
+          ...browserToolSchemas(),
+        ])
+          (s['function'] as Map)['name'] as String:
+              ((s['function'] as Map)['parameters'] as Map)
+                  .cast<String, dynamic>(),
+      };
+      expect(byName.length, 13);
+      expect((byName['ui_click_text']!['required'] as List),
+          contains('text'));
+      expect((byName['js_eval']!['required'] as List), contains('code'));
+      expect((byName['browser_navigate']!['required'] as List),
+          contains('url'));
+      expect((byName['ui_tree_dump']!['required'] ?? <String>[]), isEmpty);
+    });
+
+    test('T4 _toolSchemas() 真包含全部 13 个新工具（接线断点 1）', () {
+      final llm = LlmService(seedStore());
+      final names = schemaNames(llm.toolSchemasForTest());
+      for (final n in allDeviceToolNames()) {
+        expect(names.contains(n), isTrue, reason: '$n 未进入 Agent 工具声明');
+      }
+      // 既有设备工具仍在，且没有重复注册
+      for (final n in <String>['tap', 'swipe', 'press_key', 'input_text']) {
+        expect(names.contains(n), isTrue);
+      }
+      expect(names.length, greaterThan(13));
+    });
+  });
+
+  group('W. _runTool 真下发 bridge', () {
+    test('W1 13 个新工具全部真下发（接线断点 2）', () async {
+      final seen = <String>[];
+      final llm = LlmService(seedStore());
+      llm.bridge = (tool, args) async {
+        seen.add(tool);
+        return <String, dynamic>{'success': true, 'output': 'DEVICE_OK'};
+      };
+      for (final n in allDeviceToolNames()) {
+        final r = await llm.runToolForTest(n, <String, dynamic>{});
+        expect(r['success'], true, reason: '$n 未成功下发');
+      }
+      expect(seen.toSet(), allDeviceToolNames());
+      expect(seen.length, 13, reason: '每个工具恰好下发一次，无重复路由');
+    });
+
+    test('W2 参数原样透传到 bridge', () async {
+      final seenArgs = <Map<String, dynamic>>[];
+      final llm = LlmService(seedStore());
+      llm.bridge = (tool, args) async {
+        seenArgs.add(args);
+        return <String, dynamic>{'success': true, 'output': 'ok'};
+      };
+      await llm.runToolForTest('browser_navigate',
+          <String, dynamic>{'url': 'https://example.com'});
+      await llm.runToolForTest('ui_click_text',
+          <String, dynamic>{'text': '确定', 'partial': true});
+      expect(seenArgs.first['url'], 'https://example.com');
+      expect(seenArgs.last['text'], '确定');
+      expect(seenArgs.last['partial'], true);
+    });
+
+    test('W3 既有 tap/swipe/press_key 仍走 bridge（零回归）', () async {
+      final seen = <String>[];
+      final s = seedStore();
+      disableConfirm(s);
+      final llm = LlmService(s);
+      llm.bridge = (tool, args) async {
+        seen.add(tool);
+        return <String, dynamic>{'success': true, 'output': 'SU_OK'};
+      };
+      for (final n in <String>['tap', 'swipe', 'press_key', 'device_info']) {
+        final r = await llm.runToolForTest(n, <String, dynamic>{});
+        expect(r['success'], true, reason: n);
+      }
+      expect(seen, <String>['tap', 'swipe', 'press_key', 'device_info']);
+    });
+
+    test('W4 未知工具不下发 bridge，如实返回未知', () async {
+      var called = false;
+      final llm = LlmService(seedStore());
+      llm.bridge = (tool, args) async {
+        called = true;
+        return <String, dynamic>{'success': true, 'output': 'ok'};
+      };
+      final r = await llm.runToolForTest(
+          'no_such_tool_xyz', <String, dynamic>{});
+      expect(r['success'], false);
+      expect(called, isFalse);
+    });
+
+    test('W5 deny 策略对新工具生效，不执行桥接', () async {
+      final s = seedStore();
+      final agent = Map<String, dynamic>.from(s.config['agent'] as Map);
+      agent['tool_permissions'] = <String, dynamic>{
+        'per_tool': <String, dynamic>{'screenshot': 'deny'},
+      };
+      s.config['agent'] = agent;
+      var called = false;
+      final llm = LlmService(s);
+      llm.bridge = (tool, args) async {
+        called = true;
+        return <String, dynamic>{'success': true, 'output': 'ok'};
+      };
+      final r = await llm.runToolForTest('screenshot', <String, dynamic>{});
+      expect(r['success'], false);
+      expect(r['output'].toString(), contains('禁止'));
+      expect(called, isFalse);
+    });
+  });
+}

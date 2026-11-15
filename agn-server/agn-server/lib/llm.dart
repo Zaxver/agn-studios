@@ -17,6 +17,9 @@ import 'agent_tools_v1428.dart'
     show runV1428Tool, v1428ToolNames, v1428ToolSchemas;
 import 'agn_ffi.dart' show AgnCore, agnQrMatrix;
 import 'attachment_cache.dart';
+// v1.4.33 P0-2/3/5：原生通道 + 浏览器 Agent 工具声明（Agent 工具链可达）。
+import 'device_tool_schemas.dart'
+    show browserToolSchemas, deviceToolSchemas;
 import 'document_parser.dart';
 import 'http_proxy.dart'
     show
@@ -31,6 +34,9 @@ import 'memory_rank.dart';
 import 'message_index.dart';
 import 'model_registry.dart';
 import 'models_dev_catalog.dart' show searchCatalog;
+// v1.4.33 P0-4：OAuth 账号闭环——active token 优先于 Key 池发上游请求。
+import 'oauth_exchange.dart' show OAuthTokenExchange;
+import 'oauth_token_vault.dart' show oauthTokenVault;
 import 'provider_spec.dart';
 import 'research_kit.dart'
     show
@@ -39,12 +45,18 @@ import 'research_kit.dart'
         chartAsMarkdown,
         chunkDocument,
         consolidateMemories,
+        DeepSearchPlanner,
         extractMemoryCandidates,
         formatCitations,
         mergeSearchRounds,
         providerConfigShareText;
+// v1.4.33 P1-12：SearchOutcome 类型供可注入搜索执行器字段使用。
+import 'search_providers.dart' show SearchOutcome;
 import 'search_service.dart';
 import 'skill_repo.dart';
+// v1.4.33 P1-10：SKILL.md frontmatter 真消费（allowed-tools / 角色 / scripts）
+import 'skill_guard.dart' show activeSkillGuard;
+import 'skill_md.dart' show SkillDoc, parseSkillMd, skillToolSchemas;
 import 'store.dart';
 import 'sub_agent.dart'
     show
@@ -55,6 +67,16 @@ import 'sub_agent.dart'
         parseSubAgentSpec,
         planDelegation,
         validateDelegation;
+// v1.4.33 P1-8：子 Agent 多轮工具循环（零 IO 状态机原语）。
+import 'sub_agent_loop.dart'
+    show
+        filterSubAgentTools,
+        kSubAgentDefaultMaxRounds,
+        shouldContinueSubAgentLoop,
+        subAgentCallId,
+        subAgentStopReason,
+        subAgentToolCallMessage,
+        subAgentToolResultMessage;
 import 'tool_pkg.dart' show validateToolPkg;
 import 'token_estimator.dart';
 import 'tool_permissions.dart';
@@ -100,9 +122,13 @@ class _NoMockOverrides extends HttpOverrides {
 }
 
 class LlmService {
-  LlmService(this.store);
+  /// v1.4.33 P0-4：可选注入 OAuth token 交换器（默认使用全局内存态 vault）。
+  /// 既有 `LlmService(store)` 调用逐字不变，注入仅用于离线集成测试真刷新。
+  LlmService(this.store, {OAuthTokenExchange? oauthExchange})
+      : _oauthExchange = oauthExchange;
 
   final Store store;
+  final OAuthTokenExchange? _oauthExchange;
 
   // v1.4.30 · 并行对话（P2 A-4）：以下 6 个请求级可变状态原本是实例字段，
   // 后端 `unawaited(_handleChat(...))` 允许多流并发时会互相串（调试等级、
@@ -155,6 +181,18 @@ class LlmService {
   /// 未配置 advanced 时统计照常累计、Hook 与沙箱为空 → 执行路径零回归。
   final ToolStats toolStats = ToolStats();
   final BackgroundTaskBoard taskBoard = BackgroundTaskBoard();
+
+  /// v1.4.33 P1-12：仅供离线回归测试注入的搜索执行器 / LLM 规划器。
+  /// 默认 null → 逐字走 performSearch / _callUpstreamOnce，生产行为零变化。
+  Future<SearchOutcome> Function({
+    required String query,
+    required Map<String, dynamic> searchCfg,
+    int maxResults,
+    void Function(String level, String msg)? log,
+  })? searchExecutor;
+
+  Future<String?> Function(List<Map<String, dynamic>> messages)?
+      deepSearchPlanner;
 
 
   /// v1.4.0：有效工作区目录 = 用户绑定目录（外部存储）或默认内部 workspace
@@ -246,7 +284,26 @@ class LlmService {
     if (pool.isEmpty) {
       // 没有匹配提供商的 Key，退而求其次用任意可用 Key
       pool = store.keys.where((k) => k['status'] == 'available').toList();
-      if (pool.isEmpty) return null;
+      if (pool.isEmpty) {
+        // v1.4.33 P0-4：Key 池为空但 OAuth 账号已绑定 active token 时，
+        // 用「虚拟 Key」让主循环 / 后台任务仍可发请求；真正的 Authorization
+        // 由 _effectiveApiKey() 取 vault，绝不写入 store.keys（不污染 Key 池）。
+        // vault 默认空 → 本分支永不进入，既有 943 项测试逐字零影响。
+        final hasActive = oauthTokenVault.validAccessToken(prov) != null;
+        if (!hasActive && !oauthTokenVault.canRefresh(prov)) return null;
+        return <String, dynamic>{
+          'kid': 'oauth:$prov',
+          'realKey': oauthTokenVault.validAccessToken(prov) ?? '',
+          'prov': prov,
+          'status': 'available',
+          'req': 0,
+          'ok': 0,
+          'fail': 0,
+          'rpm': 0,
+          'tpm': 0,
+          'tftt': 0,
+        };
+      }
     }
     final g = _cfgMap(store.config['gateway']);
     final st = _cfgMap(g['strategy']);
@@ -268,6 +325,43 @@ class LlmService {
     k['req'] = (k['req'] as int) + 1; // 记录使用次数（轮换依据）
     store.markDirty();
     return k;
+  }
+
+  /// v1.4.33 P0-4：OAuth 账号闭环——取本次上游请求实际使用的明文凭据。
+  ///
+  /// 优先级：vault 中未过期的 active token > 过期时真 refresh > Key 池 fallback。
+  /// 铁律：明文只用于 buildUpstreamRequest 构造 Authorization header，
+  /// 绝不进入 REST 响应 / 日志 / store；任何失败都如实回落，绝不弄坏可用 Key。
+  /// vault 为空（默认）时逐字返回 fallback，既有全量测试零回归。
+  Future<String> _effectiveApiKey(String provider, String fallback) async {
+    final p = provider.trim();
+    if (p.isEmpty) return fallback;
+    final vault = oauthTokenVault;
+    final active = vault.validAccessToken(p);
+    if (active != null && active.isNotEmpty) return active;
+    if (!vault.canRefresh(p)) return fallback;
+    final params = vault.refreshParams(p);
+    if (params == null) return fallback;
+    try {
+      final exchange = _oauthExchange ?? OAuthTokenExchange(vault: vault);
+      final r = await exchange.refresh(
+        tokenEndpoint: (params['token_endpoint'] ?? '').toString(),
+        clientId: (params['client_id'] ?? '').toString(),
+        refreshToken: (params['refresh_token'] ?? '').toString(),
+        clientSecret: params['client_secret']?.toString(),
+        provider: p,
+      );
+      if (r['ok'] != true) {
+        // 只记 code，绝不记录上游错误体（可能夹带 token / secret）。
+        store.log('warn', 'llm',
+            'OAuth token 刷新失败（${r['code'] ?? 'unknown'}），回落 Key 池');
+        return fallback;
+      }
+      return vault.validAccessToken(p) ?? fallback;
+    } catch (_) {
+      store.log('warn', 'llm', 'OAuth token 刷新异常，回落 Key 池');
+      return fallback;
+    }
   }
 
   /// 排序键分数（分数小者优先）。综合可用度排序键（A-K 子集）：
@@ -684,8 +778,10 @@ class LlmService {
     return null;
   }
 
-  /// v1.4.24：联网搜索委托 search_service.performSearch（8 家 provider，
-  /// 含 5 家 API 型 + 失败可见）；本层只负责技能门控、配置读取与失败事件回传。
+  /// v1.4.24 / v1.4.33 P1-12：联网搜索委托 search_service.performSearch
+  /// （12 家 provider，含 9 家 API 型 + 失败可见）；本层只负责技能门控、
+  /// 配置读取与失败事件回传。searchExecutor 可注入仅供离线回归，默认逐字
+  /// 走 performSearch。
   Future<String> webSearch(String query,
       {void Function(Map<String, dynamic>)? onEvent}) async {
     if (!_skillOn('web-search')) {
@@ -698,7 +794,9 @@ class LlmService {
         (int.tryParse((sc['max_results'] ?? 5).toString()) ?? 5)
             .clamp(1, 20)
             .toInt();
-    final outcome = await performSearch(
+    // v1.4.33 P1-12：可注入执行器（离线测试用）；未注入时逐字走 performSearch。
+    final executor = searchExecutor ?? performSearch;
+    final outcome = await executor(
       query: query,
       searchCfg: sc,
       maxResults: maxResults,
@@ -1226,7 +1324,7 @@ class LlmService {
     final spec = buildUpstreamRequest(
       protocol: protocol,
       base: base,
-      apiKey: apiKey,
+      apiKey: await _effectiveApiKey(provName, apiKey),
       model: model,
       messages: msgs,
       stream: streamEnabled,
@@ -1692,7 +1790,8 @@ class LlmService {
       final spec = buildUpstreamRequest(
         protocol: protocol,
         base: base,
-        apiKey: (key['realKey'] ?? '').toString(),
+        apiKey: await _effectiveApiKey(
+            provName, (key['realKey'] ?? '').toString()),
         model: model,
         messages: [
           {'role': 'user', 'content': prompt}
@@ -1735,6 +1834,14 @@ class LlmService {
           {double temperature = 0.2}) =>
       _callUpstreamOnce(messages, maxTokens, temperature: temperature);
 
+  /// v1.4.33 P0-2/3/5：仅供回归测试断言「工具声明 + bridged 映射」真接线
+  /// （私有方法包装，不改变任何生产行为）。
+  List<Map<String, dynamic>> toolSchemasForTest() => _toolSchemas();
+
+  Future<Map<String, dynamic>> runToolForTest(
+          String name, Map<String, dynamic> args) =>
+      _runTool(name, args);
+
   /// v1.4.25：一次性非流式上游调用（OCR / 翻译等后台任务共用）。
   /// [preferVision] = true 时只挑注册表判定为支持视觉的模型；
   /// 找不到模型 / 提供商 / Key 或上游失败一律返回 null（绝不伪造结果）。
@@ -1769,7 +1876,8 @@ class LlmService {
     final spec = buildUpstreamRequest(
       protocol: protocol,
       base: base,
-      apiKey: (key['realKey'] ?? '').toString(),
+      apiKey: await _effectiveApiKey(
+          provName, (key['realKey'] ?? '').toString()),
       model: model,
       messages: messages,
       stream: false,
@@ -2005,11 +2113,21 @@ class LlmService {
         'x1': {'type': 'integer'}, 'y1': {'type': 'integer'},
         'x2': {'type': 'integer'}, 'y2': {'type': 'integer'},
       }, req: ['x1', 'y1', 'x2', 'y2']),
-      // v1.4.24：本地 Skills 渐进加载 + 网页正文抓取（纯 Dart，不依赖原生能力）
-      fn('load_skill', '按需加载某个本地技能的完整说明（SKILL.md 正文）。'
-          '需要使用某技能时先调用本工具取回全文，再按其中步骤执行。', {
-        'name': {'type': 'string', 'description': '技能名，见【可用本地技能（渐进加载）】索引'}
+      // v1.4.24 / v1.4.33 P1-10：本地 Skills 渐进加载 + 网页正文抓取（纯 Dart）。
+      // load_skill 返回 SKILL.md 正文 + frontmatter（allowed-tools / roles /
+      // scripts 声明）+ 裁剪后的真工具 schema，并在执行期按 allowed-tools
+      // 真实裁剪；scripts/ 仅登记声明，真执行需 QuickJS JNI 与真机加载，
+      // 恒标注 scripts_executed:false，绝不冒充完成。
+      fn('load_skill', '按需加载某个本地技能：返回 SKILL.md 正文与 frontmatter '
+          '（allowed-tools 工具白名单、roles 角色绑定、scripts 声明），并渐进注入 '
+          '该技能允许的真实工具 schema。加载后，白名单外的工具会在执行期被如实 '
+          '裁剪（返回未执行说明，不静默失败）。技能若声明了 roles，可传 role 做 '
+          '角色绑定校验。', {
+        'name': {'type': 'string', 'description': '技能名，见【可用本地技能（渐进加载）】索引'},
+        'role': {'type': 'string', 'description': '可选：当前角色名；技能声明了 roles 时需匹配才允许加载'},
       }, req: ['name']),
+      fn('unload_skill', '卸载当前已加载的技能，恢复完整主循环工具集（解除 allowed-tools 裁剪）。'
+          '切换技能或不再需要某技能时调用。', {}),
       fn('scrape_web', '抓取指定网页的正文文本（自动去除脚本/样式/导航），用于阅读搜索结果原文', {
         'url': {'type': 'string', 'description': 'http/https 网页地址'},
         'max_chars': {'type': 'integer', 'description': '最多返回字符数，默认 12000'},
@@ -2039,6 +2157,11 @@ class LlmService {
       // v1.4.28 第 2 期：子 Agent 委派 / 记忆图谱 / 模型目录 / ToolPkg 校验 /
       // Rust QR / 渲染配置 6 个工具，真实能力由 _runV1428Tool 回调注入。
       ...v1428ToolSchemas(),
+      // v1.4.33 P0-2/3/5：把真机上已挂载的 5 个原生 MethodChannel 与
+      // WebView 浏览器页接进 Agent 工具链。声明只负责「可达」，真执行由
+      // _runTool() 经 WS bridge 下发；未授权/未开启时前端如实失败。
+      ...deviceToolSchemas(),
+      ...browserToolSchemas(),
       // MCP_HOOK：主 agent 注入的动态工具（mcpDynamicTools）在此拼接。
       ...mcpDynamicTools,
     ];
@@ -2062,6 +2185,64 @@ class LlmService {
     'time_info',
   };
 
+  /// v1.4.33 P1-12：LLM 驱动多轮深度搜索（plan=llm 分支）。
+  /// 复用 DeepSearchPlanner 纯逻辑状态机；命中完全来自 webSearch 执行器，
+  /// 无命中如实返回，绝不伪造。LLM 规划失败回落确定性后缀并如实标注。
+  Future<Map<String, dynamic>> _runDeepResearchLlm(
+      String query, int rounds, Map<String, dynamic> args) async {
+    final maxResults =
+        (int.tryParse((args['max_results'] ?? 12).toString()) ?? 12)
+            .clamp(1, 50);
+    final Future<String?> Function(List<Map<String, dynamic>> messages)
+        plannerFn = deepSearchPlanner ??
+            (List<Map<String, dynamic>> msgs) async {
+              try {
+                return await _callUpstreamOnce(msgs, 256);
+              } catch (_) {
+                return null;
+              }
+            };
+    final planner = DeepSearchPlanner(
+      query: query,
+      maxRounds: rounds,
+      maxResults: maxResults,
+      plan: plannerFn,
+      search: (q) async => _hitsFromWebSearchText(await webSearch(q)),
+    );
+    final report = await planner.run();
+    return <String, dynamic>{
+      'success': report.hasHits,
+      'output': report.toVisibleText(),
+      '_deep_research': report.toJson(),
+    };
+  }
+
+  /// 把 webSearch 可见文本按行拆成结构化命中（与确定性多轮分支同口径）。
+  List<Map<String, dynamic>> _hitsFromWebSearchText(String text) {
+    final hits = <Map<String, dynamic>>[];
+    for (final line in const LineSplitter().convert(text)) {
+      final t = line.trim();
+      if (t.isEmpty || !t.startsWith('- ')) continue;
+      final body = t.substring(2).trim();
+      final m =
+          RegExp(r'^(.*?)（(https?://[^）]+)）\s*$').firstMatch(body);
+      if (m != null) {
+        hits.add(<String, dynamic>{
+          'title': m.group(1) ?? body,
+          'url': m.group(2),
+          'snippet': '',
+        });
+      } else {
+        hits.add(<String, dynamic>{
+          'title': body,
+          'url': '',
+          'snippet': '',
+        });
+      }
+    }
+    return hits;
+  }
+
   /// v1.4.27：执行 advanced 工具。`deep_research` 走真实联网（复用
   /// webSearch，逐轮执行、失败如实列出原因），其余 12 个走纯函数层。
   Future<Map<String, dynamic>> _runAdvancedTool(
@@ -2074,6 +2255,12 @@ class LlmService {
         }
         final rounds =
             (int.tryParse((args['rounds'] ?? 3).toString()) ?? 3).clamp(1, 5);
+        // v1.4.33 P1-12：plan=llm 走 LLM 驱动多轮规划器；默认分支逐字保留
+        // 旧的确定性后缀多轮（G4 别修坏）。
+        final planMode = (args['plan'] ?? '').toString().trim().toLowerCase();
+        if (planMode == 'llm' || planMode == 'llm_planned') {
+          return await _runDeepResearchLlm(query, rounds, args);
+        }
         final queries = buildDeepSearchQueries(query, rounds: rounds);
         final allRounds = <List<Map<String, dynamic>>>[];
         final errors = <String>[];
@@ -2209,13 +2396,102 @@ class LlmService {
           };
   }
 
-  /// v1.4.28 P2-3：真实子 Agent 委派执行（供主循环 delegate_agent 工具与
-  /// ApiV1428 的 /api/agents/delegate 共用）。
+  /// v1.4.33 P1-8：子 Agent 的单次非流式上游调用（带工具声明）。
+  /// 与 _callUpstreamOnce 同口径选模型 / 提供商 / 凭据（含 OAuth vault 优先），
+  /// 额外透传 tools 并解析 tool_calls；失败一律 ok:false，绝不伪造。
+  Future<Map<String, dynamic>> _subAgentUpstreamOnce(
+      List<Map<String, dynamic>> messages,
+      List<Map<String, dynamic>>? tools,
+      int maxTokens) async {
+    String model = '';
+    Map<String, dynamic>? chosen;
+    for (final m in store.models) {
+      if (m['on'] == false) continue;
+      final id = (m['id'] ?? '').toString();
+      if (id.isEmpty) continue;
+      model = id;
+      chosen = _cfgMap(m);
+      break;
+    }
+    if (model.isEmpty) {
+      return <String, dynamic>{'ok': false, 'error': '无可用模型'};
+    }
+    final provName = (chosen?['prov'] ??
+            (store.providers.isNotEmpty ? store.providers.first['name'] : ''))
+        .toString();
+    if (provName.isEmpty) {
+      return <String, dynamic>{'ok': false, 'error': '无可用提供商'};
+    }
+    final prov = _providerOf(provName);
+    final base = (prov?['base'] ?? '').toString();
+    if (base.isEmpty) {
+      return <String, dynamic>{'ok': false, 'error': '提供商未配置 base'};
+    }
+    final key = _pickKey(provName);
+    if (key == null) {
+      return <String, dynamic>{'ok': false, 'error': '无可用 Key / OAuth token'};
+    }
+    final protocol = resolveProtocol(prov?['protocol']);
+    final spec = buildUpstreamRequest(
+      protocol: protocol,
+      base: base,
+      apiKey: await _effectiveApiKey(
+          provName, (key['realKey'] ?? '').toString()),
+      model: model,
+      messages: messages,
+      stream: false,
+      temperature: 0.2,
+      maxTokens: maxTokens,
+      tools: tools,
+    );
+    final client = HttpClient();
+    try {
+      final rq = await client
+          .openUrl(spec.method, spec.uri)
+          .timeout(const Duration(seconds: 15));
+      spec.headers.forEach((k, v) => rq.headers.set(k, v));
+      rq.add(utf8.encode(spec.body));
+      final rs = await rq.close().timeout(const Duration(seconds: 60));
+      if (rs.statusCode != 200) {
+        return <String, dynamic>{
+          'ok': false,
+          'error': '上游 HTTP ${rs.statusCode}',
+        };
+      }
+      final j = jsonDecode(await rs.transform(utf8.decoder).join());
+      if (j is! Map) {
+        return <String, dynamic>{'ok': false, 'error': '上游响应不是 JSON 对象'};
+      }
+      final d = decodeNonStreamResponse(protocol, Map<String, dynamic>.from(j));
+      final calls = d['tool_calls'];
+      return <String, dynamic>{
+        'ok': true,
+        'content': (d['content'] ?? '').toString(),
+        'tool_calls': calls is List
+            ? calls
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList()
+            : <Map<String, dynamic>>[],
+      };
+    } catch (e) {
+      return <String, dynamic>{'ok': false, 'error': '子 Agent 上游异常：$e'};
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// v1.4.28 P2-3 / v1.4.33 P1-8：真实子 Agent 委派「多轮工具循环」。
   ///
   /// 流程：读注册表 → 选 Agent（显式 id 或 planDelegation 关键词匹配）→
   /// validateDelegation 防循环/深度 → buildDelegationMessages 隔离上下文 →
-  /// _callUpstreamOnce 真实调用上游补全 → mergeDelegationResult 归并。
-  /// 任何一步失败都如实返回 ok:false，绝不伪造子 Agent 输出。
+  /// filterSubAgentTools 裁剪工具集 → 循环「上游带 tools 请求 → 真执行
+  /// _runTool（复用主循环工具集）→ tool 结果回灌 → 再问上游」→
+  /// mergeDelegationResult 归并。
+  ///
+  /// 相比 v1.4.28 单次补全，本版具备：真工具集、多轮、depth+1 递归、
+  /// chain 防环、取消、轮次上限、权限裁剪、执行日志。任何一步失败都如实
+  /// 返回 ok:false，绝不伪造子 Agent 输出。
   Future<Map<String, dynamic>> delegateToSubAgent({
     required String agentId,
     required String task,
@@ -2223,6 +2499,7 @@ class LlmService {
     List<String> chain = const <String>[],
     String? context,
     int maxDepth = 3,
+    bool Function()? isCancelled,
   }) async {
     final started = DateTime.now().millisecondsSinceEpoch;
     final specs = <SubAgentSpec>[];
@@ -2259,28 +2536,148 @@ class LlmService {
       (s) => s.id == chosenId,
       orElse: () => specs.first,
     );
-    // 权限裁剪：子 Agent 声明的 tools 必须在 permissions 允许范围内。
     final allowed = spec.tools.where((t) => isToolAllowed(spec, t)).toList();
+    final tools = filterSubAgentTools(_toolSchemas(), spec,
+        allowDelegate: depth + 1 <= maxDepth && isToolAllowed(spec, 'delegate_agent'));
     final messages = buildDelegationMessages(
         task: task, spec: spec, context: context);
+    final maxRounds =
+        ((_cfgMap(store.config['agent'])['tool_rounds'] ?? kSubAgentDefaultMaxRounds) as num)
+            .toInt()
+            .clamp(1, 8);
+    final executed = <String>[];
+    var finalText = '';
+    var stopReason = 'unknown';
+    var usedRounds = 0;
     try {
-      final out = await _callUpstreamOnce(messages, 4096);
-      if (out == null || out.trim().isEmpty) {
+      for (var round = 0; round < maxRounds; round++) {
+        usedRounds = round + 1;
+        final cancelled = isCancelled?.call() ?? false;
+        if (cancelled) {
+          stopReason = 'cancelled';
+          return <String, dynamic>{
+            'ok': false,
+            'error': '子 Agent 执行被取消',
+            'cancelled': true,
+            'depth': depth,
+            'chain': <String>[...chain, chosenId],
+            'loop_rounds': usedRounds,
+            'executed_tools': executed,
+          };
+        }
+        final resp = await _subAgentUpstreamOnce(messages, tools, 4096);
+        if (resp['ok'] != true) {
+          return <String, dynamic>{
+            'ok': false,
+            'error': '子 Agent 上游补全失败：${resp['error'] ?? '未知原因'}（未伪造结果）',
+            'depth': depth,
+            'chain': <String>[...chain, chosenId],
+            'loop_rounds': usedRounds,
+            'executed_tools': executed,
+          };
+        }
+        final calls = resp['tool_calls'] as List;
+        finalText = (resp['content'] ?? '').toString();
+        if (!shouldContinueSubAgentLoop(
+            round: round,
+            maxRounds: maxRounds,
+            toolCallCount: calls.length,
+            cancelled: cancelled)) {
+          stopReason = subAgentStopReason(
+              cancelled: cancelled,
+              toolCallCount: calls.length,
+              round: round,
+              maxRounds: maxRounds,
+              content: finalText);
+          if (calls.isNotEmpty) {
+            // 达到轮次上限仍有未执行工具调用：如实标注，不假装已完成。
+            return <String, dynamic>{
+              'ok': false,
+              'error': '子 Agent 达到最大工具轮数 $maxRounds，仍有未处理工具调用',
+              'depth': depth,
+              'chain': <String>[...chain, chosenId],
+              'loop_rounds': usedRounds,
+              'executed_tools': executed,
+              'stop_reason': stopReason,
+            };
+          }
+          break;
+        }
+        final pending = <Map<String, dynamic>>[];
+        final results = <Map<String, dynamic>>[];
+        for (var i = 0; i < calls.length; i++) {
+          final c = calls[i] as Map<String, dynamic>;
+          final name = (c['name'] ?? '').toString();
+          final args = c['args'] is Map
+              ? Map<String, dynamic>.from(c['args'] as Map)
+              : <String, dynamic>{};
+          final id = subAgentCallId(round, i);
+          pending.add(<String, dynamic>{'id': id, 'name': name, 'args': args});
+          if (!isToolAllowed(spec, name)) {
+            results.add(<String, dynamic>{
+              'id': id,
+              'content': '工具「$name」被子 Agent 权限裁剪，未执行',
+            });
+            continue;
+          }
+          if (name == 'delegate_agent') {
+            // 真递归：depth+1、chain 追加当前 Agent、context 传本轮摘要。
+            final sub = await delegateToSubAgent(
+              agentId: (args['agent_id'] ?? args['agentId'] ?? args['id'] ?? '')
+                  .toString(),
+              task: (args['task'] ?? args['prompt'] ?? '').toString(),
+              depth: depth + 1,
+              chain: <String>[...chain, chosenId],
+              context: finalText.trim().isNotEmpty ? finalText : task,
+              maxDepth: maxDepth,
+              isCancelled: isCancelled,
+            );
+            executed.add('delegate_agent(depth=${depth + 1})');
+            results.add(<String, dynamic>{
+              'id': id,
+              'content': jsonEncode(sub),
+            });
+            continue;
+          }
+          // 复用主循环工具集：与父 Agent 完全同一套真执行路径。
+          final r = await _runTool(name, args);
+          executed.add(name);
+          results.add(<String, dynamic>{
+            'id': id,
+            'content': (r['output'] ?? '').toString(),
+          });
+        }
+        messages.add(subAgentToolCallMessage(pending));
+        for (final r in results) {
+          messages.add(subAgentToolResultMessage(
+              r['id'] as String, r['content'] as String));
+        }
+      }
+      if (finalText.trim().isEmpty) {
         return <String, dynamic>{
           'ok': false,
-          'error': '子 Agent 上游补全失败：无可用模型 / Key 或调用出错（未伪造结果）',
+          'error': '子 Agent 未产出内容（未伪造结果）',
+          'depth': depth,
+          'chain': <String>[...chain, chosenId],
+          'loop_rounds': usedRounds,
+          'executed_tools': executed,
         };
       }
       return mergeDelegationResult(
         agentId: chosenId,
         task: task,
         ok: true,
-        output: out,
+        output: finalText,
         elapsedMs: DateTime.now().millisecondsSinceEpoch - started,
       )..addAll(<String, dynamic>{
           'allowed_tools': allowed,
           'depth': depth,
           'chain': <String>[...chain, chosenId],
+          'loop_rounds': usedRounds,
+          'executed_tools': executed,
+          'tools_available': tools.length,
+          'stop_reason': stopReason,
+          'mode': 'multi_round_tool_loop',
         });
     } catch (e) {
       return <String, dynamic>{'ok': false, 'error': '子 Agent 执行异常：$e'};
@@ -2438,6 +2835,10 @@ class LlmService {
               '请勿重复尝试该工具。',
         };
       }
+      // v1.4.33 P1-10：活跃 Skill 的 allowed-tools 执行期裁剪。
+      // 默认未激活 → 返回 null，既有 900+ 工具行为逐字不变（G4 别修坏）。
+      final skillDenial = activeSkillGuard.denial(name);
+      if (skillDenial != null) return skillDenial;
       // ============ v1.4.11：内置扩展插件门控（Skills 页 → 插件 tab）============
       // 插件关闭时对应工具不执行（回灌说明给模型，不静默失败）。
       final pid = SkillRepo.pluginOfTool(name);
@@ -2481,6 +2882,23 @@ class LlmService {
         'input_text': 'input_text',
         'tap': 'tap',
         'swipe': 'swipe',
+        // v1.4.33 P0-2/3：无障碍 / 截屏 / 悬浮窗 / QuickJS（新原生通道）。
+        // 前端按工具名路由到对应 MethodChannel；a11y 失败时仅对
+        // tap/swipe/press_key 回落既有 su 链路，绝不修坏旧设备工具。
+        'ui_tree_dump': 'ui_tree_dump',
+        'ui_click_text': 'ui_click_text',
+        'ui_scroll': 'ui_scroll',
+        'screenshot': 'screenshot',
+        'overlay_show': 'overlay_show',
+        'overlay_hide': 'overlay_hide',
+        'overlay_update': 'overlay_update',
+        'js_eval': 'js_eval',
+        // v1.4.33 P0-5：浏览器 Agent（WebView 页面动作，经 /api/browser/* 校验）。
+        'browser_navigate': 'browser_navigate',
+        'browser_click': 'browser_click',
+        'browser_scroll': 'browser_scroll',
+        'browser_extract': 'browser_extract',
+        'browser_screenshot': 'browser_screenshot',
       };
       if (bridged.containsKey(name)) {
         return _clipResult(await _bridgeTool(bridged[name]!, args));
@@ -2924,22 +3342,88 @@ class LlmService {
           final c = store.convById((args['conv_id'] ?? '').toString());
           if (c == null) return {'success': false, 'output': '会话不存在'};
           return {'success': true, 'output': '已切换到「${c['title']}」', '_event': {'type': 'switch_conv', 'conversation_id': c['id']}};
-        // v1.4.24：Skills 渐进加载 + 网页正文抓取
+        // v1.4.24 / v1.4.33 P1-10：Skills 渐进加载 —— 不只返回正文，
+        // 还返回真工具 schema + allowed-tools / 角色 / scripts 声明，
+        // 并激活执行期裁剪门控。scripts 真执行需真机，如实标注未执行。
         case 'load_skill':
           final loaded = SkillRepo.loadUserSkills(
             workspaceDir: workspaceDir,
             storeSkills: store.skills,
           );
-          final body = SkillRepo.loadSkillBody(
-              loaded, (args['name'] ?? '').toString());
+          final name = (args['name'] ?? '').toString();
+          final body = SkillRepo.loadSkillBody(loaded, name);
           if (body == null) {
             return {
               'success': false,
-              'output': '未找到技能「${args['name']}」。'
+              'output': '未找到技能「$name」。'
                   '可用技能见 system 中的【可用本地技能（渐进加载）】索引。',
             };
           }
-          return {'success': true, 'output': body};
+          // 重新读原 SKILL.md 取 frontmatter（loadUserSkills 只保留正文）。
+          SkillDoc? doc;
+          LoadedSkill? hit;
+          for (final s in loaded) {
+            if (s.name.trim().toLowerCase() == name.trim().toLowerCase()) {
+              hit = s;
+              break;
+            }
+          }
+          if (hit != null && hit.fromFile && hit.path.isNotEmpty) {
+            try {
+              doc = parseSkillMd(File(hit.path).readAsStringSync(),
+                  sourcePath: hit.path);
+            } catch (_) {}
+          }
+          if (doc == null) activeSkillGuard.clear();
+          final role = (args['role'] ?? args['persona'] ?? '').toString().trim();
+          final bound = doc == null
+              ? <String, dynamic>{
+                  'ok': true,
+                  'bound': false,
+                  'name': name,
+                  'reason': '该技能无 SKILL.md frontmatter，未启用 allowed-tools 裁剪',
+                }
+              : activeSkillGuard.activate(doc, role: role.isEmpty ? null : role);
+          if (bound['ok'] != true) {
+            return {
+              'success': false,
+              'output': '技能「$name」加载被拒绝：${bound['reason']}',
+            };
+          }
+          final schemas = doc == null
+              ? <Map<String, dynamic>>[]
+              : skillToolSchemas(doc, _toolSchemas());
+          return {
+            'success': true,
+            'output': jsonEncode(<String, dynamic>{
+              'name': name,
+              'body': body,
+              'frontmatter_available': doc != null,
+              'active': bound['bound'] == true,
+              'allowed_tools': bound['allowed_tools'] ?? <String>[],
+              'roles': bound['roles'] ?? <String>[],
+              'scripts': bound['scripts'] ?? <String>[],
+              'scripts_executed': false,
+              'tool_schemas': schemas,
+              'role': bound['role'],
+              'disclaimer': 'scripts/ 仅登记声明；真执行需 QuickJS JNI 与真机加载，'
+                  '本版未执行、不冒充完成。allowed-tools 已在工具执行期真实裁剪。',
+            }),
+          };
+        // v1.4.33 P1-10：卸载活跃 Skill，恢复完整主循环工具集。
+        case 'unload_skill':
+          final wasActive = activeSkillGuard.isActive;
+          final prev = activeSkillGuard.status();
+          activeSkillGuard.clear();
+          return {
+            'success': true,
+            'output': jsonEncode(<String, dynamic>{
+              'ok': true,
+              'was_active': wasActive,
+              'previous_skill': prev['name'],
+              'restored_tools': '完整主循环工具集',
+            }),
+          };
         case 'scrape_web':
           final url = (args['url'] ?? '').toString();
           if (url.isEmpty) return {'success': false, 'output': '缺少 url'};
@@ -2948,9 +3432,17 @@ class LlmService {
               .clamp(500, 50000)
               .toInt();
           final scraped = await scrapeWebPage(url, maxChars: mc);
+          // v1.4.33 P1-12：如实标注「本地静态抽取、未执行 JS 渲染」边界，
+          // 绝不把本地抓取冒充服务端渲染结果。
           return {
             'success': scraped.ok,
-            'output': scraped.toVisibleText(),
+            'output': scraped.ok
+                ? '${scraped.toVisibleText()}\n${scraped.renderNote}'
+                : scraped.toVisibleText(),
+            '_render': <String, dynamic>{
+              'rendered': scraped.rendered,
+              'render_note': scraped.renderNote,
+            },
           };
         // ============ v1.4.25：文档 / 视觉 / 检索 / 翻译 ============
         case 'parse_document': {
