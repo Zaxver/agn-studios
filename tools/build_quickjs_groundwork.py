@@ -105,9 +105,15 @@ def build_arm64(root, ndk, out):
         raise RuntimeError(f"NDK clang 不存在：{cc}")
     so = os.path.join(out, "libquickjs_arm64.so")
     print("[2/5] NDK 交叉编译 arm64-v8a …")
+    # v1.4.34 修复：必须写 -Wl,-soname,libquickjs.so。
+    # 无 SONAME 时，后续 CMake 以 IMPORTED 库链接 libagn_quickjs_jni.so，
+    # 链接器会把 IMPORTED_LOCATION 完整绝对路径写进 DT_NEEDED →
+    # 构建机路径硬编码，设备 dlopen 必失败（真机 RPATH bug 根因，
+    # 见 Device-Test-Report-v1.4.34-dev.md）。
     run(
         [
             cc, "-shared", "-fPIC", "-O2", "-D_GNU_SOURCE",
+            "-Wl,-soname,libquickjs.so",
             f"-DCONFIG_VERSION={CONFIG_VERSION}", f"-I{root}",
             *[os.path.join(root, c) for c in CORE],
             "-o", so, "-lm",

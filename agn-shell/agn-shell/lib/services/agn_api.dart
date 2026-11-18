@@ -677,7 +677,13 @@ class AgnApi {
   /// - 内嵌启动失败 → 记录 [embeddedError]（横幅可见），心跳定时器重试
   /// v1.2.0：改为 async（main 启动时可 await 内嵌就绪）；不再回退本地模拟。
   Future<void> applyServerConfig() async {
-    final cfg = (_config['server'] ?? {}) as Map<String, dynamic>;
+    // v1.4.34 修复：`?? {}` 的空 map 字面量推断为 Map<dynamic, dynamic>，
+    // 强转 Map<String, dynamic> 在全新安装（_config['server'] 尚未写入）时必崩
+    // （真机堆栈：OOBE _applyMode → patchConfig → applyServerConfig:680）。
+    // 改为 is Map 容错转换（与 llm.dart _cfgMap 同构）。
+    final cfg = _config['server'] is Map
+        ? Map<String, dynamic>.from(_config['server'] as Map)
+        : <String, dynamic>{};
     final startLocal = (cfg['start_local'] ?? true) as bool;
     // 广播范围：局域网 = 监听所有网卡（默认仅本机回环）
     final loopbackOnly = !((cfg['broadcast_lan'] ?? false) as bool);
