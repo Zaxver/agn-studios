@@ -88,8 +88,20 @@ flutter build apk --release   # 产出 build/app/outputs/flutter-apk/app-release
 Failed to load libagn_quickjs_jni: dlopen failed: library 
 "/root/.codebuddy/artifact/.../libquickjs.so" not found
 ```
-根因：`libagn_quickjs_jni.so` 编译时 RPATH 硬编码了构建机路径。
-修复：`QuickJsRuntime.kt` init 块先 `System.loadLibrary("quickjs")` 预加载，再加载 JNI 库。
+根因：`libquickjs.so` 编译时无 SONAME，CMake 以 IMPORTED 库链接时链接器把
+IMPORTED_LOCATION 完整路径写进 `libagn_quickjs_jni.so` 的 DT_NEEDED。
+修复（已入库 commit `71ad398`）：
+- `CMakeLists.txt`：IMPORTED 目标加 `SONAME libquickjs.so` 属性
+- `build_quickjs_groundwork.py`：交叉编译加 `-Wl,-soname,libquickjs.so`
+- `QuickJsRuntime.kt` init：先 `System.loadLibrary("quickjs")` 预加载再加载 JNI 库
+
+**构建后自检（必须）**：
+```bash
+readelf -d build产物路径/libagn_quickjs_jni.so | grep NEEDED
+# 第一条必须是 libquickjs.so（不是任何绝对路径）
+```
+若仍是绝对路径，说明用了旧脚本产的 `libquickjs.so`（无 SONAME），需重跑
+`tools/build_quickjs_groundwork.py` 重新生成后再链接。
 
 ### ToolPkg 运行时端点
 
