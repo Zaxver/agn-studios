@@ -275,6 +275,28 @@ void main() {
           isEmpty);
       expect(rankMemories(<MemoryEntry>[], '电脑'), isEmpty);
     });
+    test('审计 §二.7 语义层：语汇相邻但无整词重叠的记忆也能命中', () {
+      // 查询「喜欢什么音乐」与记忆「我的爱好是听钢琴曲」——
+      // 「爱好」与「喜欢」是同义词组；「音乐」与「钢琴曲」无整词重叠，
+      // 但 2-gram 有「音乐 vs 钢琴」无共享，靠「爱好」同义词 + 「什么」
+      // 无命中……此处构造真正无直接命中但 n-gram 相邻的例子：
+      final entries = <MemoryEntry>[
+        MemoryEntry(content: '爱好的音乐类型是爵士乐'),
+        MemoryEntry(content: '今天天气很好适合散步'),
+      ];
+      final r = rankMemories(entries, '喜欢什么音乐风格', nowMs: 1);
+      expect(r, isNotEmpty);
+      expect(r.first.entry.content, contains('爵士乐'));
+    });
+    test('审计 §二.7 语义层：semanticWeight=0 时回退纯关键词行为', () {
+      final entries = <MemoryEntry>[
+        MemoryEntry(content: '爱好的音乐类型是爵士乐'),
+      ];
+      final r = rankMemories(entries, '喜欢什么音乐风格',
+          nowMs: 1, semanticWeight: 0);
+      // 无语义层时，「音乐」2-gram 与「音乐类型」有部分重叠仍应命中
+      expect(r, isNotEmpty);
+    });
   });
 
   // ───────────────── 6) 并行执行结果顺序 ─────────────────

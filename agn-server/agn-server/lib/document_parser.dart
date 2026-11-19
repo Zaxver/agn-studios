@@ -1,12 +1,16 @@
 import 'dart:convert';
+import 'dart:io' show ZLibDecoder;
 
-import 'package:archive/archive.dart';
+import 'package:archive/archive.dart' as ziparc;
+
+// 审计 2026-11 §二.6：zlib 解压用 dart:convert 的 ZLibDecoder（同步 convert），
+// 不用 archive 4.x 的异步 API；archive 只用 zip 解析（as ziparc 避免命名冲突）。
 
 /// v1.4.25：文档解析纯函数层。把常见文档附件转成可注入 LLM 上下文的文本。
 /// 只依赖 archive（zip 解析）与 dart:convert，绝不抛异常。
 
 const _kPdfNoTextError =
-    'PDF 可能是扫描件或使用了压缩对象流，纯 Dart 无法抽取，请用视觉模型 OCR';
+    'PDF 无可抽取文本（扫描件或仅含未映射字体），请用视觉模型 OCR';
 
 const _kFormats = <String>{
   'txt', 'md', 'json', 'csv', 'log', 'yaml', 'yml', 'xml', 'html', 'htm',
@@ -198,18 +202,18 @@ String _htmlToText(String input) {
   return _decodeEntities(s);
 }
 
-ArchiveFile? _zipEntry(Archive arc, bool Function(String name) test) {
+ziparc.ArchiveFile? _zipEntry(ziparc.Archive arc, bool Function(String name) test) {
   for (final f in arc.files) {
     if (f.isFile && test(f.name)) return f;
   }
   return null;
 }
 
-String _entryText(ArchiveFile f) => utf8.decode(f.content, allowMalformed: true);
+String _entryText(ziparc.ArchiveFile f) => utf8.decode(f.content, allowMalformed: true);
 
 /// 解码 zip；解不出任何条目视为损坏，抛异常交由外层 catch 转成 error。
-Archive _decodeZip(List<int> bytes) {
-  final arc = ZipDecoder().decodeBytes(bytes);
+ziparc.Archive _decodeZip(List<int> bytes) {
+  final arc = ziparc.ZipDecoder().decodeBytes(bytes);
   if (arc.files.isEmpty) throw StateError('zip 无有效条目');
   return arc;
 }
@@ -248,7 +252,7 @@ String _parsePptx(List<int> bytes) {
   final arc = _decodeZip(bytes);
   final slideRe =
       RegExp(r'(?:^|/)ppt/slides/slide(\d+)\.xml$', caseSensitive: false);
-  final slides = <MapEntry<int, ArchiveFile>>[];
+  final slides = <MapEntry<int, ziparc.ArchiveFile>>[];
   for (final f in arc.files) {
     final m = slideRe.firstMatch(f.name);
     if (m != null && f.isFile) {
@@ -274,7 +278,7 @@ String _parsePptx(List<int> bytes) {
 /// epub：*.xhtml/*.html 条目按文件名排序拼接（排除 nav.xhtml / toc.ncx）。
 String _parseEpub(List<int> bytes) {
   final arc = _decodeZip(bytes);
-  final items = <ArchiveFile>[];
+  final items = <ziparc.ArchiveFile>[];
   for (final f in arc.files) {
     if (!f.isFile) continue;
     final lower = f.name.toLowerCase();
@@ -307,9 +311,56 @@ String _parseOdt(List<int> bytes) {
   return sb.toString();
 }
 
-/// PDF：latin1 → 抽 BT..ET 块内 (...) Tj 与 [...] TJ 字符串。
+/// PDF：先按流抽取——FlateDecode（zlib）流解压后与未压缩流一起走
+/// BT..ET → Tj/TJ 字符串提取；解压失败/解不出文本再回退全文扫描
+/// （零回归：未压缩老式 PDF 路径保持原行为）。
+/// 审计 2026-11 §二.6：真实 PDF 内容流几乎全为 FlateDecode 压缩，
+/// 纯 dart:io ZLibDecoder 即可解（不引第三方依赖）。
 String _pdfExtract(List<int> bytes) {
+  final streams = _pdfDecodedStreams(bytes);
+  final sb = StringBuffer();
+  for (final stream in streams) {
+    final text = _pdfTextFromContentStream(stream);
+    if (text.isNotEmpty) sb.writeln(text);
+  }
+  if (sb.isNotEmpty) return sb.toString();
+  // 兜底：内容流没抽到字（如未压缩、或对象流里混排）→ 原全文扫描路径。
+  return _pdfTextFromContentStream(String.fromCharCodes(bytes));
+}
+
+/// 提取 PDF 中所有 stream...endstream 字节段，FlateDecode 的解压后返回，
+/// 非 Flate 的原样返回（解码失败静默跳过该段，不抛出）。
+List<String> _pdfDecodedStreams(List<int> bytes) {
   final s = String.fromCharCodes(bytes);
+  final out = <String>[];
+  // 三捕获组：前缀(stream+换行) / 数据 / 后缀(换行+endstream)——
+  // 用前缀长度精确定位数据在整体匹配中的起始偏移。
+  final re = RegExp(r'(stream\r?\n)(.*?)(\r?\nendstream)', dotAll: true);
+  for (final m in re.allMatches(s)) {
+    final seg = m.group(2)!;
+    final segStart = m.start + m.group(1)!.length;
+    // 用字节切（latin1 与字节一一对应，长度一致）
+    final segBytes = bytes.sublist(segStart, segStart + seg.length);
+    final head = s.substring((segStart - 128).clamp(0, s.length), segStart);
+    // 仅对该段前面声明了 FlateDecode 的流尝试 zlib 解压；
+    // 其余（含 JPEG/DCTDecode 图片等二进制）直接原样交给正则
+    // ——正则只认 BT..ET 文本段，二进制段自然抽不出东西。
+    if (head.contains('FlateDecode')) {
+      try {
+        final inflated = ZLibDecoder().convert(segBytes);
+        out.add(String.fromCharCodes(inflated));
+        continue;
+      } catch (_) {
+        // 解压失败（如 zlib 数据被截断）→ 回退原样
+      }
+    }
+    out.add(seg);
+  }
+  return out;
+}
+
+/// 从单个（可能已解压的）内容流字符串中抽 BT..ET 块内文本。
+String _pdfTextFromContentStream(String s) {
   final blockRe = RegExp(r'BT(.*?)ET', dotAll: true);
   final opRe = RegExp(
       r'\[([^\]]*)\]\s*TJ|\(((?:\\.|[^\\()])*)\)\s*Tj',

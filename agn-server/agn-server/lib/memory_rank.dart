@@ -49,8 +49,11 @@ List<String> _queryTerms(String q) {
   return terms.toList();
 }
 
-/// 关键词加权（标题/标签权重更高）+ 同义词归一 + 时间衰减，返回 topN。
+/// 关键词加权（标题/标签权重更高）+ 同义词归一 + 时间衰减 + n-gram 余弦
+/// 语义相似（纯 Dart 近似，不引向量库），返回 topN。
 /// [nowMs] 可注入以便测试确定性；[decayHalfLifeDays] 为时间衰减半衰期（天）。
+/// 审计 2026-11 §二.7：语义层 = 查询与条目全文的 n-gram 余弦相似度
+/// （中文 2-gram + 英文词），命中无直接关键词重叠但语汇相邻的记忆。
 List<MemoryRankResult> rankMemories(
   List<MemoryEntry> memories,
   String query, {
@@ -60,6 +63,7 @@ List<MemoryRankResult> rankMemories(
   double tagWeight = 2.5,
   double contentWeight = 1.0,
   double decayHalfLifeDays = 30.0,
+  double semanticWeight = 1.5,
 }) {
   if (query.trim().isEmpty || memories.isEmpty) return <MemoryRankResult>[];
   final q = query.toLowerCase();
@@ -71,6 +75,9 @@ List<MemoryRankResult> rankMemories(
   }
   final synonymWords = <String>{for (final al in concepts.values) ...al};
   final terms = _queryTerms(q).where((t) => !synonymWords.contains(t)).toList();
+
+  // 语义层：查询 n-gram 向量（与每条目目全文算余弦）。
+  final qGrams = _ngramCounts(q);
 
   final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
   final scored = <MemoryRankResult>[];
@@ -96,6 +103,12 @@ List<MemoryRankResult> rankMemories(
       if (tags.contains(w)) score += tagWeight * wl;
       if (content.contains(w)) score += contentWeight * wl;
     }
+    // 语义相似层：无直接关键词重叠也能按语汇邻居得分（余弦 0~1）。
+    if (semanticWeight > 0 && qGrams.isNotEmpty) {
+      final dGrams = _ngramCounts('$title $tags $content');
+      final sim = _cosine(qGrams, dGrams);
+      if (sim > 0) score += semanticWeight * sim;
+    }
     if (score <= 0) continue;
 
     // 时间衰减：越近权重越高（半衰期 decayHalfLifeDays，下限 0.05）。
@@ -109,4 +122,44 @@ List<MemoryRankResult> rankMemories(
   }
   scored.sort((a, b) => b.score.compareTo(a.score));
   return scored.take(topN).toList();
+}
+
+/// n-gram 词频向量：英文/数字整词 + 中文 2-gram（审计 §二.7 语义层）。
+Map<String, int> _ngramCounts(String s) {
+  final out = <String>{};
+  for (final m in RegExp(r'[a-z0-9]{2,}').allMatches(s)) {
+    out.add(m.group(0)!);
+  }
+  for (final m in RegExp(r'[一-龥]{2,}').allMatches(s)) {
+    final t = m.group(0)!;
+    for (var i = 0; i + 2 <= t.length; i++) {
+      out.add(t.substring(i, i + 2));
+    }
+  }
+  final counts = <String, int>{};
+  for (final g in out) {
+    counts[g] = (counts[g] ?? 0) + 1;
+  }
+  return counts;
+}
+
+/// 词频向量的余弦相似度（0~1；任意一方为空返回 0）。
+double _cosine(Map<String, int> a, Map<String, int> b) {
+  if (a.isEmpty || b.isEmpty) return 0.0;
+  var dot = 0.0;
+  for (final e in a.entries) {
+    final bv = b[e.key];
+    if (bv != null) dot += e.value * bv;
+  }
+  if (dot <= 0) return 0.0;
+  var na = 0.0;
+  for (final v in a.values) {
+    na += v * v;
+  }
+  var nb = 0.0;
+  for (final v in b.values) {
+    nb += v * v;
+  }
+  if (na <= 0 || nb <= 0) return 0.0;
+  return dot / (math.sqrt(na) * math.sqrt(nb));
 }
