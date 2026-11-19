@@ -62,6 +62,8 @@ import 'skill_guard.dart' show activeSkillGuard;
 import 'skill_md.dart'
     show SkillDoc, parseSkillMd, parseSkillScripts, skillToolSchemas;
 import 'store.dart';
+// 审计 2026-11 §三.9：工作流引擎（batch3 已建引擎，本批接线为工具）。
+import 'workflow_engine.dart';
 import 'sub_agent.dart'
     show
         SubAgentSpec,
@@ -827,6 +829,53 @@ Future<Map<String, dynamic>> _runSkillScript(Map<String, dynamic> args) async {
       'output': '脚本执行异常：$e',
     };
   }
+}
+
+/// 审计 2026-11 §三.9 接线：run_workflow 工具实现。
+/// 步骤执行器复用 _runTool（完整工具链可用，含 MCP 桥接与门控）；
+/// 单步 max 步数 16（防失控长链）；结果整体回传（截断由 _clipResult 统一）。
+Future<Map<String, dynamic>> _runWorkflow(Map<String, dynamic> args) async {
+  final name = (args['name'] ?? '').toString().trim();
+  final rawSteps = args['steps'];
+  if (name.isEmpty) {
+    return <String, dynamic>{'success': false, 'output': '缺少工作流名 name'};
+  }
+  if (rawSteps is! List || rawSteps.isEmpty) {
+    return <String, dynamic>{
+      'success': false,
+      'output': '缺少 steps（步骤列表，至少一步）',
+    };
+  }
+  if (rawSteps.length > 16) {
+    return <String, dynamic>{
+      'success': false,
+      'output': '步骤数超上限（${rawSteps.length} > 16），拒绝执行防失控',
+    };
+  }
+  final steps = <Map<String, dynamic>>[];
+  for (final s in rawSteps) {
+    if (s is Map) steps.add(Map<String, dynamic>.from(s));
+  }
+  if (steps.length != rawSteps.length) {
+    return <String, dynamic>{
+      'success': false,
+      'output': 'steps 含非对象项，格式错误',
+    };
+  }
+  final onFail = (args['on_fail'] ?? 'stop').toString() == 'continue'
+      ? 'continue'
+      : 'stop';
+  final def = WorkflowDef(
+    id: 'wf_$name',
+    name: name,
+    steps: steps,
+    onFail: onFail,
+  );
+  final r = await runWorkflow(def, _runTool);
+  return <String, dynamic>{
+    'success': r.ok,
+    'output': jsonEncode(r.toJson()),
+  };
 }
 
 String relevantMemories(String? query) {
@@ -2284,6 +2333,19 @@ String relevantMemories(String? query) {
         'name': {'type': 'string', 'description': '脚本文件名（如 my-tool.sh），必须在已加载技能的 scripts 声明内'},
         'args': {'type': 'string', 'description': '可选：传给脚本的位置参数（空格分隔）'},
       }, req: ['name']),
+      // 审计 2026-11 §三.9 接线：工作流引擎暴露为工具（agent 可编排工具链）。
+      fn('run_workflow', '执行一个多步骤工作流：步骤串行执行，后续步骤可用 '
+          r'${steps.<id>.output} / ${steps.<id>.result.<field>} 引用前序结果，'
+          'when 条件门控（steps.x.success == true 风格），on_fail=stop|continue '
+          '控制失败中断。步骤的 tool 必须是当前可用的工具名。', {
+        'name': {'type': 'string', 'description': '工作流名'},
+        'steps': {
+          'type': 'array',
+          'description': '步骤列表：[{id, tool, args, when?, }]',
+          'items': {'type': 'object'},
+        },
+        'on_fail': {'type': 'string', 'description': 'stop（默认）| continue'},
+      }, req: ['name', 'steps']),
       fn('scrape_web', '抓取指定网页的正文文本（自动去除脚本/样式/导航），用于阅读搜索结果原文', {
         'url': {'type': 'string', 'description': 'http/https 网页地址'},
         'max_chars': {'type': 'integer', 'description': '最多返回字符数，默认 12000'},
@@ -3583,6 +3645,9 @@ String relevantMemories(String? query) {
         // 审计 2026-11 §二.2：Skill scripts 受控执行（沙箱 .sh）。
         case 'run_skill_script':
           return _clipResult(await _runSkillScript(args));
+        // 审计 2026-11 §三.9 接线：工作流引擎暴露为工具（编排工具链）。
+        case 'run_workflow':
+          return _clipResult(await _runWorkflow(args));
         case 'scrape_web':
           final url = (args['url'] ?? '').toString();
           if (url.isEmpty) return {'success': false, 'output': '缺少 url'};

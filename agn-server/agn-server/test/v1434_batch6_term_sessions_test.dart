@@ -130,7 +130,7 @@ void main() {
     final sid = (r['session'] as Map)['id'] as String;
     final del = await delete('/terminal/sessions/$sid');
     expect(del['ok'], isTrue);
-    final run = await post('/terminal/sessions/$sid/run', {'cmd': 'pwd'});
+    final _ = await post('/terminal/sessions/$sid/run', {'cmd': 'pwd'});
     // 会话已删 → 404 + exit 127
     final resp2 = await router.call(Request(
       'POST',
