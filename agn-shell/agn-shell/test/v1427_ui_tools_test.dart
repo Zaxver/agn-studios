@@ -344,8 +344,9 @@ void main() {
       expect(find.byType(MermaidView), findsOneWidget);
       // v1.4.28：升级为真渲染（纯 Dart + CustomPainter，无 WebView）。
       // 对支持的 flowchart 子集默认显示图形视图与范围标注，且如实说明不支持的类型。
+      // 审计 2026-11 §二.12：sequenceDiagram 已支持，范围标注同步更新。
       expect(find.textContaining('flowchart'), findsWidgets);
-      expect(find.textContaining('不支持时序图'), findsOneWidget);
+      expect(find.textContaining('不支持甘特图'), findsOneWidget);
       expect(find.byType(CustomPaint), findsWidgets);
       // 切到「源码」视图可读文本仍可用。
       await tester.tap(find.text('源码'));

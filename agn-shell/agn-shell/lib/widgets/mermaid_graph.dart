@@ -46,12 +46,15 @@ class MermaidGraph {
     required this.edges,
     this.direction = 'TD',
     this.supported = true,
+    this.sequence,
   });
 
   final List<GraphNode> nodes;
   final List<GraphEdge> edges;
   final String direction;
   final bool supported;
+  /// 审计 2026-11 §二.12：sequenceDiagram 解析结果（direction=='SEQ' 时非空）。
+  final MermaidSequence? sequence;
 
   /// 空图 / 非法 / 不支持类型的统一静态标记。
   static const MermaidGraph unsupported = MermaidGraph(
@@ -77,6 +80,92 @@ class _ParsedNode {
 
 String _clean(String s) =>
     s.replaceAll('"', '').replaceAll("'", '').trim();
+
+// ============ 审计 2026-11 §二.12：sequenceDiagram 子集 ============
+
+/// 时序图参与者。
+class SeqParticipant {
+  const SeqParticipant(this.id, this.label);
+  final String id;
+  final String label;
+}
+
+/// 时序图消息（from → to，带文本）。
+class SeqMessage {
+  const SeqMessage(this.from, this.to, this.text, this.dashed);
+  final String from;
+  final String to;
+  final String text;
+  final bool dashed; // -\-\-> 虚线（异步/返回）；->\> 实线
+}
+
+/// 解析后的时序图。
+class MermaidSequence {
+  const MermaidSequence(this.participants, this.messages);
+  final List<SeqParticipant> participants;
+  final List<SeqMessage> messages;
+}
+
+/// 解析 sequenceDiagram 子集：participant/actor 声明 + ->>/-\-\-> 消息。
+/// 非 sequenceDiagram 头部、或参与者数 <2 返回 null（交回上层降级）。
+MermaidSequence? parseMermaidSequence(String code) {
+  final lines = <String>[];
+  for (final raw in code.split(RegExp(r'[\r\n]+'))) {
+    final hash = raw.indexOf('%%');
+    final line = (hash >= 0 ? raw.substring(0, hash) : raw).trim();
+    if (line.isNotEmpty) lines.add(line);
+  }
+  if (lines.isEmpty) return null;
+  if (!RegExp(r'^\s*sequenceDiagram\b', caseSensitive: false)
+      .hasMatch(lines[0])) {
+    return null;
+  }
+  final participants = <SeqParticipant>[];
+  final labels = <String, String>{};
+  void register(String id, String? label) {
+    final l = label == null ? null : _clean(label);
+    if (l != null && l.isNotEmpty) labels[id] = l;
+    if (!participants.any((p) => p.id == id)) {
+      participants.add(SeqParticipant(id, labels[id] ?? id));
+    }
+  }
+
+  // 消息箭头用捕获组（-->> 虚线 / ->> 实线），参与者 id 睬独匹配含
+  // \-：先匹配箭头再回退，避免箭头被 id 字符类吞掉。
+  final msgRe = RegExp(
+    r'^([A-Za-z0-9_.\-]*[A-Za-z0-9_])\s*(-->>|->>)\s*([A-Za-z0-9_.\-]*[A-Za-z0-9_])\s*:\s*(.*)$');
+  final parRe = RegExp(
+    r'^(?:participant|actor)\s+([A-Za-z0-9_.\-]+)(?:\s+(?:as)\s+(.+))?$',
+    caseSensitive: false);
+  for (var i = 1; i < lines.length; i++) {
+    final line = lines[i];
+    final pm = parRe.firstMatch(line);
+    if (pm != null) {
+      register(pm.group(1)!, pm.group(2));
+      continue;
+    }
+    final mm = msgRe.firstMatch(line);
+    if (mm != null) {
+      register(mm.group(1)!, null);
+      register(mm.group(3)!, null);
+    }
+  }
+  if (participants.length < 2) return null;
+  final messages = <SeqMessage>[];
+  for (var i = 1; i < lines.length; i++) {
+    final line = lines[i];
+    if (parRe.hasMatch(line)) continue;
+    final mm = msgRe.firstMatch(line);
+    if (mm == null) continue; // Note/loop/alt 等高级语法如实跳过
+    messages.add(SeqMessage(
+      mm.group(1)!,
+      mm.group(3)!,
+      _clean(mm.group(4)!),
+      mm.group(2) == '-->>',
+    ));
+  }
+  return MermaidSequence(participants, messages);
+}
 
 String _labelOrId(String value, String id) {
   final c = _clean(value);
@@ -138,7 +227,22 @@ MermaidGraph _parseMermaid(String code) {
     r'^(graph|flowchart)\s+(TD|TB|LR|BT|RL)\s*$',
     caseSensitive: false,
   ).firstMatch(statements[0]);
-  if (header == null) return MermaidGraph.unsupported;
+  if (header == null) {
+    // 审计 2026-11 §二.12：sequenceDiagram 子集（参与者 + 消息）。
+    final seq = parseMermaidSequence(code);
+    if (seq != null) {
+      return MermaidGraph(
+        nodes: seq.participants
+            .map((p) => GraphNode(id: p.id, label: p.label, shape: 'rect'))
+            .toList(),
+        edges: <GraphEdge>[],
+        direction: 'SEQ',
+        supported: true,
+        sequence: seq,
+      );
+    }
+    return MermaidGraph.unsupported;
+  }
   final direction = header.group(2)!.toUpperCase();
 
   final nodeMap = <String, GraphNode>{};

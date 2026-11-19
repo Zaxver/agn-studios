@@ -96,7 +96,8 @@ String _nodeText(String raw, Map<String, String> labels) {
 const String _kUnsupportedNote =
     '当前 Mermaid 类型暂不支持图形渲染，显示源码';
 const String _kScopeNote =
-    '支持 flowchart / graph TD|LR 子集，不支持时序图 / 甘特图等；其余回退源码视图';
+    '支持 flowchart / graph TD|LR 与 sequenceDiagram 子集，'
+    '不支持甘特图等；其余回退源码视图';
 const String _kSourceChosenNote =
     '当前显示 Mermaid 源码视图（可切回「图形」）';
 
@@ -234,6 +235,13 @@ class MermaidPainter extends CustomPainter {
     canvas.drawRect(
         Offset.zero & size, Paint()..color = const Color(0xFFFFFFFF));
     if (graph.isEmpty) return;
+    // 审计 2026-11 §二.12：sequenceDiagram 真渲染（参与者头部 + 生命线 +
+    // 消息箭头，虚线用 dashed）。
+    final seq = graph.sequence;
+    if (graph.direction == 'SEQ' && seq != null) {
+      _paintSequence(canvas, size, seq);
+      return;
+    }
     final pos = layoutGraph(graph,
         nodeW: nodeW, nodeH: nodeH, gapX: gapX, gapY: gapY);
     final stroke = Paint()
@@ -290,6 +298,81 @@ class MermaidPainter extends CustomPainter {
         canvas.drawRect(rect, stroke);
       }
       _paintText(canvas, n.label, center, nodeW - 10);
+    }
+  }
+
+  /// 审计 2026-11 §二.12：sequenceDiagram 布局与绘制——
+  /// 参与者头部横排 + 生命线 + 逐消息箭头（虚线 dashed 用 4px 段）。
+  void _paintSequence(Canvas canvas, Size size, MermaidSequence seq) {
+    final stroke = Paint()
+      ..color = _stroke
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    final fill = Paint()
+      ..color = _fill
+      ..style = PaintingStyle.fill;
+    final lifeline = Paint()
+      ..color = const Color(0xFF9E9E9E)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    final ps = seq.participants;
+    final n = ps.length;
+    if (n < 2) return;
+    // 布局：参与者等距横排，头部在 y=40，消息从 y=80 起每条 34px。
+    const headY = 40.0;
+    final topY = headY + nodeH / 2 + 8;
+    final step = (size.width - nodeW) / (n - 1);
+    final xs = <double>[
+      for (var i = 0; i < n; i++) nodeW / 2 + step * i,
+    ];
+    // 头部 + 生命线
+    for (var i = 0; i < n; i++) {
+      final rect = Rect.fromCenter(
+          center: Offset(xs[i], headY), width: nodeW, height: nodeH);
+      canvas.drawRect(rect, fill);
+      canvas.drawRect(rect, stroke);
+      _paintText(canvas, ps[i].label, Offset(xs[i], headY), nodeW - 10);
+      // 生命线画到底部
+      canvas.drawLine(
+          Offset(xs[i], topY), Offset(xs[i], size.height - 8), lifeline);
+    }
+    // 消息
+    final idxOf = <String, double>{
+      for (var i = 0; i < n; i++) ps[i].id: xs[i],
+    };
+    var y = topY + 24;
+    for (final m in seq.messages) {
+      final x1 = idxOf[m.from];
+      final x2 = idxOf[m.to];
+      if (x1 == null || x2 == null) {
+        y += 34;
+        continue;
+      }
+      final from = Offset(x1, y);
+      final to = Offset(x2, y);
+      if (m.dashed) {
+        // 虚线：4px 段
+        final dx = (x2 - x1).abs();
+        final dir = x2 >= x1 ? 1.0 : -1.0;
+        var x = x1;
+        while ((dir > 0 && x < x2) || (dir < 0 && x > x2)) {
+          final next = x + dir * 4;
+          final end = (dir > 0 && next > x2) || (dir < 0 && next < x2)
+              ? x2
+              : next;
+          canvas.drawLine(Offset(x, y), Offset(end, y), stroke);
+          x = end + dir * 3;
+          if (dx < 0) break;
+        }
+      } else {
+        canvas.drawLine(from, to, stroke);
+      }
+      _arrowHead(canvas, from, to, stroke);
+      if (m.text.isNotEmpty) {
+        _paintText(canvas, m.text,
+            Offset((x1 + x2) / 2, y - 12), ((x2 - x1).abs()).clamp(60, 160));
+      }
+      y += 34;
     }
   }
 

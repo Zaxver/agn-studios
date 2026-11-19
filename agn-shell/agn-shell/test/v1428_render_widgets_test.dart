@@ -43,11 +43,50 @@ void main() {
       expect(parseMermaid('flowchart LR\nA-->B').direction, 'LR');
       expect(parseMermaid('graph TD\nA-->B').supported, isTrue);
     });
-
     test('大小写与 TB / BT / RL 归一化', () {
       expect(parseMermaid('GRAPH tb\nA-->B').direction, 'TB');
       expect(parseMermaid('Flowchart bt\nA-->B').direction, 'BT');
       expect(parseMermaid('graph RL\nA-->B').direction, 'RL');
+    });
+    // ───── 审计 2026-11 §二.12：sequenceDiagram 子集 ─────
+    test('SEQ 基本解析：参与者 + 消息 + 方向标记', () {
+      final g = parseMermaid('sequenceDiagram\n'
+          'participant U as 用户\n'
+          'participant S as 服务器\n'
+          'U->>S: 请求登录\n'
+          'S-->>U: 返回令牌');
+      expect(g.supported, isTrue);
+      expect(g.direction, 'SEQ');
+      expect(g.sequence, isNotNull);
+      expect(g.sequence!.participants, hasLength(2));
+      expect(g.sequence!.participants[0].label, '用户');
+      expect(g.sequence!.participants[1].label, '服务器');
+      expect(g.sequence!.messages, hasLength(2));
+      expect(g.sequence!.messages[0].text, '请求登录');
+      expect(g.sequence!.messages[0].dashed, isFalse);
+      expect(g.sequence!.messages[1].dashed, isTrue);
+    });
+    test('SEQ 消息行隐式注册参与者 + actor 声明', () {
+      final g = parseMermaid('sequenceDiagram\n'
+          'actor A\n'
+          'A->>B: 首条消息隐式建 B');
+      expect(g.supported, isTrue);
+      final ids = g.sequence!.participants.map((p) => p.id).toList();
+      expect(ids, containsAll(<String>['A', 'B']));
+    });
+    test('SEQ 单参与者 → 降级 unsupported（如实不渲染）', () {
+      final g = parseMermaid('sequenceDiagram\nparticipant A');
+      expect(g.supported, isFalse);
+    });
+    test('SEQ 高级行（Note/loop）如实跳过不崩', () {
+      final g = parseMermaid('sequenceDiagram\n'
+          'A->>B: 消息\n'
+          'Note over A,B: 备注行\n'
+          'loop 每分钟\n'
+          'B-->>A: 心跳\n'
+          'end');
+      expect(g.supported, isTrue);
+      expect(g.sequence!.messages, hasLength(2));
     });
   });
 
@@ -122,12 +161,14 @@ void main() {
     });
 
     test('不支持类型一律 supported=false 且空图', () {
+      // 审计 2026-11 §二.12：sequenceDiagram 已支持（SEQ），
+      // 换成其余不支持类型。
       for (final code in <String>[
-        'sequenceDiagram\nA->>B: hi',
         'gantt\n title x',
         'classDiagram\nA <|-- B',
         'pie\n "a": 1',
         'mindmap\n root',
+        'sequenceDiagram\nparticipant A', // 单参与者不构成交互 → 降级
       ]) {
         final g = parseMermaid(code);
         expect(g.supported, isFalse, reason: code);
@@ -272,9 +313,11 @@ void main() {
 
     testWidgets('MermaidView 不支持类型回退源码视图并如实标注',
         (tester) async {
+      // 审计 2026-11 §二.12：sequenceDiagram 已支持，
+      // 用 gantt 做不支持反例。
       await tester.pumpWidget(const MaterialApp(
         home: Scaffold(
-          body: MermaidView(code: 'sequenceDiagram\nA->>B: hi'),
+          body: MermaidView(code: 'gantt\n title x'),
         ),
       ));
       await tester.pump();
@@ -284,6 +327,27 @@ void main() {
           findsOneWidget);
       expect(_painterFinder<MermaidPainter>(), findsNothing);
       expect(find.byType(Image), findsNothing);
+    });
+
+    testWidgets('审计 §二.12：MermaidView sequenceDiagram 真渲染（SEQ）',
+        (tester) async {
+      await tester.pumpWidget(const MaterialApp(
+        home: Scaffold(
+          body: MermaidView(
+              code: 'sequenceDiagram\n'
+                  'participant U as 用户\n'
+                  'participant S as 服务器\n'
+                  'U->>S: 请求登录\n'
+                  'S-->>U: 返回令牌'),
+        ),
+      ));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      // SEQ 支持时显示渲染视图（CustomPainter 真画，不是 Image 伪造）
+      expect(_painterFinder<MermaidPainter>(), findsOneWidget);
+      expect(find.byType(Image), findsNothing);
+      // 提示语如实标注支持范围
+      expect(find.textContaining('sequenceDiagram 子集'), findsOneWidget);
     });
 
     testWidgets('MermaidView 空源码不崩且回退源码视图', (tester) async {
