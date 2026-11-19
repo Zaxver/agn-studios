@@ -142,7 +142,25 @@ UpstreamRequestSpec buildUpstreamRequest({
             continue;
           }
           final calls = _toolCallsOf(m);
+          final textType = (role == 'assistant' || role == 'model')
+              ? 'output_text'
+              : 'input_text';
           if (calls.isNotEmpty) {
+            // 审计 2026-11 bug #3：assistant 同一消息可同时带 content（文本/
+            // 图片）与 tool_calls，此前 continue 直接丢弃 content —— 图片静默
+            // 消失。先把有实质内容的消息项发出，再发 function_call 项，与
+            // Responses 输入模型一致（普通对话路径 _responsesContent 保留，
+            // 此处对齐）。content 为 null/空串时不额外产生空项（零回归）。
+            final contentParts = _responsesContent(m['content'], textType);
+            final hasSubstance = contentParts.any((p) =>
+                (p['text'] != null && p['text'].toString().isNotEmpty) ||
+                p['type'] == 'input_image');
+            if (hasSubstance) {
+              input.add(<String, dynamic>{
+                'role': 'assistant',
+                'content': contentParts,
+              });
+            }
             for (final c in calls) {
               input.add(<String, dynamic>{
                 'type': 'function_call',
@@ -153,9 +171,6 @@ UpstreamRequestSpec buildUpstreamRequest({
             }
             continue;
           }
-          final textType = (role == 'assistant' || role == 'model')
-              ? 'output_text'
-              : 'input_text';
           input.add(<String, dynamic>{
             'role': role,
             'content': _responsesContent(m['content'], textType),
@@ -281,15 +296,52 @@ UpstreamRequestSpec buildUpstreamRequest({
         body['thinking'] = Map<String, dynamic>.from(thinking);
       }
       final cacheControl = protocolOptions?['cache_control'];
-      if (cacheControl is Map && sysParts.isNotEmpty) {
-        // Anthropic 只对 block 形式的 system 支持 cache_control。
-        body['system'] = <Map<String, dynamic>>[
-          <String, dynamic>{
-            'type': 'text',
-            'text': sysParts.join('\n'),
-            'cache_control': Map<String, dynamic>.from(cacheControl),
-          },
-        ];
+      if (cacheControl is Map) {
+        if (sysParts.isNotEmpty) {
+          // Anthropic 只对 block 形式的 system 支持 cache_control。
+          body['system'] = <Map<String, dynamic>>[
+            <String, dynamic>{
+              'type': 'text',
+              'text': sysParts.join('\n'),
+              'cache_control': Map<String, dynamic>.from(cacheControl),
+            },
+          ];
+        } else if (anthMessages.isNotEmpty) {
+          // 审计 2026-11 bug #2：此前消息无 system 段时 cache_control 被静默
+          // 丢弃。Anthropic prompt caching 语义：cache_control 标记在哪个内容
+          // 块，该块及之前的全部前缀入缓存。无 system 时把标记应用到最后一
+          // 条消息的最后一个内容块（工具轮下通常是末尾 tool_result 块，正是
+          // 长上下文缓存的推荐锚点）。深拷贝消息，不污染调用方数据。
+          final lastIdx = anthMessages.length - 1;
+          final last = anthMessages[lastIdx];
+          final content = last['content'];
+          if (content is String) {
+            anthMessages[lastIdx] = <String, dynamic>{
+              'role': last['role'],
+              'content': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'type': 'text',
+                  'text': content,
+                  'cache_control': Map<String, dynamic>.from(cacheControl),
+                },
+              ],
+            };
+          } else if (content is List && content.isNotEmpty) {
+            final blocks = content
+                .map((b) => b is Map ? Map<String, dynamic>.from(b) : b)
+                .toList();
+            if (blocks.last is Map) {
+              blocks[blocks.length - 1] = <String, dynamic>{
+                ...blocks.last as Map<String, dynamic>,
+                'cache_control': Map<String, dynamic>.from(cacheControl),
+              };
+              anthMessages[lastIdx] = <String, dynamic>{
+                'role': last['role'],
+                'content': blocks,
+              };
+            }
+          }
+        }
       }
       break;
 
