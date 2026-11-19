@@ -42,6 +42,7 @@ class ActiveSkillGuard {
     _doc = doc;
     _role = role;
     _active = true;
+    _scriptsExecuted = false;
     return <String, dynamic>{
       'ok': true,
       'bound': true,
@@ -58,15 +59,27 @@ class ActiveSkillGuard {
     _doc = null;
     _role = null;
     _active = false;
+    _scriptsExecuted = false;
   }
 
+  /// 审计 2026-11 §二.2：run_skill_script 成功执行后翻转状态
+  ///（status() / load_skill 端如实回显 scripts_executed:true）。
+  bool _scriptsExecuted = false;
+  bool get scriptsExecuted => _scriptsExecuted;
+  void markScriptExecuted() => _scriptsExecuted = true;
+
   /// 工具执行前门控；返回 null 表示放行，非 null 为如实拒绝结果。
-  /// `load_skill` / `unload_skill` 恒放行（否则技能无法切换 / 卸载）。
+  /// `load_skill` / `unload_skill` / `run_skill_script` 恒放行
+  ///（否则技能无法切换 / 卸载 / 执行自己的脚本）。
   Map<String, dynamic>? denial(String tool) {
     if (!_active) return null;
     final d = _doc;
     if (d == null) return null;
-    if (tool == 'load_skill' || tool == 'unload_skill') return null;
+    if (tool == 'load_skill' ||
+        tool == 'unload_skill' ||
+        tool == 'run_skill_script') {
+      return null;
+    }
     if (skillAllowsTool(d, tool)) return null;
     return <String, dynamic>{
       'success': false,
@@ -77,7 +90,7 @@ class ActiveSkillGuard {
     };
   }
 
-  /// 脱敏状态（只回显声明，不含正文、不冒充脚本已执行）。
+  /// 脱敏状态（只回显声明，不含正文；scripts_executed 如实反映）。
   Map<String, dynamic> status() {
     final d = _doc;
     return <String, dynamic>{
@@ -89,8 +102,10 @@ class ActiveSkillGuard {
           : parseSkillAllowedTools(d),
       'roles': d == null ? <String>[] : parseSkillRoles(d),
       'scripts': d == null ? <String>[] : parseSkillScripts(d),
-      'scripts_executed': false,
-      'note': 'scripts/ 仅登记声明；真执行需 QuickJS JNI 与真机加载，未冒充完成',
+      'scripts_executed': _scriptsExecuted,
+      'note': _scriptsExecuted
+          ? 'scripts/ 已通过 run_skill_script 受控执行'
+          : 'scripts/ 仅登记声明；未执行（可用 run_skill_script 受控执行）',
     };
   }
 }

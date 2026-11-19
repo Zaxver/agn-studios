@@ -59,7 +59,8 @@ import 'search_service.dart';
 import 'skill_repo.dart';
 // v1.4.33 P1-10：SKILL.md frontmatter 真消费（allowed-tools / 角色 / scripts）
 import 'skill_guard.dart' show activeSkillGuard;
-import 'skill_md.dart' show SkillDoc, parseSkillMd, skillToolSchemas;
+import 'skill_md.dart'
+    show SkillDoc, parseSkillMd, parseSkillScripts, skillToolSchemas;
 import 'store.dart';
 import 'sub_agent.dart'
     show
@@ -745,7 +746,90 @@ class LlmService {
 
   /// v1.4.23：记忆检索接线到 memory_rank.dart 的纯函数
   /// （关键词加权 + 小同义词归一 + 时间衰减），取 top5。
-  String relevantMemories(String? query) {
+  /// 审计 2026-11 §二.2：Skill scripts 受控执行。
+/// 前置条件（全部满足才执行，任一不满足如实拒绝）：
+///   1) 已通过 load_skill 加载技能（activeSkillGuard.doc != null）；
+///   2) 脚本名在 SKILL.md frontmatter scripts 声明内；
+///   3) 脚本是技能目录 scripts/ 下的 .sh 文件（路径穿越拒绝）；
+///   4) 终端技能未被禁用（terminalReady 同口径）。
+/// 执行：sh <script>（工作目录 = 技能目录，超时 20s，输出截断 8000 字）。
+/// 成功时翻转 scripts_executed 状态（load_skill 端 status 同步可见）。
+Future<Map<String, dynamic>> _runSkillScript(Map<String, dynamic> args) async {
+  final doc = activeSkillGuard.doc;
+  if (doc == null || !activeSkillGuard.isActive) {
+    return <String, dynamic>{
+      'success': false,
+      'output': '未加载任何技能。请先 load_skill 加载声明了 scripts 的技能。',
+    };
+  }
+  final name = (args['name'] ?? '').toString().trim();
+  if (name.isEmpty) {
+    return <String, dynamic>{'success': false, 'output': '缺少脚本名 name'};
+  }
+  // 路径安全：拒绝任何路径分隔符（只允许纯文件名）
+  if (name.contains('/') || name.contains(r'\') || name.contains('..')) {
+    return <String, dynamic>{
+      'success': false,
+      'output': '脚本名只允许纯文件名（禁止路径分隔符与 ..）',
+    };
+  }
+  if (!name.toLowerCase().endsWith('.sh')) {
+    return <String, dynamic>{
+      'success': false,
+      'output': '仅允许执行 .sh 脚本（当前安全边界，JS/WASM 需 QuickJS 真机）',
+    };
+  }
+  final declared = parseSkillScripts(doc);
+  if (!declared.contains(name)) {
+    return <String, dynamic>{
+      'success': false,
+      'output': '脚本「$name」未在技能「${doc.name}」的 SKILL.md scripts 声明中，'
+          '拒绝执行（声明列表：${declared.isEmpty ? '(空)' : declared.join(', ')}）',
+    };
+  }
+  if (!terminalReady) return _needTerminal();
+  final skillDir = File(doc.sourcePath).parent.path;
+  final scriptPath = '$skillDir/scripts/$name';
+  final f = File(scriptPath);
+  if (!f.existsSync()) {
+    return <String, dynamic>{
+      'success': false,
+      'output': '脚本文件不存在：$scriptPath',
+    };
+  }
+  final extra = (args['args'] ?? '').toString().trim();
+  try {
+    final r = await Process.run(
+      'sh',
+      extra.isEmpty ? [scriptPath] : [scriptPath, ...extra.split(' ')],
+      workingDirectory: skillDir,
+    ).timeout(const Duration(seconds: 20));
+    activeSkillGuard.markScriptExecuted();
+    final out = '${r.stdout}${r.stderr}'.trim();
+    final clipped = out.length > 8000 ? '${out.substring(0, 8000)}…（截断）' : out;
+    store.log('info', 'skill_script', '执行 ${doc.name}/scripts/$name exit=${r.exitCode}');
+    return <String, dynamic>{
+      'success': r.exitCode == 0,
+      'output': clipped.isEmpty ? '（脚本无输出，exit=${r.exitCode}）' : clipped,
+      'exit': r.exitCode,
+      'skill': doc.name,
+      'script': name,
+    };
+  } on TimeoutException {
+    return <String, dynamic>{
+      'success': false,
+      'output': '脚本执行超过 20 秒已终止',
+      'exit': 124,
+    };
+  } catch (e) {
+    return <String, dynamic>{
+      'success': false,
+      'output': '脚本执行异常：$e',
+    };
+  }
+}
+
+String relevantMemories(String? query) {
     if (query == null || query.trim().isEmpty || store.memories.isEmpty) return '';
     final entries = <MemoryEntry>[
       for (final m in store.memories)
@@ -2190,6 +2274,16 @@ class LlmService {
       }, req: ['name']),
       fn('unload_skill', '卸载当前已加载的技能，恢复完整主循环工具集（解除 allowed-tools 裁剪）。'
           '切换技能或不再需要某技能时调用。', {}),
+      // 审计 2026-11 §二.2：Skill scripts 受控执行。仅允许执行当前已加载
+      // 技能在 SKILL.md 声明的 scripts/ 白名单脚本（.sh），沙箱工作目录 +
+      // 超时 + 输出截断；未加载技能 / 白名单外脚本 / 路径穿越一律如实拒绝。
+      fn('run_skill_script', '执行当前已加载技能在 SKILL.md 中声明的本地脚本'
+          '（scripts/ 白名单内）。沙箱执行：工作目录限定在该技能目录，超时 20 秒，'
+          '输出截断 8000 字。脚本名必须是 frontmatter scripts 声明过、且确实存在于'
+          '技能目录 scripts/ 下的 .sh 文件。', {
+        'name': {'type': 'string', 'description': '脚本文件名（如 my-tool.sh），必须在已加载技能的 scripts 声明内'},
+        'args': {'type': 'string', 'description': '可选：传给脚本的位置参数（空格分隔）'},
+      }, req: ['name']),
       fn('scrape_web', '抓取指定网页的正文文本（自动去除脚本/样式/导航），用于阅读搜索结果原文', {
         'url': {'type': 'string', 'description': 'http/https 网页地址'},
         'max_chars': {'type': 'integer', 'description': '最多返回字符数，默认 12000'},
@@ -3486,6 +3580,9 @@ class LlmService {
               'restored_tools': '完整主循环工具集',
             }),
           };
+        // 审计 2026-11 §二.2：Skill scripts 受控执行（沙箱 .sh）。
+        case 'run_skill_script':
+          return _clipResult(await _runSkillScript(args));
         case 'scrape_web':
           final url = (args['url'] ?? '').toString();
           if (url.isEmpty) return {'success': false, 'output': '缺少 url'};

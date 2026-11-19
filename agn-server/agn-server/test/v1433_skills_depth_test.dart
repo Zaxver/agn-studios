@@ -210,17 +210,21 @@ scripts: scripts/main.js
       expect(activeSkillGuard.denial('unload_skill'), isNull);
     });
 
-    test('B5 clear 恢复全集，status 恒不冒充脚本已执行', () {
+    test('B5 clear 恢复全集，status 如实反映脚本执行状态', () {
       activeSkillGuard.activate(parseSkillMd(fullSkill), role: '译员');
       final st = activeSkillGuard.status();
       expect(st['active'], isTrue);
       expect(st['scripts'], <String>['scripts/main.js']);
+      // 审计 2026-11 §二.2：加载后未执行时如实 false；
+      // run_skill_script 成功执行后翻转为 true（见 batch6 测试 S6）。
       expect(st['scripts_executed'], isFalse);
-      expect(st['note'].toString(), contains('未冒充'));
+      expect(st['note'].toString(), contains('未执行'));
       activeSkillGuard.clear();
       expect(activeSkillGuard.isActive, isFalse);
       expect(activeSkillGuard.denial('write_file'), isNull);
       expect(activeSkillGuard.status()['scripts'], isEmpty);
+      // clear 后 scripts_executed 复位
+      expect(activeSkillGuard.status()['scripts_executed'], isFalse);
     });
   });
 

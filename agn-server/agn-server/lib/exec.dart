@@ -19,6 +19,10 @@ class ExecService {
   final Store store;
   final String _defaultRoot;
 
+  // ---- 多会话终端状态（审计 2026-11 §二.10；进程内存态）----
+  final Map<String, _TermSession> _sessions = <String, _TermSession>{};
+  int _sessionSeq = 0;
+
   /// v1.4.0：有效工作区根 = 用户绑定的目录（config.workspace.bind_path，
   /// 外部存储）或默认 app 内部 workspace。目录不存在时回退默认。
   String get workspaceRoot {
@@ -100,6 +104,129 @@ class ExecService {
       } catch (e) {
         return _json({'output': '执行失败: $e', 'exit': 1});
       }
+    });
+
+    // ---- 多会话终端（审计 2026-11 §二.10）----
+    // 会话 = 进程内存态 {id: {cwd, history, created}}；cd 持久化到会话 cwd。
+    // 旧 /terminal 端点零回归（无会话概念，cwd 一次性）。
+    r.post('/terminal/sessions', (Request req) async {
+      final denied = deny('terminal');
+      if (denied != null) return denied;
+      final body = await _body(req);
+      final name = ((body['name'] ?? '') as String).trim();
+      final id = 'ts_${DateTime.now().millisecondsSinceEpoch}_'
+          '${_sessionSeq++}';
+      final s = _TermSession(
+        id: id,
+        name: name.isEmpty ? 'session-$_sessionSeq' : name,
+        cwd: workspaceRoot,
+      );
+      _sessions[id] = s;
+      store.log('info', 'terminal', '新建会话 $id（${s.name}）');
+      return _json({'ok': true, 'session': s.toJson()});
+    });
+
+    r.get('/terminal/sessions', (Request req) {
+      final denied = deny('terminal');
+      if (denied != null) return denied;
+      return _json({
+        'ok': true,
+        'sessions': [
+          for (final s in _sessions.values) s.toJson(),
+        ],
+      });
+    });
+
+    r.post('/terminal/sessions/<id>/run', (Request req, String id) async {
+      final denied = deny('terminal');
+      if (denied != null) return denied;
+      final s = _sessions[id];
+      if (s == null) {
+        return _json({'error': '会话不存在：$id', 'exit': 127}, 404);
+      }
+      final body = await _body(req);
+      final cmd = ((body['cmd'] ?? '') as String).trim();
+      if (cmd.isEmpty) {
+        return _json({'output': '', 'exit': 0, 'session': s.toJson()});
+      }
+      final extras = store.config['extras'];
+      final cfgTimeout = extras is Map
+          ? ((extras['terminal_timeout'] ?? 0) as num?)?.toInt() ?? 0
+          : 0;
+      final timeoutSec = cfgTimeout > 0 ? cfgTimeout : 15;
+      try {
+        final shell = await _pickShell();
+        final result = await Process.run(
+          shell,
+          ['-c', cmd],
+          workingDirectory: s.cwd,
+          environment: {
+            ...Platform.environment,
+            'TERM': 'dumb',
+            'AGN': '1',
+          },
+          stdoutEncoding: utf8,
+          stderrEncoding: utf8,
+        ).timeout(Duration(seconds: timeoutSec));
+        final out = (result.stdout as String) + (result.stderr as String);
+        // cd 跟随：解析命令中的 cd 目标更新会话 cwd（限定 workspace 沙箱内）。
+        // 支持 'cd x'、'cd x && pwd'、'cd x; ls' 等（取最后一个 cd）。
+        final cdRe = RegExp(r'(?:^|&&|;)\s*cd\s+([^\s;&|]+)');
+        String? cdTarget;
+        for (final cm in cdRe.allMatches(cmd)) {
+          cdTarget = cm.group(1);
+        }
+        if (result.exitCode == 0 && cdTarget != null) {
+          final target = cdTarget.replaceFirst(RegExp(r'^~'), workspaceRoot);
+          final String rel;
+          if (target.startsWith('/')) {
+            rel = target.substring(1);
+          } else {
+            // 相对 cwd：先并到当前 cwd 下再走 _resolve 防穿越
+            rel = _relFromPaths(s.cwd, target);
+          }
+          final root = Directory(workspaceRoot).path;
+          final joined = rel.startsWith('/')
+              ? '$root/$rel'
+              : '$root/$rel';
+          final norm = Directory(joined).absolute.path;
+          if (norm.startsWith(root)) {
+            final resolved = _resolve(rel);
+            if (resolved != null &&
+                resolved is Directory &&
+                resolved.existsSync()) {
+              s.cwd = resolved.path;
+            }
+          }
+        }
+        s.history.add(<String, dynamic>{
+          'cmd': cmd,
+          'exit': result.exitCode,
+          'at': DateTime.now().millisecondsSinceEpoch,
+        });
+        if (s.history.length > 200) s.history.removeAt(0);
+        store.log('info', 'terminal',
+            '会话 $id 执行: $cmd (exit=${result.exitCode}) cwd=${s.cwd}');
+        return _json({
+          'output': out.trim().isEmpty ? '(无输出)' : out,
+          'exit': result.exitCode,
+          'session': s.toJson(),
+        });
+      } on TimeoutException {
+        return _json({
+          'output': '(超时：命令执行超过 $timeoutSec 秒已终止)',
+          'exit': 124,
+        });
+      } catch (e) {
+        return _json({'output': '执行失败: $e', 'exit': 1});
+      }
+    });
+
+    r.delete('/terminal/sessions/<id>', (Request req, String id) {
+      final denied = deny('terminal');
+      if (denied != null) return denied;
+      final removed = _sessions.remove(id) != null;
+      return _json({'ok': removed, 'removed': id});
     });
 
     // ---- 工作区文件列表（前端 workspace_screen）----
@@ -300,6 +427,17 @@ class ExecService {
         : (Directory(abs).existsSync() ? Directory(abs) : Directory(abs));
   }
 
+  /// 会话 cwd（workspace 相对路径形式）与 cd 目标合并成 workspace 相对路径。
+  /// 例：cwd='ws/sub'（相对 root 为 'sub'）+ target='x' → 'sub/x'。
+  String _relFromPaths(String cwd, String target) {
+    final root = Directory(workspaceRoot).path;
+    var cwdRel = cwd.startsWith(root) ? cwd.substring(root.length) : '';
+    while (cwdRel.startsWith('/')) {
+      cwdRel = cwdRel.substring(1);
+    }
+    return cwdRel.isEmpty ? target : '$cwdRel/$target';
+  }
+
   /// 打包整个工作区为 zip 字节（真实导出；archive 4.x API）
   List<int>? _zipWorkspace() {
     try {
@@ -333,4 +471,23 @@ class ExecService {
   Response _json(Object? obj, [int status = 200]) => Response(status,
       body: jsonEncode(obj),
       headers: {'content-type': 'application/json; charset=utf-8'});
+}
+
+/// 多会话终端的会话状态（审计 2026-11 §二.10；进程内存态）。
+class _TermSession {
+  _TermSession({required this.id, required this.name, required this.cwd});
+
+  final String id;
+  final String name;
+  final String created = DateTime.now().toIso8601String();
+  String cwd;
+  final List<Map<String, dynamic>> history = <Map<String, dynamic>>[];
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'cwd': cwd,
+        'created': created,
+        'history_len': history.length,
+      };
 }
