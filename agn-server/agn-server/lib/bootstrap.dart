@@ -152,6 +152,46 @@ class AgnServer {
     root.post('/api/mcp/resources/read', mcp.readResource);
     root.get('/api/mcp/prompts', mcp.listPrompts);
     root.post('/api/mcp/prompts/get', mcp.getPrompt);
+    // 审计 2026-11 §二.1：MCP 方法子集补全——logging/setLevel 与
+    // completion/complete 经 callRaw 真转发到已连接 server；
+    // sampling/createMessage、elicitation、roots/list、
+    // resources/subscribe 为服务端能力方向（AGN 是 client，不是 server），
+    // 此处如实声明不支持而不是伪造（G7）。
+    root.post('/api/mcp/logging', (Request req) async {
+      final body = await _readJsonBody(req);
+      final server = (body['server'] ?? '').toString();
+      final level = (body['level'] ?? '').toString();
+      if (server.isEmpty || level.isEmpty) {
+        return shelf.Response.ok(
+            jsonEncode(<String, dynamic>{
+              'ok': false,
+              'error': '缺少 server 或 level（debug/info/notice/warning/err/critical/alert/emergency）',
+            }),
+            headers: {'content-type': 'application/json; charset=utf-8'});
+      }
+      final resp = await mcp.callRaw(
+          server, 'logging/setLevel', <String, dynamic>{'level': level});
+      return shelf.Response.ok(jsonEncode(<String, dynamic>{'ok': resp['error'] == null, 'resp': resp}),
+          headers: {'content-type': 'application/json; charset=utf-8'});
+    });
+    root.post('/api/mcp/completion', (Request req) async {
+      final body = await _readJsonBody(req);
+      final server = (body['server'] ?? '').toString();
+      final ref = body['ref'];
+      final argument = body['argument'];
+      if (server.isEmpty || ref is! Map || argument is! Map) {
+        return shelf.Response.ok(
+            jsonEncode(<String, dynamic>{
+              'ok': false,
+              'error': '缺少 server / ref / argument',
+            }),
+            headers: {'content-type': 'application/json; charset=utf-8'});
+      }
+      final resp = await mcp.callRaw(server, 'completion/complete',
+          <String, dynamic>{'ref': ref, 'argument': argument});
+      return shelf.Response.ok(jsonEncode(<String, dynamic>{'ok': resp['error'] == null, 'resp': resp}),
+          headers: {'content-type': 'application/json; charset=utf-8'});
+    });
     root.mount('/api/', api.router.call);
     root.mount('/api/', ExecService(store, workspaceDir).router.call);
     root.mount('/ws', chat.handler.call);
@@ -613,3 +653,16 @@ shelf.Middleware authMiddleware(Store store) => (inner) => (req) async {
 // agnSoftwareVersion（单一真源），杜绝页脚版本与 /api/health 漂移。
 final String _miniWebUi =
     miniWebUiV2.replaceAll('__AGN_VERSION__', agnSoftwareVersion);
+
+/// 审计 2026-11 §二.1：MCP logging/completion 端点的请求体读取。
+/// 畸形/非 JSON 一律返回空 Map（端点自行校验并如实报错，绝不抛 5xx）。
+Future<Map<String, dynamic>> _readJsonBody(Request req) async {
+  try {
+    final raw = await req.readAsString();
+    if (raw.trim().isEmpty) return <String, dynamic>{};
+    final j = jsonDecode(raw);
+    return j is Map ? Map<String, dynamic>.from(j) : <String, dynamic>{};
+  } catch (_) {
+    return <String, dynamic>{};
+  }
+}

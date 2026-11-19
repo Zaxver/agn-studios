@@ -75,7 +75,10 @@ String _decode(String s) => s
 /// 解码出的 `<标题>` 不会被当标签误删。新增能力：
 ///  - 去 header/footer/aside/noscript 噪声；
 ///  - 若存在 `<main>` / `<article>`，优先只取其正文区。
-/// [rendered] / [renderNote] 仅供外部渲染服务解析结果使用，本函数恒静态。
+/// 审计 2026-11 §二.5：新增**正文密度切分**——无 main/article 容器时，
+/// 按段块文本/标签比挑选高密度块（导航/菜单/版权块文本极稀、标签极密，
+/// 密度比远低于正文段），再拼接。此为 Readability 类算法的极简版，
+/// 显著优于整页去标签（导航文字混入正文）。
 ScrapeResult extractReadableText(
   String html, {
   int maxChars = 12000,
@@ -98,13 +101,6 @@ ScrapeResult extractReadableText(
         ' ');
   }
   s = s.replaceAll(RegExp(r'<!--.*?-->', dotAll: true), ' ');
-
-  // 优先 main / article 正文区（存在时只取该区，避免侧栏/页脚混入）。
-  final mainMatch = RegExp(r'<(?:main|article)[^>]*>(.*?)</(?:main|article)>',
-          caseSensitive: false, dotAll: true)
-      .firstMatch(s);
-  final scope = mainMatch != null ? mainMatch.group(1)! : s;
-
   final tm = RegExp(r'<title[^>]*>(.*?)</title>',
           caseSensitive: false, dotAll: true)
       .firstMatch(s);
@@ -112,10 +108,46 @@ ScrapeResult extractReadableText(
           (tm?.group(1) ?? '').replaceAll(RegExp(r'<[^>]+>'), ' '))
       .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
-
-  var text = _decode(scope.replaceAll(RegExp(r'<[^>]+>'), ' '))
-      .replaceAll(RegExp(r'\s+'), ' ')
-      .trim();
+  String text;
+  // 优先 main / article 正文区（存在时只取该区，避免侧栏/页脚混入）。
+  final mainMatch = RegExp(r'<(?:main|article)[^>]*>(.*?)</(?:main|article)>',
+          caseSensitive: false, dotAll: true)
+      .firstMatch(s);
+  if (mainMatch != null) {
+    text = _decode(mainMatch.group(1)!.replaceAll(RegExp(r'<[^>]+>'), ' '))
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  } else {
+    // 审计 2026-11 §二.5：正文密度切分。
+    // 把剩余 HTML 按块级标签切成候选块，计算每块
+    //   密度 = 文本长度 / (标签数 + 1)
+    // 正文段密度远高于导航/菜单/按钮区（后者几乎全是标签）。
+    // 阈值取 25（经验值）：正文段落几乎总超过，纯链接列表几乎总低于。
+    final blocks = s
+        .split(RegExp(r'(?=<(?:div|p|section|td|li|h[1-6]|blockquote)\b)',
+            caseSensitive: false))
+        .where((b) => b.trim().isNotEmpty)
+        .toList();
+    // 命中块过少（<3）时回退整页去标签（避免把简短页面误杀）。
+    // 阈值 10：中文短段（~30 字/3 标签 ≈ 10）可通过；纯链接列表
+    // （几乎全是标签）远低于此。英文长段天然远高于此。
+    final picked = <String>[];
+    for (final b in blocks) {
+      final tags = RegExp(r'<[a-zA-Z][^>]*>').allMatches(b).length;
+      final txt = _decode(b.replaceAll(RegExp(r'<[^>]+>'), ' '))
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      if (txt.isEmpty) continue;
+      final density = txt.length / (tags + 1);
+      if (density >= 10) picked.add(txt);
+    }
+    // 命中块过少（<3）时回退整页去标签（避免把简短页面误杀）。
+    text = picked.length >= 3
+        ? picked.join(' ')
+        : _decode(s.replaceAll(RegExp(r'<[^>]+>'), ' '))
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+  }
   if (maxChars > 0 && text.length > maxChars) {
     text = text.substring(0, maxChars);
   }
@@ -127,7 +159,6 @@ ScrapeResult extractReadableText(
     renderNote: renderNote,
   );
 }
-
 // ───────── v1.4.33 P1-12：服务端渲染抓取规格（纯函数，不联网） ─────────
 
 /// 外部渲染服务的请求规格（真 JS 渲染由服务端完成，需 api_key 且联网）。

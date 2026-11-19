@@ -86,6 +86,12 @@ class McpRegistry {
 
   int get toolCount => _manager.toolSchemas().length;
 
+  /// 审计 2026-11 §二.1：通用 JSON-RPC 转发（logging/setLevel、
+  /// completion/complete 等非工具方法直通已连接 server）。
+  Future<Map<String, dynamic>> callRaw(
+          String server, String method, Map<String, dynamic> params) =>
+      _manager.callRaw(server, method, params);
+
   // ---------------- REST handlers（挂在 /api/mcp/*） ----------------
 
   /// GET /api/mcp/servers
