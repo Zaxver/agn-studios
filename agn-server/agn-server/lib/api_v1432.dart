@@ -14,6 +14,7 @@ import 'package:shelf_router/shelf_router.dart';
 import 'oauth_exchange.dart' show OAuthTokenExchange;
 import 'oauth_token_vault.dart' show OAuthTokenVault, oauthTokenVault;
 import 'ssh_transport.dart' show SshTransportRegistry;
+import 'version.dart';
 
 class ApiV1432 {
   /// v1.4.33 P0-4：默认注入进程内存态 vault，与 LlmService 共享同一实例，
@@ -29,7 +30,7 @@ class ApiV1432 {
   final SshTransportRegistry _ssh;
   final OAuthTokenExchange _oauth;
   final OAuthTokenVault _vault;
-  static const String _version = '1.4.33';
+  static const String _version = agnSoftwareVersion;
 
   static const Map<String, int> _status = <String, int>{
     'invalid_params': 400,

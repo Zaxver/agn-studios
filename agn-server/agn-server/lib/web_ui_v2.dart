@@ -1,6 +1,9 @@
-/// AGN Server —— v1.4.31 内置完整可用 WebUI v2（单页 / 原生 JS / 零依赖）。
+/// AGN Server —— 内置完整可用 WebUI v2（单页 / 原生 JS / 零依赖）。
 /// 由 bootstrap.dart 切换引用；同源相对路径直连真实 REST + /ws。
 /// 注意：本文件为 Dart 三引号字符串，内部 HTML/JS 的 $ 与反斜杠均已转义。
+/// 版本显示：模板内以 __AGN_VERSION__ 占位（title/header/footer/JS 变量），
+/// 由 bootstrap.dart 在运行时以 agnSoftwareVersion 替换（审计 bug #8/#9：
+/// 单一真源，杜绝 WebUI 页脚与 /api/health 版本漂移）。
 library;
 
 const String miniWebUiV2 = '''<!DOCTYPE html>
@@ -8,7 +11,7 @@ const String miniWebUiV2 = '''<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AGN WebUI · v1.4.31 · 简要版</title>
+<title>AGN WebUI · v__AGN_VERSION__ · 简要版</title>
 <style>
 :root{--bg:#0f1115;--panel:#171a21;--panel2:#1e222b;--border:#2a2f3a;--text:#e6e8ee;--muted:#8b93a5;--accent:#8ea2ff;--user:#2a3350;--ai:#1c2029;--err:#ff6b6b;--ok:#5fd08a;--code:#0b0d12}
 @media (prefers-color-scheme: light){:root{--bg:#f5f6f9;--panel:#fff;--panel2:#eef0f5;--border:#d8dce6;--text:#1b2030;--muted:#6a7186;--accent:#3b52d0;--user:#dfe6ff;--ai:#fff;--err:#c62828;--ok:#1a7f45;--code:#f0f2f7}}
@@ -91,7 +94,7 @@ main{flex:1;display:flex;flex-direction:column;min-width:0}
 </head>
 <body>
 <header>
-  <h1>AGN WebUI · v1.4.31 · 简要版</h1>
+  <h1>AGN WebUI · v__AGN_VERSION__ · 简要版</h1>
   <div id="statusBar">未连接</div>
   <button onclick="manualRetry()">重试 / 重连</button>
   <button onclick="openConnSettings()">连接设置</button>
@@ -110,7 +113,7 @@ main{flex:1;display:flex;flex-direction:column;min-width:0}
     </div>
     <div class="hint">会话（点击切换 / 改名 / 置顶 / 删除）</div>
     <div id="convList"></div>
-    <div class="foot">AGN WebUI v1.4.31 · 本版能力：并行会话流式隔离 / 会话搜索与置顶 / 消息导出 / 快捷键（Ctrl⌘+K 聚焦搜索 · Esc 关闭弹窗）· 思考尾部折叠 · 断线指数退避重连</div>
+    <div class="foot">AGN WebUI v__AGN_VERSION__ · 本版能力：并行会话流式隔离 / 会话搜索与置顶 / 消息导出 / 快捷键（Ctrl⌘+K 聚焦搜索 · Esc 关闭弹窗）· 思考尾部折叠 · 断线指数退避重连</div>
   </aside>
   <main>
     <div class="bar">
@@ -141,7 +144,7 @@ main{flex:1;display:flex;flex-direction:column;min-width:0}
     </div>
   </main>
 </div>
-<footer id="pageFoot"><b>AGN WebUI v1.4.31</b> · 本版新增：并行会话流式隔离 / 会话搜索·重命名·置顶 / 模型·effort·流式·系统提示 / 消息导出（Markdown·JSON）/ 快捷键（Enter 发送·Shift+Enter 换行·Ctrl⌘+K 聚焦搜索·Esc 关闭弹窗）/ 思考块尾部折叠 / 断线指数退避重连 · 附件上传如实禁用（/ws 仅支持服务端已存在文件名）</footer>
+<footer id="pageFoot"><b>AGN WebUI v__AGN_VERSION__</b> · 本版新增：并行会话流式隔离 / 会话搜索·重命名·置顶 / 模型·effort·流式·系统提示 / 消息导出（Markdown·JSON）/ 快捷键（Enter 发送·Shift+Enter 换行·Ctrl⌘+K 聚焦搜索·Esc 关闭弹窗）/ 思考块尾部折叠 / 断线指数退避重连 · 附件上传如实禁用（/ws 仅支持服务端已存在文件名）</footer>
 
 <div id="connModal" class="modal">
   <div class="card">
@@ -178,7 +181,7 @@ main{flex:1;display:flex;flex-direction:column;min-width:0}
 
 <script>
 "use strict";
-/* AGN WebUI v1.4.31 —— 零依赖、同源相对路径、直连真实 REST + /ws。
+/* AGN WebUI —— 零依赖、同源相对路径、直连真实 REST + /ws。
    流式协议说明（以源码为准）：聊天主入口是 WebSocket /ws（bootstrap.dart 挂载），
    服务端按 llm.dart / chat.dart 的真实事件协议逐块下发 JSON：
      {type:'text_chunk', content} / {type:'reasoning', content}
@@ -206,7 +209,7 @@ var modelsCache = [];
 var attachments = [];
 var TAB_DATA = {};
 var ATTACH_UNSUPPORTED = "当前入口不支持附件：/ws 的 attachments 仅为服务端 workspace/uploads 已存在的文件名，浏览器无法上传文件（不伪造成功）。";
-var UI_VERSION = "v1.4.31";
+var UI_VERSION = "v__AGN_VERSION__";
 var PENDING = "__pending__";
 var streams = {};
 var activeKey = null;

@@ -3,6 +3,7 @@
 library;
 
 import 'dart:math' show Random;
+import 'version.dart';
 
 /// 提取 @提及：名字由 中文 / 英文字母 / 数字 / 下划线 / 连字符 组成。
 /// 按原始字符串精确去重、保序（大小写敏感）；无提及返回空列表。
@@ -175,7 +176,7 @@ class GroupChatRegistry {
         'ok': true,
         'total': _rooms.length,
         'rooms': _rooms.values.map((r) => r.toJson()).toList(),
-        'version': '1.4.33',
+        'version': agnSoftwareVersion,
       };
 }
 

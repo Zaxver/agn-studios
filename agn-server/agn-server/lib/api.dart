@@ -14,6 +14,7 @@ import 'ids.dart';
 import 'installer.dart';
 import 'skill_repo.dart';
 import 'store.dart';
+import 'version.dart';
 
 class Api {
   Api(this.store);
@@ -26,7 +27,7 @@ class Api {
     final r = Router();
 
     // ---- 健康（AgnApi.ping）----
-    r.get('/health', (_) => _json({'ok': true, 'service': 'agn-server', 'version': '1.4.33'}));
+    r.get('/health', (_) => _json({'ok': true, 'service': 'agn-server', 'version': agnSoftwareVersion}));
 
     // ---- 会话（getConversations/createConversation/...）----
     r.get('/conversations', (_) => _json({

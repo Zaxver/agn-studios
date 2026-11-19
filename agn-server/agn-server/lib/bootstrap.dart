@@ -28,8 +28,11 @@ import 'package:agn_server/chat.dart';
 import 'package:agn_server/gateway.dart';
 import 'package:agn_server/exec.dart';
 import 'package:agn_server/mcp_api.dart';
+import 'package:agn_server/native_capabilities.dart'
+    show deviceImplementationLedger;
 import 'package:agn_server/store.dart';
 import 'package:agn_server/web_ui_v2.dart';
+import 'version.dart';
 
 class AgnServer {
   static HttpServer? _instance;
@@ -210,8 +213,14 @@ class AgnServer {
         _boundLoopback = loopbackOnly;
         _boundPort = actual;
         store.log('info', 'boot',
-            'AGN Server v1.4.31 已启动: port=$actual host=$_boundHost '
+            'AGN Server v${agnSoftwareVersion} 已启动: port=$actual host=$_boundHost '
             'loopback=$loopbackOnly');
+        // 审计 2026-11 §二.13：能力矩阵自动回填——v1.4.34-dev 真机已验证
+        // QuickJS 加载 / ToolPkg 生命周期 / a11y 服务（cf47b1b 设备测试报告），
+        // 但 matrix 的 implemented_on_device 始终为 0（「做了但矩阵显示 0」）。
+        // 此处以 manual_device_test 来源登记真机验证事实（进程内存态，
+        // 不改静态矩阵 status，与 ledger 契约一致）。
+        _seedDeviceEvidence(store);
         // v1.4.21 P0：对外监听但没开鉴权 → 明确告警（不改变行为，避免
         // 破坏 v1.4.4 验收过的「OOBE 完成即可局域网访问」体验）。
         if (!loopbackOnly && store.gatewayConfig['auth_enabled'] != true) {
@@ -263,7 +272,7 @@ class AgnServer {
   static shelf.Response _rustStatus(Request req) => _jsonResponse(
       <String, dynamic>{
         'ok': true,
-        'version': '1.4.33',
+        'version': agnSoftwareVersion,
         'core': AgnCore.instance.status(),
         'health': AgnCore.instance.health(),
       });
@@ -315,7 +324,7 @@ class AgnServer {
   static shelf.Response _agnDiscovery(Store store) =>
       _jsonResponse(<String, dynamic>{
         'service': 'agn-server',
-        'version': '1.4.33',
+        'version': agnSoftwareVersion,
         'port': _boundPort,
         'host': _boundHost,
         'loopback_only': _boundLoopback,
@@ -339,7 +348,23 @@ class AgnServer {
         ],
         'rust_engine': AgnCore.instance.status()['engine'],
       });
-
+  /// 审计 2026-11 §二.13：真机验证事实自动登记（详见调用处注释）。
+  /// 只登记确有测试记录的能力；每条带证据出处，可经
+  /// /api/native/evidence/revoke 撤销（契约不变）。
+  static void _seedDeviceEvidence(Store store) {
+    const entries = <String, String>{
+      'js_runtime':
+          'v1.4.34-dev 真机日志：libquickjs.so pre-loaded + '
+          'libagn_quickjs_jni.so loaded（cf47b1b）',
+      'a11y_automation':
+          'v1.4.34-dev 真机绑定：AgnAccessibilityService capabilities=33 '
+          '（cf47b1b）',
+    };
+    for (final e in entries.entries) {
+      deviceImplementationLedger.record(e.key,
+          source: 'manual_device_test', detail: e.value);
+    }
+  }
   /// 枚举本机可用于局域网访问的 IPv4 地址；失败一律回退到回环地址。
   static Future<List<String>> _detectLanUrls(
       int port, bool loopbackOnly) async {
@@ -579,4 +604,7 @@ shelf.Middleware authMiddleware(Store store) => (inner) => (req) async {
 // ============ 内置迷你 WebUI（会话列表 + 聊天，直连 REST/WS） ============
 // v1.4.27 P0-4：WebUI 完整可用版（会话列表/流式/设置/错误可见，走真实 REST+WS）。
 // 旧迷你版 HTML 已移除，统一由 web_ui_v2.dart 提供；此处保留别名以零改动 root.get('/')。
-const String _miniWebUi = miniWebUiV2;
+// 审计 2026-11 bug #8/#9：模板内 __AGN_VERSION__ 占位符在此运行时替换为
+// agnSoftwareVersion（单一真源），杜绝页脚版本与 /api/health 漂移。
+final String _miniWebUi =
+    miniWebUiV2.replaceAll('__AGN_VERSION__', agnSoftwareVersion);

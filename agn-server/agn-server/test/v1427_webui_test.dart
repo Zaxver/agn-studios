@@ -46,7 +46,9 @@ void main() {
     // 版本号插入会打断「AGN WebUI · 简要版」这个连续子串。放宽为「产品名 +
     // 可选版本号 + 简要版」，既兼容历史标题也兼容带版本的新标题，
     // 结构断言（DOCTYPE / meta）保持原样，不因文案升级误报回归。
-    expect(RegExp(r'AGN WebUI · (?:v[0-9.]+ · )?简要版').hasMatch(html), isTrue);
+    expect(RegExp(r'AGN WebUI · (?:v[0-9._A-Z]+ · )?简要版').hasMatch(html), isTrue,
+        reason: '审计 2026-11 bug #8/#9：模板内版本为 __AGN_VERSION__ 占位符'
+            '（bootstrap 运行时替换为 agnSoftwareVersion），正则相应放宽');
   });
 
   test('3. 会话侧栏 id 与函数齐全（列表/切换/新建/改名/删除）', () {

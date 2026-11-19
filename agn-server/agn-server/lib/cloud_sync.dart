@@ -280,6 +280,116 @@ SyncRequest buildS3Put(SyncTarget t, String remoteName, List<int> bytes,
   return SyncRequest(method: 'PUT', uri: uri, headers: h, body: bytes);
 }
 
+/// 审计 2026-11 §二.9：S3 GET 下载单个备份对象（SigV4，payload hash 为空串）。
+SyncRequest buildS3Get(SyncTarget t, String remoteName, {DateTime? now}) {
+  final stamp = (now ?? DateTime.now()).toUtc();
+  final amzdate =
+      '${stamp.year.toString().padLeft(4, '0')}${_pad2(stamp.month)}${_pad2(stamp.day)}'
+      'T${_pad2(stamp.hour)}${_pad2(stamp.minute)}${_pad2(stamp.second)}Z';
+  final date = amzdate.substring(0, 8);
+  const payloadHash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'; // sha256('')
+  final endpoint = t.url.isNotEmpty
+      ? t.url.replaceAll(RegExp(r'/+$'), '')
+      : 'https://${t.bucket}.s3.${t.region}.amazonaws.com';
+  final keyPath = '${_encodePath(t.prefix)}/${_encodePath(remoteName)}';
+  final uri = Uri.parse('$endpoint/$keyPath');
+  final host = uri.host;
+  final signedHeaders = 'host;x-amz-content-sha256;x-amz-date';
+  final canonicalUri = '/${Uri.encodeComponent(t.bucket)}/$keyPath';
+  final canonicalRequest = [
+    'GET',
+    canonicalUri,
+    '', // canonical query string
+    'host:$host',
+    'x-amz-content-sha256:$payloadHash',
+    'x-amz-date:$amzdate',
+    '',
+    signedHeaders,
+    payloadHash,
+  ].join('\n');
+  final scope = '$date/${t.region}/s3/aws4_request';
+  final stringToSign = [
+    'AWS4-HMAC-SHA256',
+    amzdate,
+    scope,
+    sha256.convert(utf8.encode(canonicalRequest)).toString(),
+  ].join('\n');
+  final signature = _sigV4(t.secretKey, date, t.region, stringToSign);
+  final h = _headers();
+  h['x-amz-date'] = amzdate;
+  h['x-amz-content-sha256'] = payloadHash;
+  h['authorization'] =
+      'AWS4-HMAC-SHA256 Credential=${t.accessKey}/$scope, '
+      'SignedHeaders=$signedHeaders, Signature=$signature';
+  h['host'] = host;
+  return SyncRequest(method: 'GET', uri: uri, headers: h);
+}
+
+/// 审计 2026-11 §二.9：S3 ListObjectsV2——按前缀列出云端备份对象名（每页 ≤ 1000）。
+SyncRequest buildS3List(SyncTarget t, {DateTime? now}) {
+  final stamp = (now ?? DateTime.now()).toUtc();
+  final amzdate =
+      '${stamp.year.toString().padLeft(4, '0')}${_pad2(stamp.month)}${_pad2(stamp.day)}'
+      'T${_pad2(stamp.hour)}${_pad2(stamp.minute)}${_pad2(stamp.second)}Z';
+  final date = amzdate.substring(0, 8);
+  const payloadHash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'; // sha256('')
+  final endpoint = t.url.isNotEmpty
+      ? t.url.replaceAll(RegExp(r'/+$'), '')
+      : 'https://${t.bucket}.s3.${t.region}.amazonaws.com';
+  final query = 'list-type=2&prefix=${Uri.encodeQueryComponent(t.prefix)}';
+  final uri = Uri.parse('$endpoint/?$query');
+  final host = uri.host;
+  final signedHeaders = 'host;x-amz-content-sha256;x-amz-date';
+  final canonicalUri = '/${Uri.encodeComponent(t.bucket)}/';
+  final canonicalRequest = [
+    'GET',
+    canonicalUri,
+    query,
+    'host:$host',
+    'x-amz-content-sha256:$payloadHash',
+    'x-amz-date:$amzdate',
+    '',
+    signedHeaders,
+    payloadHash,
+  ].join('\n');
+  final scope = '$date/${t.region}/s3/aws4_request';
+  final stringToSign = [
+    'AWS4-HMAC-SHA256',
+    amzdate,
+    scope,
+    sha256.convert(utf8.encode(canonicalRequest)).toString(),
+  ].join('\n');
+  final signature = _sigV4(t.secretKey, date, t.region, stringToSign);
+  final h = _headers();
+  h['x-amz-date'] = amzdate;
+  h['x-amz-content-sha256'] = payloadHash;
+  h['authorization'] =
+      'AWS4-HMAC-SHA256 Credential=${t.accessKey}/$scope, '
+      'SignedHeaders=$signedHeaders, Signature=$signature';
+  h['host'] = host;
+  return SyncRequest(method: 'GET', uri: uri, headers: h);
+}
+
+/// 审计 2026-11 §二.9：从 S3 ListObjectsV2 XML 抽对象 key 尾段（文件名），
+/// 每行一个；任何畸形输入返回安全空结果，绝不抛异常。
+String parseS3List(String xmlBody) {
+  final re = RegExp(r'<(?:[A-Za-z_][\w.\-]*:)?Key\b[^>]*>(.*?)</(?:[A-Za-z_][\w.\-]*:)?Key\s*>',
+      caseSensitive: false, dotAll: true);
+  final seen = <String>{};
+  final names = <String>[];
+  for (final m in re.allMatches(xmlBody)) {
+    var key = (m.group(1) ?? '').trim();
+    if (key.isEmpty) continue;
+    var name = key;
+    final slash = name.lastIndexOf('/');
+    if (slash >= 0) name = name.substring(slash + 1);
+    name = name.trim();
+    if (name.isEmpty) continue;
+    if (seen.add(name)) names.add(name);
+  }
+  return names.join('\n');
+}
+
 // ---------------------------------------------------------------------------
 // 备份计划
 // ---------------------------------------------------------------------------

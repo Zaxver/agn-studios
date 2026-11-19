@@ -34,6 +34,7 @@ import 'native_capabilities.dart' show capabilitySummary, isHonestMatrix;
 import 'parallel_chat.dart' show ParallelChatRegistry;
 import 'store.dart' show Store;
 import 'transformers.dart' show normalizeRenderConfig;
+import 'version.dart';
 
 /// v1.4.30 全部新增 REST 端点的注册器。
 class ApiV1430 {
@@ -127,7 +128,7 @@ class ApiV1430 {
 
   Response _parallelTasks(Request req) => _json(<String, dynamic>{
         'ok': true,
-        'version': '1.4.33',
+        'version': agnSoftwareVersion,
         'total': registry.tasks.length,
         'tasks': registry.tasks.map((t) => t.toJson()).toList(),
       });
@@ -153,7 +154,7 @@ class ApiV1430 {
   /// 并发上限可运行时热调整（1..8），由 ParallelChatRegistry 校验越界。
   Response _parallelConfig(Request req) => _json(<String, dynamic>{
         'ok': true,
-        'version': '1.4.33',
+        'version': agnSoftwareVersion,
         'max_concurrent': registry.maxConcurrent,
         'runtime_adjustable': true,
         'allowed_range': '1..8',
@@ -173,7 +174,7 @@ class ApiV1430 {
     final ok = registry.setMaxConcurrent(raw);
     return _json(<String, dynamic>{
       'ok': ok,
-      'version': '1.4.33',
+      'version': agnSoftwareVersion,
       'max_concurrent': registry.maxConcurrent,
       'note': ok ? '并发上限已更新' : '越界（允许 1..8），未修改',
     }, ok ? 200 : 400);
@@ -219,7 +220,7 @@ class ApiV1430 {
     final room = _groups.create(id, members, policy: policy);
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.33',
+      'version': agnSoftwareVersion,
       'room': room.toJson(),
     });
   }
@@ -250,7 +251,7 @@ class ApiV1430 {
     }
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.33',
+      'version': agnSoftwareVersion,
       'room': room.toJson(),
     });
   }
@@ -277,7 +278,7 @@ class ApiV1430 {
         room.nextSpeaker(lastText: lastText, seed: seed);
     final result = <String, dynamic>{
       'ok': speaker != null,
-      'version': '1.4.33',
+      'version': agnSoftwareVersion,
       'room_id': id,
       'policy': room.policy.name,
       'next_speaker': speaker,
@@ -359,7 +360,7 @@ class ApiV1430 {
     final filterId = (b['member_id'] ?? '').toString();
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.33',
+      'version': agnSoftwareVersion,
       'room_id': id,
       'history_total': room.history.length,
       'independent_history': filterId.isEmpty
@@ -375,7 +376,7 @@ class ApiV1430 {
     final mentions = parseMentions(text);
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.33',
+      'version': agnSoftwareVersion,
       'text': text,
       'mentions': mentions,
       'count': mentions.length,
@@ -394,7 +395,7 @@ class ApiV1430 {
     final lang = (b['lang'] ?? 'zh').toString();
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.33',
+      'version': agnSoftwareVersion,
       'upstream_called': false,
       'note': '本端点只返回结构化 prompt / schema；AI 真生成需上游 Key，本版不伪造卡片内容',
       'prompt': buildCardGenPrompt(idea, lang: lang),
@@ -407,7 +408,7 @@ class ApiV1430 {
     final r = parseCardDraft(raw);
     return _json(<String, dynamic>{
       'ok': r['ok'] == true,
-      'version': '1.4.33',
+      'version': agnSoftwareVersion,
       'result': r,
     }, r['ok'] == true ? 200 : 422);
   }
@@ -418,7 +419,7 @@ class ApiV1430 {
     final r = validateCard(card);
     return _json(<String, dynamic>{
       'ok': r['ok'] == true,
-      'version': '1.4.33',
+      'version': agnSoftwareVersion,
       'result': r,
     }, r['ok'] == true ? 200 : 422);
   }
@@ -444,7 +445,7 @@ class ApiV1430 {
     // `.so` 缺失 / 降级 / Rust 报错一律 503，绝不把失败伪装成成功（G7）。
     return _json(<String, dynamic>{
       'ok': ok,
-      'version': '1.4.33',
+      'version': agnSoftwareVersion,
       'engine': r['engine'] ?? (ok ? 'agn-core' : 'dart-fallback'),
       'result': r,
     }, ok ? 200 : 503);
@@ -457,7 +458,7 @@ class ApiV1430 {
     final cfg = normalizeRenderConfig(advanced['render_config']);
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.33',
+      'version': agnSoftwareVersion,
       'render_config': cfg,
       'keys': cfg.keys.toList()..sort(),
       'frontend_consumed': true,
@@ -479,7 +480,7 @@ class ApiV1430 {
     final cap = capabilitySummary();
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.33',
+      'version': agnSoftwareVersion,
       'rust_engine': rustOk ? 'agn-core' : 'dart-fallback',
       'rust_ops_total': rustOps.length,
       'code_diff_ops_declared': _codeOps.length,

@@ -6,6 +6,8 @@
 /// 不执行真实子循环、不发起任何网络请求、不伪造 Agent 端点 URL。
 /// 仅依赖 dart:core / dart:convert；所有输入允许为 null / 错类型，安全返回不抛异常。
 library;
+// 审计 2026-11 bug #8：版本字段收敛为全局常量（单一真源）。
+import 'version.dart';
 
 import 'dart:convert';
 
@@ -111,7 +113,7 @@ Map<String, dynamic> a2aAgentCard({
   required String name,
   required String description,
   required List<SubAgentSpec> agents,
-  String version = '1.4.33',
+  String version = agnSoftwareVersion,
 }) {
   final skills = <Map<String, dynamic>>[];
   for (final dynamic a in agents) {

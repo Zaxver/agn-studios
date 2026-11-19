@@ -45,6 +45,10 @@ class ApiExtras {
     root.get('/api/sync/config', _getSyncConfig);
     root.post('/api/sync/config', _setSyncConfig);
     root.post('/api/sync/run', _syncRun);
+    // 审计 2026-11 §二.9：云同步双向闭环——补列表 + 恢复端点
+    // （此前只有 PUT 上传，数据只出不进，备份形同虚设）。
+    root.get('/api/sync/backups', _syncListBackups);
+    root.post('/api/sync/restore', _syncRestore);
     root.get('/api/triggers', _getTriggers);
     root.post('/api/triggers', _saveTrigger);
     root.delete('/api/triggers/<id>', _deleteTrigger);
@@ -415,6 +419,179 @@ class ApiExtras {
       'status': status,
       'detail': detail,
     }, ok ? 200 : 502);
+  }
+
+  // 审计 2026-11 §二.9：列出云端/本地备份（此前只有上传，无法查看已有备份）。
+  Future<Response> _syncListBackups(Request req) async {
+    final e = _extras();
+    final target = SyncTarget.fromMap(_map(e['sync']));
+    if (target.kind == 'local' || target.kind.isEmpty) {
+      final dir = Directory('${workspaceDir.isEmpty ? '.' : workspaceDir}/backups');
+      final names = <String>[];
+      if (dir.existsSync()) {
+        for (final f in dir.listSync()) {
+          final n = f.uri.pathSegments.isNotEmpty ? f.uri.pathSegments.last : '';
+          if (n.isNotEmpty && !n.startsWith('.')) names.add(n);
+        }
+      }
+      names.sort();
+      return _json({'ok': true, 'kind': 'local', 'backups': names.reversed.toList()});
+    }
+    final SyncRequest spec;
+    try {
+      spec = target.kind == 'webdav'
+          ? buildWebDavList(target)
+          : buildS3List(target);
+    } catch (err) {
+      return _json({'ok': false, 'error': '构造列表请求失败: $err'}, 400);
+    }
+    final client = HttpClient();
+    try {
+      final rq = await client
+          .openUrl(spec.method, spec.uri)
+          .timeout(const Duration(seconds: 15));
+      spec.headers.forEach((k, v) => rq.headers.set(k, v));
+      final rs = await rq.close().timeout(const Duration(seconds: 30));
+      final body = await rs.transform(utf8.decoder).join();
+      if (rs.statusCode < 200 || rs.statusCode >= 300) {
+        return _json(
+            {'ok': false, 'status': rs.statusCode,
+             'error': body.length > 300 ? body.substring(0, 300) : body},
+            502);
+      }
+      final names = target.kind == 'webdav'
+          ? parseWebDavList(body)
+          : parseS3List(body);
+      final list = names.split('\n').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+      return _json({'ok': true, 'kind': target.kind, 'backups': list});
+    } catch (err) {
+      return _json({'ok': false, 'error': '列表请求失败: $err'}, 502);
+    } finally {
+      client.close();
+    }
+  }
+
+  // 审计 2026-11 §二.9：从云端/本地恢复备份（此前数据只出不进）。
+  // 安全设计：
+  //  1) dry_run=true 只预检（解析 + 汇报会覆盖的数据段与条数），不动任何数据；
+  //  2) 默认只恢复数据段（conversations/memories/personas/skills/injects），
+  //     不覆盖 config/keys/providers/models（防恢复动作本身弄丢运行配置与密钥）；
+  //  3) 恢复前把当前数据段拷贝进内存快照，异常时回滚，全部成功才落盘。
+  Future<Response> _syncRestore(Request req) async {
+    final body = await _body(req);
+    final e = _extras();
+    final target = SyncTarget.fromMap(_map(e['sync']));
+    final name = (body['name'] ?? '').toString().trim();
+    final dryRun = body['dry_run'] == true;
+    if (name.isEmpty) {
+      return _json({'ok': false, 'error': '缺少 name（备份文件名）'}, 400);
+    }
+    if (name.contains('..') || name.contains('/') || name.contains('\\')) {
+      return _json({'ok': false, 'error': 'name 含非法路径分隔符'}, 400);
+    }
+    List<int> bytes;
+    if (target.kind == 'local' || target.kind.isEmpty) {
+      final f = File('${workspaceDir.isEmpty ? '.' : workspaceDir}/backups/$name');
+      if (!f.existsSync()) {
+        return _json({'ok': false, 'error': '本地备份不存在: $name'}, 404);
+      }
+      bytes = f.readAsBytesSync();
+    } else {
+      final SyncRequest spec;
+      try {
+        spec = target.kind == 'webdav'
+            ? buildWebDavGet(target, name)
+            : buildS3Get(target, name);
+      } catch (err) {
+        return _json({'ok': false, 'error': '构造下载请求失败: $err'}, 400);
+      }
+      final client = HttpClient();
+      try {
+        final rq = await client
+            .openUrl(spec.method, spec.uri)
+            .timeout(const Duration(seconds: 15));
+        spec.headers.forEach((k, v) => rq.headers.set(k, v));
+        final rs = await rq.close().timeout(const Duration(seconds: 60));
+        bytes = await rs.fold<List<int>>(
+            <int>[], (acc, chunk) => acc..addAll(chunk));
+        if (rs.statusCode == 404) {
+          return _json(
+              {'ok': false, 'error': '云端备份不存在: $name'}, 404);
+        }
+        if (rs.statusCode < 200 || rs.statusCode >= 300) {
+          return _json({'ok': false, 'status': rs.statusCode, 'error': '下载失败'}, 502);
+        }
+      } catch (err) {
+        return _json({'ok': false, 'error': '下载请求失败: $err'}, 502);
+      } finally {
+        client.close();
+      }
+    }
+    // 解析与校验（畸形备份 → 400，不动任何数据）
+    Map<String, dynamic> payload;
+    try {
+      payload = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+    } catch (err) {
+      return _json({'ok': false, 'error': '备份不是合法 JSON: $err'}, 400);
+    }
+    if (payload['format'] != 'agn-backup') {
+      return _json({'ok': false, 'error': "format != 'agn-backup'（不认识的备份格式）"}, 400);
+    }
+    final sections = <String>['conversations', 'memories', 'personas', 'skills', 'injects'];
+    final preview = <String, dynamic>{};
+    for (final s in sections) {
+      final v = payload[s];
+      preview[s] = v is List ? v.length : 0;
+    }
+    if (dryRun) {
+      return _json({
+        'ok': true,
+        'dry_run': true,
+        'name': name,
+        'bytes': bytes.length,
+        'format': payload['format'],
+        'backup_version': payload['version'],
+        'exported_at': payload['exported_at'],
+        'sections': preview,
+      });
+    }
+    // 快照回滚保护：全部成功才落盘
+    final snapshots = <String, List<Map<String, dynamic>>>{
+      'conversations': List<Map<String, dynamic>>.from(store.conversations),
+      'memories': List<Map<String, dynamic>>.from(store.memories),
+      'personas': List<Map<String, dynamic>>.from(store.personas),
+      'skills': List<Map<String, dynamic>>.from(store.skills),
+      'injects': List<Map<String, dynamic>>.from(store.injects),
+    };
+    try {
+      store.conversations = (payload['conversations'] as List? ?? const [])
+          .cast<Map<String, dynamic>>();
+      store.memories = (payload['memories'] as List? ?? const [])
+          .cast<Map<String, dynamic>>();
+      store.personas = (payload['personas'] as List? ?? const [])
+          .cast<Map<String, dynamic>>();
+      store.skills = (payload['skills'] as List? ?? const [])
+          .cast<Map<String, dynamic>>();
+      store.injects = (payload['injects'] as List? ?? const [])
+          .cast<Map<String, dynamic>>();
+      store.markDirty();
+      store.flush();
+    } catch (err) {
+      // 回滚
+      store.conversations = snapshots['conversations']!;
+      store.memories = snapshots['memories']!;
+      store.personas = snapshots['personas']!;
+      store.skills = snapshots['skills']!;
+      store.injects = snapshots['injects']!;
+      store.markDirty();
+      return _json({'ok': false, 'error': '恢复失败已回滚: $err'}, 500);
+    }
+    return _json({
+      'ok': true,
+      'restored': name,
+      'sections': preview,
+      'note': '仅恢复数据段；config/keys/providers/models 未动（运行配置与密钥安全）',
+    });
   }
 
   // ---------------- 定时触发 ----------------

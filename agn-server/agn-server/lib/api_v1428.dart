@@ -42,6 +42,7 @@ import 'tool_pkg.dart'
         toolPkgSummary,
         validateToolPkg;
 import 'tool_pkg_runtime.dart' show ToolPkgRuntime;
+import 'version.dart';
 
 /// v1.4.28 全部新增 REST 端点的注册器。
 class ApiV1428 {
@@ -241,7 +242,7 @@ class ApiV1428 {
       name: 'AGN Studios',
       description: '本地 Agent 平台（子 Agent / A2A / 任务委派），完全离线、无在线市场',
       agents: specs,
-      version: '1.4.33',
+      version: agnSoftwareVersion,
     ));
   }
 

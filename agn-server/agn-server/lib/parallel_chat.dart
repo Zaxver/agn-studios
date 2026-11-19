@@ -3,6 +3,8 @@
 // 只做「并发上限 / 状态机 / 取消 / 超时清理 / 事件路由」的纯逻辑记账：
 // 不碰 WS、不碰网络、零 pub 依赖，chat.dart / api_v1430.dart 负责接线。
 library;
+// 审计 2026-11 bug #8：版本字段收敛为全局常量（单一真源）。
+import 'version.dart';
 
 /// 生成任务状态机：
 ///   queued → running → (cancelling) → done / failed
@@ -125,7 +127,7 @@ class ParallelChatRegistry {
       'cancelling': count(ParallelTaskState.cancelling),
       'done': count(ParallelTaskState.done),
       'failed': count(ParallelTaskState.failed),
-      'version': '1.4.33',
+      'version': agnSoftwareVersion,
       'tasks': tasks.map((t) => t.toJson()).toList(),
     };
   }

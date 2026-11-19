@@ -14,6 +14,7 @@ import 'dart:io' show File, Platform;
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:ffi/ffi.dart';
+import 'version.dart';
 
 // ---------------------------------------------------------------- native 签名
 
@@ -589,7 +590,7 @@ Map<String, dynamic> _dartSseCollect(String sse) {
 Map<String, dynamic> _dartHealth() => <String, dynamic>{
       'ok': true,
       'engine': 'dart-fallback',
-      'version': '1.4.33',
+      'version': agnSoftwareVersion,
       'abi': 0,
       'capabilities': const <String>[
         'token_estimate',

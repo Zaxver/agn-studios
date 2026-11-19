@@ -33,6 +33,7 @@ import 'native_capabilities.dart'
         kDeviceEvidenceSources,
         kNativeCapabilities,
         validateProbeResult;
+import 'version.dart';
 
 /// v1.4.29 全部新增 REST 端点的注册器。
 class ApiV1429 {
@@ -99,7 +100,7 @@ class ApiV1429 {
         : kNativeCapabilities;
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.33',
+      'version': agnSoftwareVersion,
       'total': list.length,
       'capabilities': list.map((c) => c.toJson()).toList(),
       'disclaimer': capabilitySummary()['disclaimer'],
@@ -258,7 +259,7 @@ class ApiV1429 {
     final missing = _declaredOps.difference(rustOps);
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.33',
+      'version': agnSoftwareVersion,
       'matrix_honest': isHonestMatrix(),
       'capabilities': kNativeCapabilities.length,
       'implemented_on_device': capabilitySummary()['implemented_on_device'],

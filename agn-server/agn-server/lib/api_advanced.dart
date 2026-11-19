@@ -17,6 +17,7 @@ import 'search_service.dart';
 import 'store.dart';
 import 'tool_runtime.dart';
 import 'transformers.dart';
+import 'version.dart';
 
 class ApiAdvanced {
   ApiAdvanced(this.store, {this.llm, this.workspaceDir = ''});
@@ -127,7 +128,7 @@ class ApiAdvanced {
     final renderCfg = normalizeRenderConfig(a['render_config']);
     return _json(<String, dynamic>{
       'ok': true,
-      'version': '1.4.33',
+      'version': agnSoftwareVersion,
       'transformers': _rules('transformers'),
       'default_transformers': defaultTransformers(),
       'render_config': renderCfg,

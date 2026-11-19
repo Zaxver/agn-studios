@@ -21,6 +21,9 @@ import 'attachment_cache.dart';
 import 'device_tool_schemas.dart'
     show browserToolSchemas, deviceToolSchemas;
 import 'document_parser.dart';
+// 审计 2026-11 bug #1：主聊天路径复用网关的 normalizeUsage 归一化 usage
+// （Anthropic input/output_tokens 字段互译、缺失字段按文本估算、绝不 `as int` 崩溃）。
+import 'gateway.dart' show normalizeUsage;
 import 'http_proxy.dart'
     show
         ProxyConfig,
@@ -1373,13 +1376,12 @@ class LlmService {
         throw _UpstreamError('上游返回空内容', partial: prevText, parts: parts);
       }
       final rawUsage = decoded['usage'];
-      final u = rawUsage is Map
-          ? Map<String, dynamic>.from(rawUsage)
-          : {
-              'prompt_tokens': content.length + 18,
-              'completion_tokens': c.length,
-              'total_tokens': content.length + c.length + 18,
-            };
+      // 审计 2026-11 bug #1：非流式同样摄入即归一化（同流式路径）。
+      final u = normalizeUsage(
+        rawUsage is Map ? Map<String, dynamic>.from(rawUsage) : null,
+        promptText: content,
+        completionText: c,
+      );
       // v1.4.9：非流式同样注入计时（用时/首 token/速度）
       final durMs = DateTime.now().difference(t0).inMilliseconds;
       u['duration_ms'] = durMs < 1 ? 1 : durMs;
@@ -1464,7 +1466,15 @@ class LlmService {
       }
       try {
         final j = jsonDecode(data) as Map<String, dynamic>;
-        if (j['usage'] != null) usage = Map<String, dynamic>.from(j['usage']);
+        // 审计 2026-11 bug #1：摄入即归一化（原样 Map.from 会让 Anthropic 风格
+        // input/output_tokens、字符串/null 字段一路漏到 _finish 的 `as int` 崩溃）。
+        if (j['usage'] != null) {
+          usage = normalizeUsage(
+            j['usage'] is Map ? Map<String, dynamic>.from(j['usage']) : null,
+            promptText: content,
+            completionText: replyBuf.toString(),
+          );
+        }
         final choices = (j['choices'] as List?) ?? const [];
         if (choices.isEmpty) continue;
         final delta = _cfgMap(choices.first['delta']);
@@ -1636,12 +1646,10 @@ class LlmService {
     }
     // 尾部一次性补齐（避免超大块没推完）
     final thinking = thinkingBuf.isEmpty ? null : thinkingBuf.toString();
+    // 审计 2026-11 bug #1：流式整轮无 usage 时兜底同样走 normalizeUsage
+    // （字符估算 + estimated 如实标注），与网关口径一致，不再写字面量冒充实测。
     final u = usage ??
-        {
-          'prompt_tokens': content.length + 18,
-          'completion_tokens': reply.length,
-          'total_tokens': content.length + reply.length + 18,
-        };
+        normalizeUsage(null, promptText: content, completionText: reply);
     // v1.4.9：生成计时注入（落库 + done 事件带给前端——每条消息显示
     // 用时与 token 速度）。上游 usage 里已有 total/首 token 时以实测覆盖。
     final durMs = DateTime.now().difference(t0).inMilliseconds;
@@ -3742,8 +3750,12 @@ class LlmService {
         thinkingMs: thinkingMs,
         toolCalls: toolCalls,
         parts: outParts);
-    store.addUsage(usage['prompt_tokens'] as int,
-        usage['completion_tokens'] as int);
+    // v1.4.34：审计 2026-11 bug #1 终点防御——上游任何畸形 usage 也不崩：
+    // 字段缺失/字符串/null 一律回退 0，不再 `as int`（此前 OpenAI 兼容上游返回
+    // Anthropic 风格 input/output_tokens 或缺字段时，流式完成后在此抛异常，
+    // 落库中断）。摄入点已归一化，此处防御双保险。
+    store.addUsage((usage['prompt_tokens'] as num?)?.toInt() ?? 0,
+        (usage['completion_tokens'] as num?)?.toInt() ?? 0);
     // v1.4.13：AI 通过 save_memory 工具写入记忆后，前端本地缓存需要刷新，
     // 否则「记忆库」页看不到新记忆 → 表现为「AI 保存记忆无效」。
     onEvent({'type': 'memory_changed'});

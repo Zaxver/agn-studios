@@ -50,6 +50,7 @@ import 'creation_software.dart'
         hslToHex,
         kM3Tones;
 import 'llm.dart' show LlmService;
+import 'version.dart';
 
 /// v1.4.31 全部新增 REST 端点的注册器（内存态，不写真实 data/）。
 class ApiV1431 {
@@ -59,7 +60,7 @@ class ApiV1431 {
   final OAuthAccountRegistry _oauth = OAuthAccountRegistry();
   final SshWorkspaceRegistry _ssh = SshWorkspaceRegistry();
 
-  static const String _version = '1.4.33';
+  static const String _version = agnSoftwareVersion;
 
   static const Set<String> _jsOps = <String>{
     'js.expr.eval',

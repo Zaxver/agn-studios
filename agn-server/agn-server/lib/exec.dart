@@ -51,6 +51,14 @@ class ExecService {
       if (cmd == 'clear' || cmd == 'cls') {
         return _json({'output': '\u0000CLEAR', 'exit': 0});
       }
+      // 审计 2026-11 §四.7：终端命令超时改为可配置
+      // （config.extras.terminal_timeout，默认 15 秒保持历史行为零回归）——
+      // 旧实现硬编码 15 秒，合法长任务（编译/安装）被强制终止（exit 124）。
+      final extras = store.config['extras'];
+      final cfgTimeout = extras is Map
+          ? ((extras['terminal_timeout'] ?? 0) as num?)?.toInt() ?? 0
+          : 0;
+      final timeoutSec = cfgTimeout > 0 ? cfgTimeout : 15;
       try {
         // Android 无 bash：依次尝试 bash → sh（toybox/mksh）
         final shell = await _pickShell();
@@ -79,7 +87,7 @@ class ExecService {
           },
           stdoutEncoding: utf8,
           stderrEncoding: utf8,
-        ).timeout(const Duration(seconds: 15));
+        ).timeout(Duration(seconds: timeoutSec));
         final out = (result.stdout as String) + (result.stderr as String);
         store.log('info', 'terminal', '执行: $cmd (exit=${result.exitCode})');
         return _json({
@@ -87,7 +95,8 @@ class ExecService {
           'exit': result.exitCode,
         });
       } on TimeoutException {
-        return _json({'output': '(超时：命令执行超过 15 秒已终止)', 'exit': 124});
+        return _json(
+            {'output': '(超时：命令执行超过 $timeoutSec 秒已终止)', 'exit': 124});
       } catch (e) {
         return _json({'output': '执行失败: $e', 'exit': 1});
       }
@@ -97,7 +106,8 @@ class ExecService {
     r.get('/files', (Request req) async {
       final rel = req.url.queryParameters['path'] ?? '.';
       final dir = _resolve(rel);
-      if (dir == null) return _json({'error': '非法路径'}, 400);      if (!dir.existsSync()) {
+      if (dir == null) return _json({'error': '非法路径'}, 400);
+      if (!dir.existsSync()) {
         Directory(workspaceRoot).createSync(recursive: true);
         return _json({'entries': []});
       }
