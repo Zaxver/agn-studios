@@ -358,7 +358,9 @@ class ApiAdvanced {
     final gathered = <List<Map<String, dynamic>>>[];
     final errors = <String>[];
     for (final q in queries) {
-      final outcome = await performSearch(
+      // 审计 2026-11 §二.8 + bug #4：深度搜索同样走 fallback 链
+      // （单 provider 畸形响应不再让本轮搜索突然空了）。
+      final outcome = await performSearchWithFallback(
         query: q,
         searchCfg: sc,
         maxResults: perRound,

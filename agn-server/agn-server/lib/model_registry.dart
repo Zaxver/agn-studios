@@ -9,16 +9,17 @@ import 'provider_spec.dart';
 /// 单个模型的能力描述。
 class ModelCapability {
   final String id;
-
   /// 支持的输入/输出模态，如 ['text', 'image']。
   final List<String> modalities;
   final int contextWindow;
   final bool tools;
   final bool vision;
-
   /// 每百万 token 价格（可空）。
   final double? inputPrice;
   final double? outputPrice;
+  /// 审计 2026-11 §二.14：限速细粒度（可空 = 未登记/不限）。
+  final int? rpm;
+  final int? tpm;
 
   const ModelCapability({
     required this.id,
@@ -28,8 +29,9 @@ class ModelCapability {
     this.vision = false,
     this.inputPrice,
     this.outputPrice,
+    this.rpm,
+    this.tpm,
   });
-
   Map<String, dynamic> toJson() => <String, dynamic>{
         'id': id,
         'modalities': modalities,
@@ -38,8 +40,9 @@ class ModelCapability {
         'vision': vision,
         if (inputPrice != null) 'inputPrice': inputPrice,
         if (outputPrice != null) 'outputPrice': outputPrice,
+        if (rpm != null) 'rpm': rpm,
+        if (tpm != null) 'tpm': tpm,
       };
-
   factory ModelCapability.fromJson(Map<String, dynamic> j) => ModelCapability(
         id: j['id']?.toString() ?? '',
         modalities: _stringList(j['modalities']) ?? const <String>['text'],
@@ -48,6 +51,8 @@ class ModelCapability {
         vision: j['vision'] is bool ? j['vision'] as bool : false,
         inputPrice: _asDouble(j['inputPrice']),
         outputPrice: _asDouble(j['outputPrice']),
+        rpm: _asInt(j['rpm']),
+        tpm: _asInt(j['tpm']),
       );
 }
 

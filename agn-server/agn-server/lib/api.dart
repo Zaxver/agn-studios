@@ -66,6 +66,69 @@ class Api {
       store.markDirty();
       return _json({'ok': true});
     });
+    // 审计 2026-11 §三.14：消息级分支树——读取 + 切换。
+    // branch_snapshots 数据层已存在（v1.4.9 起前端 ‹ › 切换器消费），
+    // 此前缺后端 REST 面：其他客户端（WebUI/脚本）无法查看或切换分支。
+    // GET /branches：返回该消息全部快照（id/content/时间/来源标签）。
+    // POST /branches/select：切换到指定快照（原内容入快照列表，可切回）。
+    r.get('/conversations/<id>/messages/<mid>/branches', (req, id, mid) {
+      final c = store.convById(id);
+      if (c == null) return _json({'error': 'not found'}, 404);
+      final m = (c['messages'] as List)
+          .where((x) => x is Map && x['id'] == mid)
+          .firstOrNull;
+      if (m == null) return _json({'error': 'message not found'}, 404);
+      final snaps = (m['branch_snapshots'] as List?) ?? const [];
+      return _json({
+        'ok': true,
+        'message_id': mid,
+        'current': m['content'],
+        'branches': snaps,
+        'count': snaps.length,
+      });
+    });
+    r.post('/conversations/<id>/messages/<mid>/branches/select',
+        (req, id, mid) async {
+      final c = store.convById(id);
+      if (c == null) return _json({'error': 'not found'}, 404);
+      final body = await _body(req);
+      final idx =
+          int.tryParse((body['index'] ?? '').toString()) ?? -1;
+      var found = false;
+      final msgs = c['messages'] as List;
+      for (var i = 0; i < msgs.length; i++) {
+        final m = msgs[i];
+        if (m is Map && m['id'] == mid) {
+          final snaps = (m['branch_snapshots'] as List?) ?? [];
+          if (idx < 0 || idx >= snaps.length) {
+            return _json(
+                {'error': 'index 越界（0..${snaps.length - 1}）'}, 400);
+          }
+          // 切换语义：当前内容先入快照列表（可切回），再取出目标内容。
+          final mm = Map<String, dynamic>.from(m);
+          final current = mm['content'];
+          final target = Map<String, dynamic>.from(snaps[idx] as Map);
+          final newSnaps = <Map<String, dynamic>>[
+            for (var j = 0; j < snaps.length; j++)
+              if (j != idx) Map<String, dynamic>.from(snaps[j] as Map),
+            if (current != null)
+              <String, dynamic>{
+                ...Map<String, dynamic>.from(target),
+                'content': current,
+                'switched_at': DateTime.now().toIso8601String(),
+              },
+          ];
+          mm['content'] = target['content'];
+          mm['branch_snapshots'] = newSnaps;
+          msgs[i] = mm;
+          found = true;
+          break;
+        }
+      }
+      if (!found) return _json({'error': 'message not found'}, 404);
+      store.markDirty();
+      return _json({'ok': true, 'message_id': mid});
+    });
     // appendExchange（同步落盘用；WS 流程内部也会调）
     r.post('/conversations/<id>/messages', (req, id) async {
       final body = await _body(req);

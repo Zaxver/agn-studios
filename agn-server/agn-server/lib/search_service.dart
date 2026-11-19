@@ -6,10 +6,85 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
-
 import 'search_providers.dart';
 
 const Duration _timeout = Duration(seconds: 8);
+
+/// 审计 2026-11 §二.8 + bug #4：搜索 fallback 链。
+/// 单 provider 畸形响应/网络失败时，此前直接「本轮无结果」返回空——
+/// 搜索突然空了。本链按配置顺序依次尝试多个 provider：
+///   1) 主 provider 成功 → 直接返回（行为与原 performSearch 一致）；
+///   2) 主 provider 失败且有 fallback → 逐个降级尝试；
+///   3) 全部失败 → 返回收集到的全部失败原因（如实标注，绝不伪造）；
+///   4) 多 provider 成功（aggregate 模式）→ 结果合并 + URL 去重。
+/// 配置（search 段）：
+///   fallback_providers: ['tavily', 'brave', 'ddg']（可选，按序尝试）
+///   aggregate: true（可选，默认 false = 降级模式，仅失败才切下一个）
+/// fail_visible 语义不变：失败链全部失败时按 failVisible 回传原因。
+Future<SearchOutcome> performSearchWithFallback({
+  required String query,
+  required Map<String, dynamic> searchCfg,
+  int maxResults = 5,
+  void Function(String level, String msg)? log,
+}) async {
+  final chain = <SearchProvider>[
+    resolveSearchProvider(searchCfg['provider']),
+  ];
+  for (final raw in ((searchCfg['fallback_providers'] ?? const [])
+          as List)
+      .toList()) {
+    final p = resolveSearchProvider(raw);
+    if (!chain.contains(p)) chain.add(p);
+  }
+  if (chain.length == 1) {
+    // 无 fallback 配置：行为与原 performSearch 完全一致（零回归）。
+    return performSearch(
+        query: query, searchCfg: searchCfg, maxResults: maxResults, log: log);
+  }
+  final aggregate = (searchCfg['aggregate'] ?? false) == true;
+  final errors = <String>[];
+  final seenUrls = <String>{};
+  final merged = <SearchHit>[];
+  var anyOk = false;
+  for (var i = 0; i < chain.length; i++) {
+    final cfg = <String, dynamic>{...searchCfg, 'provider': searchProviderName(chain[i])};
+    final outcome = await performSearch(
+        query: query, searchCfg: cfg, maxResults: maxResults, log: log);
+    if (outcome.ok && outcome.hits.isNotEmpty) {
+      anyOk = true;
+      if (!aggregate) {
+        // 降级模式：第一个成功者胜出（返回原始 outcome，保持 hits 原样）。
+        if (i > 0) {
+          log?.call('info', '搜索降级成功：主 provider 失败，'
+              '${searchProviderName(chain[i])} 兜底返回 ${outcome.hits.length} 条');
+        }
+        return outcome;
+      }
+      for (final h in outcome.hits) {
+        var key = h.url.isEmpty ? '${h.title}|${h.snippet}' : h.url;
+        if (seenUrls.contains(key)) continue;
+        seenUrls.add(key);
+        merged.add(h);
+        if (merged.length >= maxResults) break;
+      }
+      if (merged.length >= maxResults) break;
+    } else {
+      final reason = outcome.ok
+          ? '${searchProviderName(chain[i])}：未解析到结果'
+          : '${searchProviderName(chain[i])}：${outcome.error}';
+      errors.add(reason);
+      log?.call('warn', '搜索 provider 失败：$reason');
+    }
+  }
+  if (anyOk) {
+    return SearchOutcome(
+        hits: merged, failVisible: (searchCfg['fail_visible'] ?? true) == true);
+  }
+  return SearchOutcome(
+    error: errors.isEmpty ? '全部搜索 provider 均未返回结果' : '搜索链全部失败：${errors.join('；')}',
+    failVisible: (searchCfg['fail_visible'] ?? true) == true,
+  );
+}
 
 /// 执行一次联网搜索，返回统一 [SearchOutcome]（成功/失败同构，绝不抛出）。
 /// - [searchCfg]：search 配置段（provider / api_key / custom_endpoint /

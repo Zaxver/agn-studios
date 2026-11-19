@@ -785,6 +785,8 @@ class LlmService {
   /// （12 家 provider，含 9 家 API 型 + 失败可见）；本层只负责技能门控、
   /// 配置读取与失败事件回传。searchExecutor 可注入仅供离线回归，默认逐字
   /// 走 performSearch。
+  /// 审计 2026-11 §二.8 + bug #4：默认改走 performSearchWithFallback 降级链
+  /// （未配置 fallback_providers 时链内直接转发原 performSearch，零回归）。
   Future<String> webSearch(String query,
       {void Function(Map<String, dynamic>)? onEvent}) async {
     if (!_skillOn('web-search')) {
@@ -797,8 +799,8 @@ class LlmService {
         (int.tryParse((sc['max_results'] ?? 5).toString()) ?? 5)
             .clamp(1, 20)
             .toInt();
-    // v1.4.33 P1-12：可注入执行器（离线测试用）；未注入时逐字走 performSearch。
-    final executor = searchExecutor ?? performSearch;
+    // v1.4.33 P1-12：可注入执行器（离线测试用）；未注入时走 fallback 链。
+    final executor = searchExecutor ?? performSearchWithFallback;
     final outcome = await executor(
       query: query,
       searchCfg: sc,
@@ -3494,6 +3496,20 @@ class LlmService {
           final mime = _imageMime(f) ?? 'image/png';
           final instruction =
               (args['instruction'] ?? '逐字转录图中全部文字').toString();
+          // 审计 2026-11 bug #5：PDF 走 ocr_image 时先做内嵌文本抽取——
+          // 电子版 PDF（含 Tj/TJ 文本层）不需要视觉模型，直接可用；
+          // 纯扫描件（无文本层）才落到视觉模型路径。
+          if (name.toLowerCase().endsWith('.pdf')) {
+            final doc = parseDocument(name, f.readAsBytesSync(),
+                maxChars: 40000);
+            if (doc.ok && doc.text.trim().isNotEmpty) {
+              return {
+                'success': true,
+                'output': '【PDF 文本层抽取（无需 OCR）】\n${doc.text}',
+              };
+            }
+            // 无文本层 → 继续走视觉模型 OCR（下方统一处理）。
+          }
           final out = await _callUpstreamOnce([
             {
               'role': 'user',
@@ -3509,10 +3525,14 @@ class LlmService {
             }
           ], 4096, preferVision: true);
           if (out == null) {
+            // 审计 2026-11 bug #5：无视觉模型时不再是一句模糊的失败——
+            // 明确指引两条出路（启用视觉模型 / PDF 文本层抽取兜底），
+            // 绝不伪造 OCR 结果（G7）。
             return {
               'success': false,
-              'output': 'OCR 失败：未找到启用且支持视觉的模型 / 可用 Key，'
-                  '或上游调用失败。请在模型设置中启用视觉模型后重试。',
+              'output': 'OCR 失败：当前未配置启用且支持视觉的模型（或可用 Key 用尽）。\n'
+                  '出路：① 在「模型」设置中启用带视觉能力的模型并配置 Key；\n'
+                  '② 若是电子版 PDF，其中文本层已可直接抽取（本工具对 .pdf 已自动优先走文本抽取）。',
             };
           }
           return {'success': true, 'output': '【OCR 转录结果】\n$out'};

@@ -32,6 +32,7 @@ import 'package:agn_server/native_capabilities.dart'
     show deviceImplementationLedger;
 import 'package:agn_server/store.dart';
 import 'package:agn_server/web_ui_v2.dart';
+import 'a2a_api.dart';
 import 'version.dart';
 
 class AgnServer {
@@ -157,6 +158,10 @@ class AgnServer {
     // v1.4.4：对外网关 API——OpenAI 兼容 + Anthropic 协议互译，
     // 局域网设备（/ 其他客户端）经本 Key 池路由访问上游
     root.mount('/v1/', GatewayApi(store).router.call);
+    // 审计 2026-11 §三.13：A2A 标准协议（Agent 卡发现 + JSON-RPC message/send）。
+    // 根级路径（/.well-known/agent-card.json + /a2a），与 /api/ /v1/ 平级，
+    // 复用全局鉴权中间件（auth_enabled 未开启时局域网可匿名发现与调用）。
+    A2aApi(chat.llm).register(root);
 
     // 内置迷你 WebUI（无需静态目录，浏览器直接访问 http://host:port/）
     if (webuiDir == null || !Directory(webuiDir).existsSync()) {
