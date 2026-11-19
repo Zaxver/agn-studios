@@ -30,6 +30,8 @@ class ApiAdvanced {
 
   void register(Router root) {
     root.get('/api/advanced/config', _getConfig);
+    // 审计 2026-11 §二.11：同会话多模型对比（同一 prompt 发给多个模型）。
+    root.post('/api/advanced/compare', _compareModels);
     root.get('/api/advanced/transformers', _getTransformers);
     root.post('/api/advanced/transformers', _setTransformers);
     root.get('/api/advanced/render-config', _getRenderConfig);
@@ -114,6 +116,36 @@ class ApiAdvanced {
   ];
 
   // ---------------- 聚合配置 ----------------
+
+  /// 审计 2026-11 §二.11：同会话多模型对比。
+  /// body: {prompt: string, models?: [modelId...]}（models 省略 = 全部启用模型）
+  /// 返回逐模型 {model, ok, content, duration_ms, error?}（独立容错）。
+  Future<Response> _compareModels(Request req) async {
+    final b = await _body(req);
+    final prompt = (b['prompt'] ?? '').toString();
+    if (prompt.trim().isEmpty) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': '缺少 prompt',
+      }, 400);
+    }
+    final svc = llm;
+    if (svc == null) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': 'LLM 服务未初始化',
+      }, 503);
+    }
+    final models = (b['models'] as List? ?? const [])
+        .map((e) => e.toString())
+        .toList();
+    final results = await svc.compareModels(prompt, models);
+    return _json(<String, dynamic>{
+      'ok': true,
+      'prompt': prompt,
+      'results': results,
+    });
+  }
 
   Response _getConfig(Request req) {
     final a = _advanced();

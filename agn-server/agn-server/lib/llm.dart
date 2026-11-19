@@ -1847,17 +1847,66 @@ class LlmService {
   /// v1.4.33 P0-2/3/5：仅供回归测试断言「工具声明 + bridged 映射」真接线
   /// （私有方法包装，不改变任何生产行为）。
   List<Map<String, dynamic>> toolSchemasForTest() => _toolSchemas();
-
   Future<Map<String, dynamic>> runToolForTest(
           String name, Map<String, dynamic> args) =>
       _runTool(name, args);
+
+  /// 审计 2026-11 §二.11：同会话多模型对比（OpenAI playground 风格）。
+  /// 同一 prompt 分别发给 [modelIds]（或全部启用模型，上限 4），
+  /// 返回逐模型 {model, ok, content, error, durMs}。
+  /// 各模型独立容错：单个失败不影响其他（失败如实带 error，绝不伪造）。
+  Future<List<Map<String, dynamic>>> compareModels(
+    String prompt,
+    List<String> modelIds, {
+    int maxTokens = 1024,
+  }) async {
+    final ids = modelIds.where((i) => i.trim().isNotEmpty).toSet().take(4);
+    final chosen = ids.isNotEmpty ? ids : null;
+    final out = <Map<String, dynamic>>[];
+    for (final m in store.models) {
+      if (m['on'] == false) continue;
+      final id = (m['id'] ?? '').toString();
+      if (id.isEmpty) continue;
+      if (chosen != null && !chosen.contains(id)) continue;
+      if (out.length >= 4) break;
+      final t0 = DateTime.now();
+      try {
+        final content = await _callUpstreamOnce(
+          <Map<String, dynamic>>[
+            <String, dynamic>{'role': 'user', 'content': prompt},
+          ],
+          maxTokens,
+          modelIdOverride: id,
+        );
+        out.add(<String, dynamic>{
+          'model': id,
+          'ok': content != null,
+          'content': content ?? '',
+          'duration_ms': DateTime.now().difference(t0).inMilliseconds,
+          if (content == null) 'error': '上游不可用或返回空（Key/模型配置问题）',
+        });
+      } catch (e) {
+        out.add(<String, dynamic>{
+          'model': id,
+          'ok': false,
+          'content': '',
+          'duration_ms': DateTime.now().difference(t0).inMilliseconds,
+          'error': '执行异常: $e',
+        });
+      }
+    }
+    return out;
+  }
+
 
   /// v1.4.25：一次性非流式上游调用（OCR / 翻译等后台任务共用）。
   /// [preferVision] = true 时只挑注册表判定为支持视觉的模型；
   /// 找不到模型 / 提供商 / Key 或上游失败一律返回 null（绝不伪造结果）。
   Future<String?> _callUpstreamOnce(List<Map<String, dynamic>> messages,
       int maxTokens,
-      {double temperature = 0.2, bool preferVision = false}) async {
+      {double temperature = 0.2,
+      bool preferVision = false,
+      String? modelIdOverride}) async {
     String model = '';
     Map<String, dynamic>? chosen;
     final reg = _modelRegistry();
@@ -1865,6 +1914,9 @@ class LlmService {
       if (m['on'] == false) continue;
       final id = (m['id'] ?? '').toString();
       if (id.isEmpty) continue;
+      // 审计 2026-11 §二.11：modelOverride 非空时只选指定模型
+      // （多模型对比用）；未传时保持原「选第一个启用模型」行为（零回归）。
+      if (modelIdOverride != null && id != modelIdOverride) continue;
       if (preferVision && !reg.supportsVision(id)) continue;
       model = id;
       chosen = _cfgMap(m);
