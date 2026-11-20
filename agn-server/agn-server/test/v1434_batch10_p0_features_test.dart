@@ -136,4 +136,88 @@ void main() {
     final t0 = ((store.config['agent']['paste_to_file_chars'] ?? 0) as num).toInt();
     expect(t0, 0); // 关闭
   });
+
+  test('I4: 本地备份快照（创建/列表/下载/恢复/删除）', () async {
+    final router = shelf_router.Router();
+    ApiExtras(store).register(router);
+    Future<Map<String, dynamic>> call(String method, String path,
+        [Map<String, dynamic>? body]) async {
+      final req = shelf.Request(
+        method,
+        Uri.parse('http://localhost:11828$path'),
+        body: body == null ? null : jsonEncode(body),
+        headers: body == null ? null : {'content-type': 'application/json'},
+      );
+      final resp = await router.call(req);
+      final bodyStr = await resp.readAsString();
+      return {
+        'status': resp.statusCode,
+        'json': jsonDecode(bodyStr),
+        'bytes': bodyStr,
+      };
+    }
+
+    // 准备数据：一个会话 + 一个 workspace 文件
+    store.createConversation('备份前会话');
+    Directory('${tmp.path}/workspace').createSync(recursive: true);
+    File('${tmp.path}/workspace/keep.txt').writeAsStringSync('KEEP-ME');
+
+    // 创建备份
+    var r = await call('POST', '/api/backups/local');
+    expect(r['status'], 200, reason: '${r['bytes']}');
+    var j = r['json'] as Map;
+    expect(j['ok'], isTrue);
+    expect(j['workspace_files'], 1);
+    final backupId = (j['id'] as String);
+    expect(backupId, startsWith('backup-'));
+
+    // 列表
+    r = await call('GET', '/api/backups/local');
+    j = r['json'] as Map;
+    expect(j['count'], 1);
+    expect((j['backups'] as List).first['id'], backupId);
+
+    // 下载（验证 ZIP 头部 PK）
+    final req2 = shelf.Request(
+        'GET', Uri.parse('http://localhost:11828/api/backups/local/$backupId/download'));
+    final resp2 = await router.call(req2);
+    expect(resp2.statusCode, 200);
+    expect(resp2.headers['content-type'], 'application/zip');
+    final zipBytes = await resp2.read().toList();
+    final flat = <int>[...zipBytes.expand((c) => c)];
+    expect(flat.length, greaterThan(0));
+    expect(flat[0], 0x50); // 'P'
+    expect(flat[1], 0x4B); // 'K'
+
+    // 修改数据（备份后新增会话 + 改 workspace 文件）
+    store.createConversation('备份后新增会话');
+    File('${tmp.path}/workspace/keep.txt').writeAsStringSync('CHANGED');
+    File('${tmp.path}/workspace/new-after-backup.txt').writeAsStringSync('NEW');
+
+    // 恢复
+    r = await call('POST', '/api/backups/local/$backupId/restore');
+    expect(r['status'], 200, reason: '${r['bytes']}');
+    j = r['json'] as Map;
+    expect(j['ok'], isTrue);
+    expect(j['workspace_files_restored'], 1);
+
+    // 验证恢复效果：会话恢复到备份时状态 + workspace 文件内容恢复
+    expect(store.conversations.any((c) => (c['title'] ?? '') == '备份前会话'), isTrue);
+    expect(store.conversations.any((c) => (c['title'] ?? '') == '备份后新增会话'), isFalse,
+        reason: '恢复后内存态应为备份时点');
+    expect(File('${tmp.path}/workspace/keep.txt').readAsStringSync(), 'KEEP-ME');
+    // 保守恢复：不删除备份后新增的文件
+    expect(File('${tmp.path}/workspace/new-after-backup.txt').existsSync(), isTrue);
+
+    // 删除备份
+    r = await call('DELETE', '/api/backups/local/$backupId');
+    expect(r['status'], 200);
+    r = await call('DELETE', '/api/backups/local/$backupId');
+    expect(r['status'], 404);
+
+    // 列表空
+    r = await call('GET', '/api/backups/local');
+    j = r['json'] as Map;
+    expect(j['count'], 0);
+  });
 }

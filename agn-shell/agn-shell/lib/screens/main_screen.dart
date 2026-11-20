@@ -116,6 +116,8 @@ class _MainScreenState extends State<MainScreen> {
   final _inputCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
   final _drawerKey = GlobalKey<ScaffoldState>();
+  // v1.4.34 审计 M1：系统分享文本订阅（dispose 时取消）。
+  void Function()? _shareTextSub;
 
   // === v1.4.0：工作区 / 终端状态（工具调用可用性联动） ===
   String? _workspaceName; // 绑定的工作区名（null = 未绑定）
@@ -480,6 +482,18 @@ class _MainScreenState extends State<MainScreen> {
         _inputCtrl.text = t;
       }
     });
+    // v1.4.34 审计 M1：系统分享接入——冷启动拉取 + 热启动订阅。
+    // 分享文本预填输入框（不自动发送，用户确认后发出）。
+    SystemChannel.getPendingShareText().then((t) {
+      if (mounted && t != null && t.isNotEmpty && _inputCtrl.text.isEmpty) {
+        _inputCtrl.text = t;
+      }
+    });
+    _shareTextSub = SystemChannel.listenSharedText((t) {
+      if (mounted && t.isNotEmpty) {
+        _inputCtrl.text = t;
+      }
+    });
   }
 
   void _onBackendReady() {
@@ -519,6 +533,7 @@ class _MainScreenState extends State<MainScreen> {
     widget.api.backendReady.removeListener(_onBackendReady);
     _reconnectTimer?.cancel();
     _fastReconnectTimer?.cancel();
+    _shareTextSub?.call();
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     // 先取消订阅再关连接：close 触发的 onDone 回调若在 defunct element

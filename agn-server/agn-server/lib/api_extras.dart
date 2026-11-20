@@ -14,6 +14,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart' as ziparc;
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
@@ -69,6 +70,13 @@ class ApiExtras {
     root.post('/api/workspace/snapshot', _takeWorkspaceSnapshot);
     root.get('/api/workspace/changes', _workspaceChangesSinceSnapshot);
     root.get('/api/workspace/snapshots', _listWorkspaceSnapshots);
+    // v1.4.34 审计 I4：本地备份快照（ZIP 打包 agn_data.json + workspace，
+    // 存 dataDir/backups/；列表 / 下载 / 恢复 / 删除）。
+    root.post('/api/backups/local', _createLocalBackup);
+    root.get('/api/backups/local', _listLocalBackups);
+    root.get('/api/backups/local/<id>/download', _downloadLocalBackup);
+    root.post('/api/backups/local/<id>/restore', _restoreLocalBackup);
+    root.delete('/api/backups/local/<id>', _deleteLocalBackup);
     root.get('/api/providers/presets', _getPresets);
     root.get('/api/models/capabilities', _getCapabilities);
     root.post('/api/models/capabilities', _setCapabilities);
@@ -1143,5 +1151,178 @@ class ApiExtras {
       'removed': removed,
       'unchanged': unchanged,
     });
+  }
+
+  // ================= v1.4.34 审计 I4：本地备份快照（ZIP） =================
+
+  Directory get _backupDir {
+    final d = Directory('${store.dataDir}/backups');
+    if (!d.existsSync()) d.createSync(recursive: true);
+    return d;
+  }
+
+  /// 构建一份完整备份 ZIP：
+  /// - agn_data.json（主数据）；
+  /// - workspace/ 全部文件（≤5000 个，防失控）。
+  /// 命名 backup-<ts>.zip，保留最近 30 份（超出删旧）。
+  Future<Response> _createLocalBackup(Request req) async {
+    store.flush();
+    final archive = ziparc.Archive();
+    // 1. 主数据文件
+    final dataFile = File('${store.dataDir}/agn_data.json');
+    if (dataFile.existsSync()) {
+      archive.addFile(ziparc.ArchiveFile(
+          'agn_data.json', dataFile.lengthSync(), dataFile.readAsBytesSync()));
+    } else {
+      return _json({'error': 'agn_data.json not found'}, 500);
+    }
+    // 2. workspace 全部文件
+    var wsCount = 0;
+    final wsRoot = Directory(_wsRoot);
+    if (wsRoot.existsSync()) {
+      for (final e in wsRoot.listSync(recursive: true)) {
+        if (wsCount >= 5000) break;
+        if (e is! File) continue;
+        final rel = 'workspace/${e.path.substring(wsRoot.path.length + 1)}';
+        try {
+          final bytes = e.readAsBytesSync();
+          archive.addFile(ziparc.ArchiveFile(rel, bytes.length, bytes));
+          wsCount++;
+        } catch (_) {
+          // 单文件读取失败 → 跳过（备份其余）
+        }
+      }
+    }
+    final zipData = ziparc.ZipEncoder().encode(archive);
+    final ts = DateTime.now().millisecondsSinceEpoch;
+    final backupFile = File('${_backupDir.path}/backup-$ts.zip');
+    backupFile.writeAsBytesSync(zipData);
+    // 轮换：只保留最近 30 份
+    final all = _backupDir
+        .listSync()
+        .whereType<File>()
+        .where((f) => f.path.endsWith('.zip'))
+        .toList()
+      ..sort((a, b) => a.path.compareTo(b.path));
+    while (all.length > 30) {
+      final oldest = all.removeAt(0);
+      try {
+        oldest.deleteSync();
+      } catch (_) {}
+    }
+    return _json({
+      'ok': true,
+      'id': 'backup-$ts',
+      'file': 'backup-$ts.zip',
+      'size_bytes': zipData.length,
+      'workspace_files': wsCount,
+    });
+  }
+
+  Future<Response> _listLocalBackups(Request req) async {
+    final files = _backupDir
+        .listSync()
+        .whereType<File>()
+        .where((f) => f.path.endsWith('.zip'))
+        .toList()
+      ..sort((a, b) => b.path.compareTo(a.path)); // 新→旧
+    return _json({
+      'ok': true,
+      'count': files.length,
+      'backups': [
+        for (final f in files)
+          {
+            'id': f.uri.pathSegments.last.replaceAll('.zip', ''),
+            'file': f.uri.pathSegments.last,
+            'size_bytes': f.lengthSync(),
+            'modified': f.lastModifiedSync().toIso8601String(),
+          }
+      ],
+    });
+  }
+
+  ziparc.ArchiveFile? _backupEntry(String id) {
+    final safe = id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '');
+    if (safe.isEmpty) return null;
+    final f = File('${_backupDir.path}/$safe.zip');
+    if (!f.existsSync()) return null;
+    return ziparc.ArchiveFile(safe, f.lengthSync(), f.readAsBytesSync());
+  }
+
+  /// 下载备份 ZIP（二进制响应）。
+  Future<Response> _downloadLocalBackup(Request req, String id) async {
+    final entry = _backupEntry(id);
+    if (entry == null) return _json({'error': 'backup not found: $id'}, 404);
+    final bytes = entry.content as List<int>;
+    return Response.ok(
+      bytes,
+      headers: {
+        'content-type': 'application/zip',
+        'content-disposition': 'attachment; filename="$id.zip"',
+      },
+    );
+  }
+
+  /// 从本地备份恢复：agn_data.json 回写 + workspace 还原（文件级覆盖，不删
+  /// 备份中没有的用户新文件——保守恢复，不丢数据），然后重载 store。
+  Future<Response> _restoreLocalBackup(Request req, String id) async {
+    final entry = _backupEntry(id);
+    if (entry == null) return _json({'error': 'backup not found: $id'}, 404);
+    List<int> zipBytes;
+    try {
+      zipBytes = entry.content as List<int>;
+      final archive = ziparc.ZipDecoder().decodeBytes(zipBytes);
+      var dataRestored = false;
+      var filesRestored = 0;
+      for (final f in archive.files) {
+        if (!f.isFile) continue;
+        final name = f.name;
+        try {
+          if (name == 'agn_data.json') {
+            // 恢复前先 flush 现有数据（避免覆盖时丢未写盘数据——虽然即将被覆盖，
+            // 但保留一份最近态供对比）。
+            store.flush();
+            final dst = File('${store.dataDir}/agn_data.json');
+            // 覆盖前另存当前态（.pre-restore 快照，防误恢复）
+            if (dst.existsSync()) {
+              dst.copySync('${dst.path}.pre-restore');
+            }
+            dst.writeAsBytesSync(f.content as List<int>);
+            dataRestored = true;
+          } else if (name.startsWith('workspace/')) {
+            final rel = name.substring('workspace/'.length);
+            if (rel.isEmpty) continue;
+            final dst = File('$_wsRoot/$rel');
+            if (!dst.parent.existsSync()) {
+              dst.parent.createSync(recursive: true);
+            }
+            dst.writeAsBytesSync(f.content as List<int>);
+            filesRestored++;
+          }
+        } catch (_) {
+          // 单文件恢复失败 → 继续其余
+        }
+      }
+      if (!dataRestored) {
+        return _json({'error': 'backup missing agn_data.json'}, 422);
+      }
+      // 重新加载 store（内存态被备份内容替换）
+      store.load();
+      return _json({
+        'ok': true,
+        'restored': id,
+        'workspace_files_restored': filesRestored,
+      });
+    } catch (e) {
+      return _json({'error': 'restore failed: $e'}, 500);
+    }
+  }
+
+  Future<Response> _deleteLocalBackup(Request req, String id) async {
+    final safe = id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '');
+    final f = File('${_backupDir.path}/$safe.zip');
+    if (!f.existsSync()) return _json({'error': 'backup not found: $id'}, 404);
+    f.deleteSync();
+    return _json({'ok': true});
   }
 }

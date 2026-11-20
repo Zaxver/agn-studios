@@ -70,6 +70,19 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <!-- v1.4.34 审计 M1：系统分享接入——外部 App 分享文本到 AGN 开聊。
+                 图片/多媒体分享待前端附件管线接线后放开（当前仅 text/plain）。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
+            </intent-filter>
+            <!-- v1.4.34 审计 M1：PROCESS_TEXT——划词处理（长按选中文字 → AGN） -->
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
+            </intent-filter>
         </activity>
         <!-- v1.3.0：Device Owner（调试器页面 Dhizuku/Owner 等级） -->
         <receiver

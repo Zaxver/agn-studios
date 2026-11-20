@@ -28,6 +28,10 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // v1.4.34 审计 M1：冷启动分享——configureFlutterEngine 时 intent
+        // 已就绪（Flutter 引擎刚 attach，channel 尚需 setMethodCallHandler
+        // 之后才通；文本先存 pendingShareText，Dart 侧启动后拉取）。
+        try { handleShareIntent(intent) } catch (e: Exception) { /* no-op */ }
         try { NativeCapabilities(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* 探测通道注册失败绝不影响主流程 */ }
         // v1.4.32：Android 12+ 壁纸动态取色（只读取 seed，失败如实回落；
         // 注册失败同样不影响主流程，真机行为待用户测试）。
@@ -102,6 +106,8 @@ class MainActivity : FlutterActivity() {
                             runOnUiThread { result.success(granted) }
                         }.start()
                     }
+                    // v1.4.34 审计 M1：Dart 侧拉取冷启动分享文本（一次性）
+                    "getPendingShareText" -> result.success(consumePendingShareText())
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {
@@ -115,7 +121,43 @@ class MainActivity : FlutterActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         screenCaptureChannel?.onActivityResult(requestCode, resultCode, data)
     }
-
+    // ---------- v1.4.34 审计 M1：系统分享接入（ACTION_SEND / PROCESS_TEXT） ----------
+    // 冷启动（onCreate 路径）与热启动（onNewIntent）统一：提取分享文本 →
+    // 事件经 "agn/system" 通道发给 Dart（Dart 侧订阅后预填输入框）。
+    private var pendingShareText: String? = null
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // FlutterActivity 默认不转发 onNewIntent，这里手动处理（热启动分享）
+        handleShareIntent(intent)
+    }
+    private fun handleShareIntent(intent: Intent?): String? {
+        if (intent == null) return null
+        val action = intent.action ?: return null
+        val text: String? = when (action) {
+            Intent.ACTION_SEND, Intent.ACTION_PROCESS_TEXT -> {
+                if (intent.type == "text/plain" || intent.type == null) {
+                    @Suppress("DEPRECATION")
+                    intent.getStringExtra(Intent.EXTRA_TEXT)
+                        ?: intent.getStringExtra(Intent.EXTRA_PROCESS_TEXT)
+                } else null
+            }
+            else -> null
+        }
+        if (text.isNullOrBlank()) return null
+        pendingShareText = text
+        // Flutter 引擎可能尚未 ready（冷启动）——Dart 侧通过
+        // getPendingShareText 拉取；引擎 ready 时即时推送。
+        try {
+            channel?.invokeMethod("sharedText", mapOf("text" to text))
+        } catch (e: Exception) { /* 引擎未就绪：Dart 稍后拉取 */ }
+        return text
+    }
+    /** Dart 侧主动拉取冷启动时的分享文本（一次性消费）。 */
+    private fun consumePendingShareText(): String? {
+        val t = pendingShareText
+        pendingShareText = null
+        return t
+    }
     // ---------- 包检测 ----------
     private fun isAppInstalled(pkg: String): Boolean = try {
         packageManager.getPackageInfo(pkg, 0) != null

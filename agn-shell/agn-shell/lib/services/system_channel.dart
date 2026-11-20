@@ -130,8 +130,32 @@ class SystemChannel {
       await _safe(() =>
           _ch.invokeMethod<bool>('requestPermission', name)) ??
       false;
-
   /// 跳转系统应用详情页
   static Future<void> openAppDetails() =>
       _safe(() => _ch.invokeMethod('openAppDetails'));
+
+  // ───── v1.4.34 审计 M1：系统分享接入（ACTION_SEND / PROCESS_TEXT） ─────
+
+  /// 拉取冷启动时的分享文本（一次性消费；null = 无分享 / 通道不可用）。
+  static Future<String?> getPendingShareText() =>
+      _safe(() => _ch.invokeMethod<String>('getPendingShareText'));
+
+  /// 订阅热启动分享文本事件（onNewIntent → sharedText）。
+  /// 返回取消订阅函数。插件缺失环境（测试/桌面）安全 no-op。
+  static void Function() listenSharedText(void Function(String text) onText) {
+    void handler(MethodCall call) {
+      if (call.method == 'sharedText') {
+        final m = call.arguments;
+        final text = m is Map ? (m['text']?.toString() ?? '') : '';
+        if (text.isNotEmpty) onText(text);
+      }
+    }
+    _ch.setMethodCallHandler((call) async {
+      handler(call);
+      return null;
+    });
+    return () {
+      _ch.setMethodCallHandler(null);
+    };
+  }
 }
