@@ -14,6 +14,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
@@ -64,6 +65,10 @@ class ApiExtras {
     root.get('/api/message-favorites', _listMessageFavorites);
     root.post('/api/message-favorites', _addMessageFavorite);
     root.delete('/api/message-favorites/<id>', _deleteMessageFavorite);
+    // v1.4.34 审计 C5：工作区变更追踪（文件 hash 快照 + 变更对比）。
+    root.post('/api/workspace/snapshot', _takeWorkspaceSnapshot);
+    root.get('/api/workspace/changes', _workspaceChangesSinceSnapshot);
+    root.get('/api/workspace/snapshots', _listWorkspaceSnapshots);
     root.get('/api/providers/presets', _getPresets);
     root.get('/api/models/capabilities', _getCapabilities);
     root.post('/api/models/capabilities', _setCapabilities);
@@ -986,5 +991,157 @@ class ApiExtras {
     }
     store.markDirty();
     return _json({'ok': true});
+  }
+
+  // ================= v1.4.34 审计 C5：工作区变更追踪 =================
+
+  /// 工作区根（与 llm.dart workspaceDir 同源：绑定目录优先，回退默认）。
+  String get _wsRoot {
+    final bp = ((store.config['workspace'] ?? const {})['bind_path'] ?? '')
+        .toString();
+    if (bp.isNotEmpty && Directory(bp).existsSync()) return bp;
+    return '${store.dataDir}/workspace';
+  }
+
+  /// 遍历工作区文件 → {相对路径: md5}（只记文件，跳过目录；上限 5000 文件）。
+  Map<String, String> _scanWorkspaceHashes() {
+    final out = <String, String>{};
+    final root = Directory(_wsRoot);
+    if (!root.existsSync()) return out;
+    var count = 0;
+    // 用 listSync 递归（工作区为用户数据，量级可控；快照端点为手动触发）。
+    for (final e in root.listSync(recursive: true)) {
+      if (count >= 5000) break;
+      if (e is! File) continue;
+      final rel = e.path.substring(root.path.length + 1);
+      try {
+        final bytes = e.readAsBytesSync();
+        out[rel] = _md5Hex(bytes);
+        count++;
+      } catch (_) {
+        // 单文件读取失败（权限/并发删除）→ 跳过，不中断快照
+      }
+    }
+    return out;
+  }
+
+  String _md5Hex(List<int> bytes) {
+    final digest = crypto.md5.convert(bytes);
+    return digest.toString();
+  }
+
+  /// 快照持久化（config.extras.workspace_snapshots：时间序，上限 20 份）。
+  List<Map<String, dynamic>> _snapshots() {
+    final e = store.config['extras'];
+    if (e is! Map || e['workspace_snapshots'] is! List) {
+      return const <Map<String, dynamic>>[];
+    }
+    return (e['workspace_snapshots'] as List)
+        .whereType<Map>()
+        .map((m) => Map<String, dynamic>.from(m))
+        .toList();
+  }
+
+  Future<Response> _takeWorkspaceSnapshot(Request req) async {
+    final hashes = _scanWorkspaceHashes();
+    final snap = <String, dynamic>{
+      'id': 'ws-${DateTime.now().millisecondsSinceEpoch}',
+      'taken_at': DateTime.now().toIso8601String(),
+      'file_count': hashes.length,
+      'hashes': hashes,
+    };
+    final list = _snapshots().toList()..add(snap);
+    while (list.length > 20) {
+      list.removeAt(0);
+    }
+    final e = store.config['extras'] is Map
+        ? Map<String, dynamic>.from(store.config['extras'] as Map)
+        : <String, dynamic>{};
+    e['workspace_snapshots'] = list;
+    store.config['extras'] = e;
+    store.markDirty();
+    return _json({
+      'ok': true,
+      'snapshot': {
+        'id': snap['id'],
+        'taken_at': snap['taken_at'],
+        'file_count': snap['file_count'],
+      },
+    });
+  }
+
+  Future<Response> _listWorkspaceSnapshots(Request req) async {
+    final list = _snapshots()
+        .map((s) => {
+              'id': s['id'],
+              'taken_at': s['taken_at'],
+              'file_count': s['file_count'],
+            })
+        .toList();
+    return _json({'ok': true, 'count': list.length, 'snapshots': list});
+  }
+
+  /// 与指定快照（缺 id = 最新一份）对比：added / modified / removed 三组。
+  /// 无快照 → 如实空结果 + has_snapshot=false（不报错）。
+  Future<Response> _workspaceChangesSinceSnapshot(Request req) async {
+    final snaps = _snapshots();
+    final q = req.url.queryParameters;
+    final wanted = (q['id'] ?? '').toString();
+    Map<String, dynamic>? snap;
+    if (wanted.isNotEmpty) {
+      snap = snaps
+          .where((s) => (s['id'] ?? '').toString() == wanted)
+          .cast<Map<String, dynamic>?>()
+          .firstOrNull;
+    } else if (snaps.isNotEmpty) {
+      snap = snaps.last;
+    }
+    if (snap == null) {
+      return _json({
+        'ok': true,
+        'has_snapshot': false,
+        'snapshot_id': '',
+        'added': const <String>[],
+        'modified': const <String>[],
+        'removed': const <String>[],
+        'unchanged': 0,
+      });
+    }
+    final old = (snap['hashes'] is Map)
+        ? (snap['hashes'] as Map)
+            .map((k, v) => MapEntry(k.toString(), v.toString()))
+        : const <String, String>{};
+    final now = _scanWorkspaceHashes();
+    final added = <String>[];
+    final modified = <String>[];
+    final removed = <String>[];
+    var unchanged = 0;
+    now.forEach((path, hash) {
+      final oldHash = old[path];
+      if (oldHash == null) {
+        added.add(path);
+      } else if (oldHash != hash) {
+        modified.add(path);
+      } else {
+        unchanged++;
+      }
+    });
+    old.forEach((path, _) {
+      if (!now.containsKey(path)) removed.add(path);
+    });
+    // 大小写排序，输出稳定
+    added.sort();
+    modified.sort();
+    removed.sort();
+    return _json({
+      'ok': true,
+      'has_snapshot': true,
+      'snapshot_id': snap['id'],
+      'snapshot_taken_at': snap['taken_at'],
+      'added': added,
+      'modified': modified,
+      'removed': removed,
+      'unchanged': unchanged,
+    });
   }
 }

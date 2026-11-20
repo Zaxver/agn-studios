@@ -86,6 +86,75 @@ TavernCard _sampleCard() => TavernCard(
     );
 
 void main() {
+  // ───── v1.4.34 审计 N1：ST V3（chara_card_v3）assets 支持 ─────
+  group('TavernCard V3（审计 N1）', () {
+    test('V1. V3 卡解析：根级 assets 提取 + 回写 round-trip', () {
+      final v3 = <String, dynamic>{
+        'spec': 'chara_card_v3',
+        'spec_version': '3.0',
+        'data': <String, dynamic>{
+          'name': 'V3 角色',
+          'description': 'v3 描述',
+          'personality': 'v3 性格',
+          'first_mes': 'v3 开场',
+          'assets': <String, dynamic>{
+            'avatar': <String, dynamic>{
+              'id': 'avatar',
+              'type': 'icon',
+              'uri': 'data:image/png;base64,AAAA',
+              'name': '头像',
+              'ext': 'png',
+            },
+            'background': <String, dynamic>{
+              'id': 'background',
+              'type': 'background',
+              'uri': 'asset://background.png',
+              'name': '背景图',
+              'ext': 'png',
+            },
+          },
+        },
+        'assets': <String, dynamic>{
+          'avatar': <String, dynamic>{
+            'id': 'avatar',
+            'type': 'icon',
+            'uri': 'data:image/png;base64,AAAA',
+            'name': '头像',
+            'ext': 'png',
+          },
+          'background': <String, dynamic>{
+            'id': 'background',
+            'type': 'background',
+            'uri': 'asset://background.png',
+            'name': '背景图',
+            'ext': 'png',
+          },
+        },
+      };
+      final card = TavernCard.fromJson(v3);
+      // 根级 assets 提取
+      expect(card.spec, 'chara_card_v3');
+      expect(card.assets.length, 2);
+      expect((card.assets['avatar'] as Map)['type'], 'icon');
+      expect((card.assets['background'] as Map)['uri'], 'asset://background.png');
+      // data 内同名 assets 不丢（dataExtras 保留）
+      expect(card.dataExtras.containsKey('assets'), isTrue);
+      // round-trip：根级 assets 回写
+      final decoded = jsonDecode(card.toJsonString()) as Map<String, dynamic>;
+      expect(decoded['spec'], 'chara_card_v3');
+      final outAssets = decoded['assets'] as Map;
+      expect(outAssets.length, 2);
+      expect((outAssets['avatar'] as Map)['id'], 'avatar');
+    });
+
+    test('V2. V2 卡零回归：无 assets 字段 → 空 Map + 输出不含 assets 键', () {
+      final card = _sampleCard(); // V2 样例
+      expect(card.assets, isEmpty);
+      final decoded = jsonDecode(card.toJsonString()) as Map<String, dynamic>;
+      expect(decoded.containsKey('assets'), isFalse);
+    });
+  });
+
   group('TavernCard JSON', () {
     test('1. V2 JSON round-trip 保留全部字段与未知字段', () {
       final card = _sampleCard();

@@ -495,9 +495,11 @@ class LlmService {
   }
 
   /// v1.4.0：提示词变量替换（rikkahub 同款占位符，前端 env 快照提供动态值）
+  /// v1.4.34 审计 J2：自定义变量——agent.custom_vars（Map<String, String>），
+  /// 用户可配任意 {{key}}；内置变量优先（自定义不覆盖内置）。
   String resolveVars(String text, {String? model}) {
     final env = clientEnv;
-    return text
+    var out = text
         .replaceAll('{{cur_date}}', _now())
         .replaceAll('{{model_id}}', model ?? '')
         .replaceAll('{{model_name}}', model ?? '')
@@ -509,6 +511,18 @@ class LlmService {
         .replaceAll('{{nickname}}', (env['nickname'] ?? 'user').toString())
         .replaceAll('{{user}}', (env['nickname'] ?? 'user').toString())
         .replaceAll('{{char}}', (env['char'] ?? 'assistant').toString());
+    // v1.4.34 J2：自定义变量（agent.custom_vars）——不覆盖内置（已替换的
+    // 文本不会再出现内置占位符，自定义仅处理剩余 {{key}}）。
+    final custom = _cfgMap(store.config['agent'])['custom_vars'];
+    if (custom is Map) {
+      custom.forEach((k, v) {
+        final key = k.toString();
+        if (key.isNotEmpty) {
+          out = out.replaceAll('{{$key}}', v?.toString() ?? '');
+        }
+      });
+    }
+    return out;
   }
 
   /// 组装 system 提示词（v1.4.0 注入链，每段可开关）：
@@ -983,6 +997,30 @@ String relevantMemories(String? query) {
     // （表现为消息不刷新、工具调用卡片被"吞掉"）。
     if (convId.isEmpty) {
       convId = (store.createConversation('')['id'] ?? '') as String;
+    }
+    // v1.4.34 审计 L8：长文本粘贴自动转文件（阈值 agent.paste_to_file_chars，
+    // 默认 0 = 关闭；>0 时 content 超阈值 → 落 workspace/paste/ 文件 + 正文替换
+    // 为摘要引用 + 附件名加入 attachments，模型仍可读全文）。
+    if (!skipUserTurn && content.length > 0) {
+      final agent0 = _cfgMap(store.config['agent']);
+      final threshold =
+          ((agent0['paste_to_file_chars'] ?? 0) as num).toInt();
+      if (threshold > 0 && content.length > threshold) {
+        try {
+          final pasteDir = Directory('$workspaceDir/paste');
+          if (!pasteDir.existsSync()) pasteDir.createSync(recursive: true);
+          final ts = DateTime.now().millisecondsSinceEpoch;
+          final fileName = 'paste-$ts.txt';
+          File('${pasteDir.path}/$fileName').writeAsStringSync(content);
+          attachments = [...attachments, fileName];
+          content = '[用户粘贴了 ${content.length} 字的长文本，已存为附件 '
+              '$fileName（模型可通过附件读取全文）]';
+          store.log('info', 'llm', '长文本粘贴转文件：$fileName'
+              '（${content.length} 字超阈值 $threshold）');
+        } catch (_) {
+          // 转文件失败 → 原文直发（不因磁盘问题丢用户输入）
+        }
+      }
     }
     // v1.4.2：用户消息在请求开始即落库（幂等）；v1.4.5：重发时跳过
     if (!skipUserTurn) {

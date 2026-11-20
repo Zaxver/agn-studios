@@ -48,10 +48,12 @@ class TavernCard {
     this.specVersion = '2.0',
     Map<String, dynamic>? dataExtras,
     Map<String, dynamic>? rootExtras,
+    Map<String, dynamic>? assets,
   })  : alternateGreetings = alternateGreetings ?? <String>[],
         tags = tags ?? <String>[],
         dataExtras = dataExtras ?? <String, dynamic>{},
-        rootExtras = rootExtras ?? <String, dynamic>{};
+        rootExtras = rootExtras ?? <String, dynamic>{},
+        assets = assets ?? <String, dynamic>{};
 
   String name;
   String description;
@@ -69,9 +71,13 @@ class TavernCard {
 
   /// Tavern `data` 下的未知字段（含互转快照 `agn`），toJson 原样回写，不丢信息。
   Map<String, dynamic> dataExtras;
-
   /// Tavern 根级未知字段，toJson 原样回写。
   Map<String, dynamic> rootExtras;
+  /// v1.4.34 审计 N1（ST V3 chara_card_v3）：根级 assets 映射。
+  /// V3 spec 把头像/背景图等二进制资源放根级 `assets`（{id, type, uri, name, ext}），
+  /// 与卡 JSON 一起引用。此处保存解析出的条目（uri 为 data: URL 或相对引用），
+  /// V2 卡无此层 → 恒空 Map，行为零回归。
+  Map<String, dynamic> assets;
 
   static const Set<String> _knownDataKeys = <String>{
     'name',
@@ -133,6 +139,15 @@ class TavernCard {
         }
       });
     }
+    // v1.4.34 审计 N1：chara_card_v3 根级 assets（头像/背景图资源映射）。
+    // V3 卡 `{spec: 'chara_card_v3', data: {...}, assets: {...}}`；V2/V1 无 →
+    // 保持空 Map，既有行为零回归。assets 不入 rootExtras（toJson 独立回写）。
+    final rawAssets = json['assets'];
+    if (rawAssets is Map) {
+      rawAssets.forEach((k, v) {
+        card.assets[k.toString()] = v;
+      });
+    }
     return card;
   }
 
@@ -158,6 +173,8 @@ class TavernCard {
       'spec': spec,
       'spec_version': specVersion,
       'data': data,
+      // v1.4.34 审计 N1：V3 assets 原样回写（V2 空时省略，不改变 V2 输出结构）。
+      if (assets.isNotEmpty) 'assets': assets,
     };
   }
 
