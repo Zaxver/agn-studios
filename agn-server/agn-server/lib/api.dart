@@ -71,6 +71,45 @@ class Api {
     // 此前缺后端 REST 面：其他客户端（WebUI/脚本）无法查看或切换分支。
     // GET /branches：返回该消息全部快照（id/content/时间/来源标签）。
     // POST /branches/select：切换到指定快照（原内容入快照列表，可切回）。
+    // v1.4.34 审计 L2（RikkaHub ConversationFork）：会话分叉——从指定消息
+    // （含该消息）fork 出新会话，只保留截断后的消息前缀，原会话不动。
+    // 附件引用一并复制（文件本体共享，不重复占空间）。
+    r.post('/conversations/<id>/fork', (req, id) async {
+      final c = store.convById(id);
+      if (c == null) return _json({'error': 'not found'}, 404);
+      final body = await _body(req);
+      final upTo = (body['up_to_msg_id'] ?? '').toString();
+      final msgs = (c['messages'] as List)
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList();
+      if (upTo.isEmpty) {
+        return _json({'error': 'up_to_msg_id is required'}, 400);
+      }
+      final idx = msgs.indexWhere((m) => (m['id'] ?? '') == upTo);
+      if (idx < 0) {
+        return _json({'error': 'message not found: $upTo'}, 404);
+      }
+      // 复制会话骨架 + 截断消息前缀（0..idx 含端点）
+      final forked = <String, dynamic>{
+        ...Map<String, dynamic>.from(c),
+        'id': 'c-${DateTime.now().millisecondsSinceEpoch}',
+        'title': '${(c['title'] ?? '会话').toString()}（分叉）',
+        'createdAt': DateTime.now().toIso8601String(),
+        'updatedAt': DateTime.now().toIso8601String(),
+        'messages': msgs.sublist(0, idx + 1),
+        // 分叉会话不带 branch_snapshots 顶层残留（消息内快照保留）
+      };
+      forked.remove('branch_snapshots');
+      store.conversations.add(forked);
+      store.markDirty();
+      return _json({
+        'ok': true,
+        'forked_id': forked['id'],
+        'kept_messages': idx + 1,
+        'title': forked['title'],
+      });
+    });
     r.get('/conversations/<id>/messages/<mid>/branches', (req, id, mid) {
       final c = store.convById(id);
       if (c == null) return _json({'error': 'not found'}, 404);

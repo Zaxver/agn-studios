@@ -558,9 +558,23 @@ class LlmService {
     }
     // v1.4.25 §3-A8#60：Lorebook / 世界书——只把命中当前输入的条目注入，
     // 支持 Tavern V2 character_book 与前端保存的 tavern_card 快照。
+    // v1.4.34 审计 N2（ST 注入位置 5 档）：条目级 position 分档注入——
+    //   system_before / system_after（默认，历史行为）/ chat_top / chat_bottom
+    //   / at_depth N（第 N 条消息后插入，role 可配 user/assistant/system）。
+    // 未声明 position 的历史条目 → 全部走 system_after（零回归）。
     if (persona != null) {
-      final lb = _lorebookFor(persona, userQuery ?? '');
-      if (lb.isNotEmpty) parts.add(lb);
+      final lb = _lorebookHits(persona, userQuery ?? '');
+      if (lb.systemBefore.isNotEmpty) {
+        parts.insert(0, lb.systemBefore.join('\n'));
+      }
+      // system_after（默认档）：保持旧版标题头格式，历史条目输出逐字一致（零回归）。
+      if (lb.systemAfter.isNotEmpty) {
+        parts.add('【世界书 / Lorebook】以下是与当前输入相关的设定，请自然遵循：\n'
+            '${lb.systemAfter.join('\n')}');
+      }
+      _pendingLorebookSystem = lb; // 消息组装阶段消费 chat_top/bottom/at_depth
+    } else {
+      _pendingLorebookSystem = null;
     }
     // 5. 用户人设提示词
     if (on('user_profile_enabled') &&
@@ -1464,12 +1478,18 @@ String relevantMemories(String? query) {
       content = _applyOutputFilters(content, userInputRules,
           placement: 'user_input_prompt');
     }
-    final msgs = <Map<String, dynamic>>[
-      if (buildSystem(persona: persona, userQuery: content, model: model).isNotEmpty)
-        {
-          'role': 'system',
-          'content': buildSystem(persona: persona, userQuery: content, model: model)
-        },
+    // v1.4.34 审计 N2：世界书 chat_top / chat_bottom / at_depth 三档注入。
+    // 语义对齐 SillyTavern：以 [历史消息 + 当前用户输入] 为 chat 基准序列——
+    //   chat_top  → chat 序列头（摘要与历史之前）；
+    //   chat_bottom → chat 序列尾（当前输入之后、followUp 之前）；
+    //   at_depth d → 从 chat 末尾数第 d 条消息之后（d=0 即最末端），
+    //     role 可配 user/assistant/system（默认 system）；超界夹逼到头。
+    // 未命中任何分档条目时 msgs 结构与旧版逐字一致（零回归）。
+    final sysPrompt =
+        buildSystem(persona: persona, userQuery: content, model: model);
+    final lb = _pendingLorebookSystem;
+    _pendingLorebookSystem = null; // 单次消费，防跨请求泄漏
+    final chat = <Map<String, dynamic>>[
       ...history.map((h) => h['attachments'] == null
           ? {'role': h['role'], 'content': h['content']}
           : {
@@ -1478,6 +1498,30 @@ String relevantMemories(String? query) {
                   (h['attachments'] as List).map((e) => e.toString()).toList())
             }),
       {'role': 'user', 'content': _userContent(content, searchCtx, attachments)},
+    ];
+    // at_depth：插入点索引 = chat.length - depth（同点按条目序排列）。
+    final depthMap = <int, List<Map<String, dynamic>>>{};
+    for (final d in (lb?.atDepth ?? const <Map<String, dynamic>>[])) {
+      final idx = chat.length - ((d['depth'] as num?) ?? 0).toInt();
+      depthMap
+          .putIfAbsent(idx < 0 ? 0 : idx, () => <Map<String, dynamic>>[])
+          .add({
+        'role': (d['role'] ?? 'system').toString(),
+        'content': (d['content'] ?? '').toString(),
+      });
+    }
+    final chatOut = <Map<String, dynamic>>[];
+    for (var i = 0; i <= chat.length; i++) {
+      if (depthMap.containsKey(i)) chatOut.addAll(depthMap[i]!);
+      if (i < chat.length) chatOut.add(chat[i]);
+    }
+    final msgs = <Map<String, dynamic>>[
+      if (sysPrompt.isNotEmpty) {'role': 'system', 'content': sysPrompt},
+      ...(lb?.chatTop ?? const <String>[])
+          .map((c) => {'role': 'system', 'content': c}),
+      ...chatOut,
+      ...(lb?.chatBottom ?? const <String>[])
+          .map((c) => {'role': 'system', 'content': c}),
       ...?followUpMessages,
     ];
 
@@ -4076,11 +4120,69 @@ String relevantMemories(String? query) {
     });
     await _autoTitle(convId, content);
     await _maybeAutoSummary(convId);
+    // v1.4.34 审计 L5（RikkaHub Suggestion）：建议追问——回复完成后生成 3 条
+    // 建议问题，经 suggestions 事件下发（前端渲染一键插入）。
+    // agent.suggestions.enabled !== true → 严格 no-op，零回归。
+    // 生成失败 / 未配 Key → 静默跳过（不阻塞主流程，不伪造建议）。
+    if (!cancelled && outReply.trim().isNotEmpty) {
+      final sug = _cfgMap(store.config['agent'])['suggestions'];
+      if (sug is Map && sug['enabled'] == true) {
+        unawaited(_emitSuggestions(convId, outReply, onEvent)
+            .catchError((_) {}));
+      }
+    }
   }
+
+  /// v1.4.34 审计 L5：生成 3 条建议追问（task_models.fast 专用模型，
+  /// 失败静默——绝不伪造）。事件：{type:'suggestions', convId, items:[...]}。
+  Future<void> _emitSuggestions(
+      String convId, String reply, void Function(Map<String, dynamic>) onEvent) async {
+    final agent = _cfgMap(store.config['agent']);
+    final taskModels = resolveTaskModels(
+        _cfgMap(agent['task_models']),
+        (agent['title_model'] ?? 'auto').toString());
+    final fastModel = (taskModels['fast'] ?? 'auto').toString();
+    final model = fastModel == 'auto' ? '' : fastModel;
+    final prompt = '以下是 AI 助手的回复：\n\n${reply.length > 2000 ? reply.substring(0, 2000) : reply}'
+        '\n\n请生成 3 条用户可能想追问的问题（每条不超过 20 字）。'
+        '只输出 3 行问题，不要编号、不要解释、不要引号。';
+    try {
+      final out = model.isEmpty
+          ? await _llmTextNoModel(prompt)
+          : await _llmText(prompt, model);
+      final lines = (out ?? '')
+          .split('\n')
+          .map((l) => l.trim().replaceAll(RegExp(r'^[0-9]+[.、)\s]+'), ''))
+          .where((l) => l.isNotEmpty && l.length <= 40)
+          .take(3)
+          .toList();
+      if (lines.isEmpty) return;
+      onEvent({
+        'type': 'suggestions',
+        'conversation_id': convId,
+        'items': lines,
+      });
+    } catch (_) {
+      // 建议 生成失败 → 静默（不阻塞、不伪造）
+    }
+  }
+
+  /// v1.4.34 L5：走默认模型链（未配 fast 专用模型时）。
+  Future<String?> _llmTextNoModel(String prompt) async {
+    for (final m in store.models) {
+      if (m['on'] != false) {
+        return _llmText(prompt, (m['id'] ?? '').toString());
+      }
+    }
+    return null;
+  }
+  _LorebookHits? _pendingLorebookSystem;
 
   /// v1.4.25：从角色卡解析 Lorebook 命中条目（关键词 / constant），
   /// 只注入与当前用户输入相关的设定，最多 8 条 / 4000 字。
-  String _lorebookFor(Map<String, dynamic> persona, String userQuery) {
+  /// v1.4.34 N2：条目级 position 分档（未声明 → system_after，历史行为零回归）。
+  _LorebookHits _lorebookHits(Map<String, dynamic> persona, String userQuery) {
+    final hits = _LorebookHits();
     dynamic raw = persona['character_book'] ?? persona['lorebook'];
     final tc = persona['tavern_card'];
     if (raw == null && tc is Map) {
@@ -4094,11 +4196,11 @@ String relevantMemories(String? query) {
     } else if (raw is List) {
       entries = raw;
     } else {
-      return '';
+      return hits;
     }
     final q = userQuery.toLowerCase();
-    final hits = <String>[];
     var chars = 0;
+    var count = 0;
     for (final e in entries) {
       if (e is! Map || e['enabled'] == false) continue;
       final keys = e['keys'];
@@ -4116,13 +4218,34 @@ String relevantMemories(String? query) {
       final content = (e['content'] ?? '').toString();
       if (content.isEmpty) continue;
       if (chars + content.length > 4000) break;
-      hits.add(content);
+      // v1.4.34 N2：position 分档（未声明 = system_after，历史行为）。
+      final pos = (e['position'] ?? 'system_after').toString();
+      switch (pos) {
+        case 'system_before':
+          hits.systemBefore.add(content);
+          break;
+        case 'chat_top':
+          hits.chatTop.add(content);
+          break;
+        case 'chat_bottom':
+          hits.chatBottom.add(content);
+          break;
+        case 'at_depth':
+          hits.atDepth.add({
+            'depth': ((e['depth'] ?? 0) as num).toInt(),
+            'role': (e['role'] ?? 'system').toString(),
+            'content': content,
+          });
+          break;
+        case 'system_after':
+        default:
+          hits.systemAfter.add(content);
+          break;
+      }
       chars += content.length;
-      if (hits.length >= 8) break;
+      if (++count >= 8) break;
     }
-    if (hits.isEmpty) return '';
-    return '【世界书 / Lorebook】以下是与当前输入相关的设定，请自然遵循：\n'
-        '${hits.join('\n')}';
+    return hits;
   }
 
   List<Map<String, dynamic>> _outputRegexRules() {
@@ -4330,4 +4453,15 @@ class _UpstreamError implements Exception {
       {this.partial = '', this.thinking, this.parts = const []});
   @override
   String toString() => message;
+}
+
+/// v1.4.34 审计 N2：世界书命中分档结果。
+/// position：system_before/system_after/chat_top/chat_bottom/at_depth。
+class _LorebookHits {
+  final List<String> systemBefore = [];
+  final List<String> systemAfter = [];
+  final List<String> chatTop = [];
+  final List<String> chatBottom = [];
+  // at_depth：{depth, role, content}
+  final List<Map<String, dynamic>> atDepth = [];
 }
