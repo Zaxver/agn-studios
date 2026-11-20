@@ -54,6 +54,16 @@ class ApiExtras {
     root.delete('/api/triggers/<id>', _deleteTrigger);
     root.get('/api/quick-phrases', _getQuickPhrases);
     root.post('/api/quick-phrases', _setQuickPhrases);
+    // v1.4.34 审计 A4：自定义价格表 + 按模型成本报表。
+    // 价格表为用户自填（config.extras.model_prices，per-1M-token USD），
+    // 绝不伪造厂商价格；未配置的模型如实标注 unknown。
+    root.get('/api/usage/prices', _getUsagePrices);
+    root.post('/api/usage/prices', _setUsagePrices);
+    root.get('/api/usage/cost', _getUsageCost);
+    // v1.4.34 审计 L3：消息级收藏夹（跨会话收藏任意消息 + 备注）。
+    root.get('/api/message-favorites', _listMessageFavorites);
+    root.post('/api/message-favorites', _addMessageFavorite);
+    root.delete('/api/message-favorites/<id>', _deleteMessageFavorite);
     root.get('/api/providers/presets', _getPresets);
     root.get('/api/models/capabilities', _getCapabilities);
     root.post('/api/models/capabilities', _setCapabilities);
@@ -198,7 +208,8 @@ class ApiExtras {
     }
     final prompt = '把下面的内容翻译成$target（源语言：$source）。'
         '只输出译文本身，不要解释、不要加引号、不要附加语种说明。\n\n$text';
-    final out = await _callLlmText(prompt, 4096);
+    // v1.4.34 审计 A3：翻译走 agent.task_models.translate 专用模型（未配置回落默认）。
+    final out = await _callLlmText(prompt, 4096, task: 'translate');
     if (out == null || out.trim().isEmpty) {
       return _json({
         'ok': false,
@@ -216,11 +227,21 @@ class ApiExtras {
 
   /// 复用 provider_spec 的协议适配，向默认模型发一次非流式补全。
   /// 找不到模型 / 提供商 / Key 或上游失败时返回 null（绝不伪造）。
-  Future<String?> _callLlmText(String prompt, int maxTokens) async {
+  /// v1.4.34 审计 A3：支持 task 路由——taskModels(task) 命中专用模型时优先用之，
+  /// 否则回落 selected_model → 首个启用模型（既有行为逐字不变）。
+  Future<String?> _callLlmText(String prompt, int maxTokens,
+      {String task = ''}) async {
     final general = _map(store.config['general']);
     final agent = _map(store.config['agent']);
     var model = (general['selected_model'] ?? agent['selected_model'] ?? '')
         .toString();
+    if (task.isNotEmpty) {
+      final tm = resolveTaskModels(_map(agent['task_models']), model);
+      final dedicated = tm[task]?.toString() ?? '';
+      if (dedicated.isNotEmpty && dedicated != 'auto') {
+        model = dedicated;
+      }
+    }
     if (model.isEmpty) {
       for (final m in store.models) {
         if (m['on'] != false) {
@@ -783,5 +804,187 @@ class ApiExtras {
       'error': doc.error,
       'visible': doc.toVisibleText(),
     });
+  }
+
+  // ================= v1.4.34 审计 A4：价格表 + 成本报表 =================
+
+  /// 价格表存 config.extras.model_prices：
+  /// { '<model-id>': {'prompt': 2.5, 'completion': 10.0} }（USD / 1M tokens）。
+  /// 用户自填；G7 原则——绝不内置伪造的厂商价格。
+  Map<String, dynamic> _modelPrices() {
+    final e = store.config['extras'];
+    if (e is! Map || e['model_prices'] is! Map) return <String, dynamic>{};
+    return Map<String, dynamic>.from(e['model_prices'] as Map);
+  }
+
+  Future<Response> _getUsagePrices(Request req) async =>
+      _json({'ok': true, 'prices': _modelPrices()});
+
+  Future<Response> _setUsagePrices(Request req) async {
+    final body = await _body(req);
+    final prices = body['prices'];
+    if (prices is! Map) {
+      return _json({'error': 'prices (Map) is required'}, 400);
+    }
+    // 逐条校验：数值必须 ≥ 0（容错字符串数字）。
+    final clean = <String, dynamic>{};
+    for (final entry in prices.entries) {
+      final k = entry.key.toString();
+      if (k.isEmpty) continue;
+      final v = entry.value;
+      if (v is Map) {
+        final p = _numOrNegative(v['prompt']);
+        final c = _numOrNegative(v['completion']);
+        if (p == null || p < 0 || c == null || c < 0) {
+          return _json({'error': 'invalid price for model "$k"'}, 400);
+        }
+        clean[k] = {'prompt': p, 'completion': c};
+      } else if (v is num || v is String) {
+        final p = _numOrNegative(v);
+        if (p == null || p < 0) {
+          return _json({'error': 'invalid price for model "$k"'}, 400);
+        }
+        clean[k] = {'prompt': p, 'completion': p};
+      }
+    }
+    final e = store.config['extras'] is Map
+        ? Map<String, dynamic>.from(store.config['extras'] as Map)
+        : <String, dynamic>{};
+    e['model_prices'] = clean;
+    store.config['extras'] = e;
+    store.markDirty();
+    return _json({'ok': true, 'prices': clean});
+  }
+
+  double? _numOrNegative(Object? v) =>
+      v is num ? v.toDouble() : double.tryParse(v?.toString() ?? '');
+
+  /// 按模型成本报表：stats.per_model 聚合 × 价格表换算。
+  /// - 无 per_model 数据 → 空表 + total 0（不报错，未用过自然没有）。
+  /// - 未配置价格的模型 → price_known=false，cost 如实为 null。
+  Future<Response> _getUsageCost(Request req) async {
+    final prices = _modelPrices();
+    final perModel = store.stats['per_model'];
+    final rows = <Map<String, dynamic>>[];
+    var totalCost = 0.0;
+    var knownCount = 0;
+    if (perModel is Map) {
+      perModel.forEach((model, v) {
+        if (v is! Map) return;
+        final prompt = (((v['prompt'] ?? 0) as num).toInt());
+        final completion = (((v['completion'] ?? 0) as num).toInt());
+        final price = prices[model.toString()];
+        double? cost;
+        var known = false;
+        if (price is Map) {
+          final p = _numOrNegative(price['prompt']) ?? 0;
+          final c = _numOrNegative(price['completion']) ?? 0;
+          cost = prompt / 1e6 * p + completion / 1e6 * c;
+          known = true;
+          totalCost += cost;
+          knownCount++;
+        }
+        rows.add(<String, dynamic>{
+          'model': model.toString(),
+          'prompt_tokens': prompt,
+          'completion_tokens': completion,
+          'requests': (((v['requests'] ?? 0) as num).toInt()),
+          'price_known': known,
+          'cost_usd': cost,
+        });
+      });
+    }
+    rows.sort((a, b) =>
+        ((b['prompt_tokens'] as int) + (b['completion_tokens'] as int))
+            .compareTo((a['prompt_tokens'] as int) + (a['completion_tokens'] as int)));
+    return _json({
+      'ok': true,
+      'total_cost_usd': totalCost,
+      'priced_models': knownCount,
+      'total_models': rows.length,
+      'rows': rows,
+    });
+  }
+
+  // ================= v1.4.34 审计 L3：消息级收藏夹 =================
+
+  Future<Response> _listMessageFavorites(Request req) async {
+    final q = req.url.queryParameters;
+    var list = store.messageFavorites.toList();
+    // 可选过滤：conv_id（按会话）/ role（user/assistant）。
+    final convFilter = (q['conv_id'] ?? '').toString();
+    if (convFilter.isNotEmpty) {
+      list = list
+          .where((f) => (f['convId'] ?? '').toString() == convFilter)
+          .toList();
+    }
+    final roleFilter = (q['role'] ?? '').toString();
+    if (roleFilter.isNotEmpty) {
+      list = list
+          .where((f) => (f['role'] ?? '').toString() == roleFilter)
+          .toList();
+    }
+    return _json({'ok': true, 'count': list.length, 'favorites': list});
+  }
+
+  Future<Response> _addMessageFavorite(Request req) async {
+    final body = await _body(req);
+    final convId = (body['conv_id'] ?? body['convId'] ?? '').toString();
+    final msgId = (body['msg_id'] ?? body['msgId'] ?? '').toString();
+    if (convId.isEmpty || msgId.isEmpty) {
+      return _json({'error': 'conv_id and msg_id are required'}, 400);
+    }
+    // 会话与消息必须真实存在（防伪造收藏指向空引用）。
+    final conv = store.conversations
+        .where((c) => (c['id'] ?? '').toString() == convId)
+        .firstOrNull;
+    if (conv == null) {
+      return _json({'error': 'conversation not found: $convId'}, 404);
+    }
+    final msgs = (conv['messages'] as List?) ?? const [];
+    Map<String, dynamic>? msg;
+    for (final m in msgs) {
+      if (m is Map && (m['id'] ?? '').toString() == msgId) {
+        msg = Map<String, dynamic>.from(m);
+        break;
+      }
+    }
+    if (msg == null) {
+      return _json({'error': 'message not found: $msgId'}, 404);
+    }
+    // 幂等：同 conv+msg 已收藏 → 返回既有条目（不重复插入）。
+    final existed = store.messageFavorites
+        .where((f) =>
+            (f['convId'] ?? '').toString() == convId &&
+            (f['msgId'] ?? '').toString() == msgId)
+        .firstOrNull;
+    if (existed != null) {
+      return _json({'ok': true, 'already': true, 'favorite': existed});
+    }
+    final fav = <String, dynamic>{
+      'id': 'fav-${DateTime.now().millisecondsSinceEpoch}',
+      'convId': convId,
+      'msgId': msgId,
+      'convTitle': (conv['title'] ?? '').toString(),
+      'role': (msg['role'] ?? '').toString(),
+      'content': (msg['content'] ?? '').toString(),
+      'note': (body['note'] ?? '').toString(),
+      'savedAt': DateTime.now().toIso8601String(),
+    };
+    store.messageFavorites.add(fav);
+    store.markDirty();
+    return _json({'ok': true, 'already': false, 'favorite': fav});
+  }
+
+  Future<Response> _deleteMessageFavorite(Request req) async {
+    final id = req.url.pathSegments.last;
+    final before = store.messageFavorites.length;
+    store.messageFavorites.removeWhere(
+        (f) => (f['id'] ?? '').toString() == id);
+    if (store.messageFavorites.length == before) {
+      return _json({'error': 'favorite not found: $id'}, 404);
+    }
+    store.markDirty();
+    return _json({'ok': true});
   }
 }

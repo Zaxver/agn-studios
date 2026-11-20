@@ -51,6 +51,8 @@ class Store {
   final List<Map<String, dynamic>> debugLogs = [];
   /// v1.4.0：手动注入提示词分类（{id, name, content, enabled}）
   List<Map<String, dynamic>> injects = [];
+  /// v1.4.34 审计 L3：消息级收藏夹（{id, convId, msgId, role, content, note, savedAt}）
+  List<Map<String, dynamic>> messageFavorites = [];
   /// v1.4.0：IP 限流状态（prov → 解除时间戳 ms）。检测到按 IP 限流时，
   /// 该提供商所有 Key 自动冷却到解除时间，期间不发请求。
   final Map<String, int> ipLimitedUntil = {};
@@ -218,6 +220,8 @@ class Store {
     memories = (j['memories'] as List).cast<Map<String, dynamic>>();
     skills = (j['skills'] as List).cast<Map<String, dynamic>>();
     injects = ((j['injects'] as List?) ?? const []).cast<Map<String, dynamic>>();
+    messageFavorites = ((j['message_favorites'] as List?) ?? const [])
+        .cast<Map<String, dynamic>>();
     recycled = (j['recycled'] ?? 0) as int;
     stats = (j['stats'] ?? stats) as Map<String, dynamic>;
     usageLog
@@ -331,6 +335,7 @@ class Store {
         'memories': memories,
         'skills': skills,
         'injects': injects,
+        'message_favorites': messageFavorites,
         'recycled': recycled,
         'stats': stats,
         'usage_log': usageLog,
@@ -487,16 +492,41 @@ class Store {
   }
 
   // ================= 统计 =================
-  void addUsage(int prompt, int completion) {
+  void addUsage(int prompt, int completion, {String model = ''}) {
     stats['total_prompt_tokens'] = (stats['total_prompt_tokens'] as int) + prompt;
     stats['total_completion_tokens'] =
         (stats['total_completion_tokens'] as int) + completion;
     stats['total_tokens'] = (stats['total_tokens'] as int) + prompt + completion;
     stats['total_requests'] = (stats['total_requests'] as int) + 1;
     stats['successful_requests'] = (stats['successful_requests'] as int) + 1;
+    // v1.4.34 审计 A4：按模型聚合 token（模型级成本报表的数据基础）。
+    if (model.isNotEmpty) {
+      final perModel =
+          stats.putIfAbsent('per_model', () => <String, dynamic>{});
+      if (perModel is Map) {
+        final m = perModel.putIfAbsent(
+            model,
+            () => <String, dynamic>{
+                  'prompt': 0,
+                  'completion': 0,
+                  'requests': 0,
+                });
+        if (m is Map) {
+          m['prompt'] = (((m['prompt'] ?? 0) as num).toInt()) + prompt;
+          m['completion'] = (((m['completion'] ?? 0) as num).toInt()) + completion;
+          m['requests'] = (((m['requests'] ?? 0) as num).toInt()) + 1;
+        }
+      }
+    }
     // v1.4.2：小时桶统计（小时桶统计，24 滑动桶）
     _hourlyBucket(true, completion);
-    usageLog.add({'t': _now(), 'p': prompt, 'c': completion});
+    usageLog.add({
+      't': _now(),
+      'p': prompt,
+      'c': completion,
+      // v1.4.34 审计 A4：逐条记录模型名（空串 = 上游未识别，兼容既有数据）。
+      if (model.isNotEmpty) 'm': model,
+    });
     if (usageLog.length > 5000) {
       usageLog.removeRange(0, usageLog.length - 5000);
     }

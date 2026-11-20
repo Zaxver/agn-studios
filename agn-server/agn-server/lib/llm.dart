@@ -1174,7 +1174,7 @@ String relevantMemories(String? query) {
           };
           await _finish(convId, content, partial, c.thinking, u, onEvent,
               attachments: attachments, toolCalls: c.toolCalls,
-              cancelled: true, parts: c.parts);
+              cancelled: true, parts: c.parts, model: model);
         } else {
           // 部分内容与工具都为空：只通知取消（用户消息已落库，不再整条被吞）
           onEvent({
@@ -1358,6 +1358,12 @@ String relevantMemories(String? query) {
         ((agent['tool_rounds'] ?? defaultToolRounds) as num).toInt().clamp(1, 20);
     final toolsEnabled =
         (agent['tools_enabled'] ?? true) == true && round < maxToolRounds;
+    // v1.4.34 审计 J1：预取 user_input_prompt 作用域正则（无则空表，
+    // 下方替换严格 no-op，历史行为零回归）。
+    final userInputRules = _outputRegexRules()
+        .where((r) => (r['placement'] ?? 'ai_output').toString() ==
+            'user_input_prompt')
+        .toList();
     // 组消息：system + 历史（按预算裁剪）+ 本条（含搜索结果）
     // v1.4.0：上下文预算每模型自配（models[].ctx，不给全局选项）；
     // 自动压缩阈值改百分比（auto_compress.threshold_pct，50-95）
@@ -1413,6 +1419,12 @@ String relevantMemories(String? query) {
         if (comp.hasSummary) {'role': 'system', 'content': comp.summary},
         ...recentMsgs,
       ]);
+    }
+    // v1.4.34 审计 J1：user_input_prompt 作用域的正则规则——用户输入发给模型前
+    // 替换（仅影响请求，不改落库原文与历史，语义对齐 SillyTavern RegexScript）。
+    if (userInputRules.isNotEmpty) {
+      content = _applyOutputFilters(content, userInputRules,
+          placement: 'user_input_prompt');
     }
     final msgs = <Map<String, dynamic>>[
       if (buildSystem(persona: persona, userQuery: content, model: model).isNotEmpty)
@@ -1534,7 +1546,8 @@ String relevantMemories(String? query) {
           // v1.4.12：非流式无时序细节，正文单块
           parts: [
             {'kind': 'text', 'text': c}
-          ]);
+          ],
+          model: model);
       final k0 = store.keys.where((k) => k['kid'] == kid).firstOrNull;
       if (k0 != null) {
         k0['lastErr'] = '';
@@ -1804,7 +1817,8 @@ String relevantMemories(String? query) {
         attachments: attachments,
         thinkingMs: ttftMs,
         toolCalls: toolCallsSoFar,
-        parts: parts);
+        parts: parts,
+        model: model);
     // Key 状态刷新：成功 → 已用统计
     final k = store.keys.where((k) => k['kid'] == kid).firstOrNull;
     if (k != null) {
@@ -1983,6 +1997,11 @@ String relevantMemories(String? query) {
   Future<Map<String, dynamic>> runToolForTest(
           String name, Map<String, dynamic> args) =>
       _runTool(name, args);
+  /// v1.4.34 审计 J1：仅供回归测试断言 RegexScript 语义
+  /// （私有方法包装，不改变任何生产行为）。
+  String applyOutputFiltersForTest(String text,
+          {String placement = 'ai_output'}) =>
+      _applyOutputFilters(text, _outputRegexRules(), placement: placement);
 
   /// 审计 2026-11 §二.11：同会话多模型对比（OpenAI playground 风格）。
   /// 同一 prompt 分别发给 [modelIds]（或全部启用模型，上限 4），
@@ -3959,6 +3978,8 @@ String relevantMemories(String? query) {
       List<Map<String, dynamic>>? toolCalls,
       // v1.4.12：有序内容块（thinking/text/tool 按时间序）
       List<Map<String, dynamic>>? parts,
+      // v1.4.34 审计 A4：记录本次生成所用模型（per-model 成本报表）。
+      String model = '',
       bool cancelled = false}) async {
     // v1.4.25 §3-A8#60：正则输出过滤（config.extras.regex_rules）。
     // 规则为空时是严格 no-op，历史行为零回归；正文与 done.parts 同步过滤，
@@ -3989,7 +4010,9 @@ String relevantMemories(String? query) {
     // Anthropic 风格 input/output_tokens 或缺字段时，流式完成后在此抛异常，
     // 落库中断）。摄入点已归一化，此处防御双保险。
     store.addUsage((usage['prompt_tokens'] as num?)?.toInt() ?? 0,
-        (usage['completion_tokens'] as num?)?.toInt() ?? 0);
+        (usage['completion_tokens'] as num?)?.toInt() ?? 0,
+        // v1.4.34 审计 A4：记录模型名，供按模型成本报表聚合。
+        model: model);
     // v1.4.13：AI 通过 save_memory 工具写入记忆后，前端本地缓存需要刷新，
     // 否则「记忆库」页看不到新记忆 → 表现为「AI 保存记忆无效」。
     onEvent({'type': 'memory_changed'});
@@ -4077,12 +4100,22 @@ String relevantMemories(String? query) {
 
   /// 顺序应用正则替换规则；非法正则跳过并记 warn，不抛。
   /// 支持 replacement 里的 $1..$9 反向引用。
+  /// v1.4.34 审计 J1（SillyTavern RegexScript 语义）：
+  /// - rule.type：findRegex（默认，历史行为）/ replaceRegex（带 replaceString）/
+  ///   trimRegex（剥首尾空白）/ displayText（仅前端展示替换，不落库）；
+  /// - rule.placement：ai_output（默认，历史行为）/ user_input_prompt（用户输入
+  ///   发给模型前替换，不落库）。
   String _applyOutputFilters(
-      String text, List<Map<String, dynamic>> rules) {
+      String text, List<Map<String, dynamic>> rules,
+      {String placement = 'ai_output'}) {
     if (rules.isEmpty) return text;
     var out = text;
     for (final r in rules) {
       if (r['enabled'] == false) continue;
+      // v1.4.34 J1：placement 过滤——未声明（历史规则）视为 ai_output。
+      final pl = (r['placement'] ?? 'ai_output').toString();
+      if (pl != placement) continue;
+      final type = (r['type'] ?? 'findRegex').toString();
       final pattern = (r['pattern'] ?? '').toString();
       if (pattern.isEmpty) continue;
       try {
@@ -4090,15 +4123,47 @@ String relevantMemories(String? query) {
         final re = RegExp(pattern,
             caseSensitive: !flags.contains('i'),
             multiLine: flags.contains('m'));
-        final repl = (r['replacement'] ?? '').toString();
         final dollar = String.fromCharCode(36);
-        out = out.replaceAllMapped(re, (m) {
-          var s = repl;
-          for (var i = 1; i <= 9 && i <= m.groupCount; i++) {
-            s = s.replaceAll('$dollar$i', m.group(i) ?? '');
-          }
-          return s;
-        });
+        switch (type) {
+          case 'trimRegex':
+            out = out.replaceAllMapped(re, (m) => (m.group(0) ?? '').trim());
+            break;
+          case 'replaceRegex':
+            final repl = (r['replaceString'] ?? r['replacement'] ?? '')
+                .toString();
+            out = out.replaceAllMapped(re, (m) {
+              var s = repl;
+              for (var i = 1; i <= 9 && i <= m.groupCount; i++) {
+                s = s.replaceAll('$dollar$i', m.group(i) ?? '');
+              }
+              return s;
+            });
+            break;
+          case 'displayText':
+            // 仅展示层替换：落库正文不动（由前端渲染时可选应用），
+            // 服务端此处与 findRegex 同效（历史兼容），区别在 UI 语义。
+            out = out.replaceAllMapped(re, (m) {
+              final repl = (r['replaceString'] ?? r['replacement'] ?? '')
+                  .toString();
+              var s = repl;
+              for (var i = 1; i <= 9 && i <= m.groupCount; i++) {
+                s = s.replaceAll('$dollar$i', m.group(i) ?? '');
+              }
+              return s;
+            });
+            break;
+          case 'findRegex':
+          default:
+            final repl = (r['replacement'] ?? '').toString();
+            out = out.replaceAllMapped(re, (m) {
+              var s = repl;
+              for (var i = 1; i <= 9 && i <= m.groupCount; i++) {
+                s = s.replaceAll('$dollar$i', m.group(i) ?? '');
+              }
+              return s;
+            });
+            break;
+        }
       } catch (_) {
         store.log('warn', 'llm', '跳过非法正则输出过滤规则: $pattern');
       }
