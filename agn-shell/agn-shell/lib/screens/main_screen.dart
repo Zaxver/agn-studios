@@ -14,11 +14,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:photo_manager/photo_manager.dart';
 import '../models/agn_models.dart';
 import '../services/agn_api.dart';
 import '../services/agn_theme.dart';
 import '../services/brand.dart';
+import '../services/conversation_png.dart';
 // v1.4.33 P0-2/3/5：统一桥接分发（原生设备通道 / 浏览器 Agent / 既有 system）。
 import '../services/bridge_dispatch.dart' show BridgeDispatcher;
 import '../services/system_channel.dart';
@@ -4505,6 +4507,15 @@ class _MainScreenState extends State<MainScreen> {
               Text(tr('归档'), style: TextStyle(fontSize: 13, color: AppC.fg)),
             ])),
         PopupMenuItem(
+            value: 'exportPng',
+            height: 42,
+            child: Row(children: [
+              Icon(Icons.image_outlined, size: 16, color: AppC.fg),
+              SizedBox(width: 10),
+              Text(tr('导出图片'),
+                  style: TextStyle(fontSize: 13, color: AppC.fg)),
+            ])),
+        PopupMenuItem(
             value: 'branch',
             height: 42,
             child: Row(children: [
@@ -4532,6 +4543,26 @@ class _MainScreenState extends State<MainScreen> {
             _conversations[_conversations.indexOf(c)] = c.copyWith(group: '归档');
           });
           _snack(tr('已归档（侧滑栏列表已隐藏）'));
+          break;
+        case 'exportPng':
+          // v1.4.34 审计 L4：会话导出 PNG 长图。
+          try {
+            final full = await widget.api.getConversation(c.id);
+            final png = await exportConversationPng(
+                title: c.title, messages: full.messages);
+            final stamp = DateTime.now();
+            final name =
+                'agn-${stamp.month}${stamp.day}-${stamp.hour}${stamp.minute}${stamp.second}.png';
+            final dir = await getApplicationDocumentsDirectory();
+            final path = await savePngFile(png, '${dir.path}/$name');
+            if (!mounted) return;
+            _snack(png.notes.isEmpty
+                ? trParams('已导出图片：{p0}', {'p0': path})
+                : trParams('已导出（{p0}）：{p1}', {'p0': png.notes.first, 'p1': path}));
+          } catch (e) {
+            if (!mounted) return;
+            _snack(trParams('导出失败: {p0}', {'p0': e}));
+          }
           break;
         case 'branch':
           try {

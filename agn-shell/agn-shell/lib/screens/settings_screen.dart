@@ -2334,11 +2334,43 @@ class _SkillsPageState extends State<_SkillsPage>
   }
 
   /// 本地文件 → 解析 → 确认入库
+    /// v1.4.34 审计 O1：本地文件加载——.zip 走三路导入端点（全量 .md 扫描），
+  /// 其余（.md/.json/.txt）保持既有单文件解析路径（零回归）。
   Future<void> _loadFromFile() async {
     try {
       final f = await FilePicker.pickFile(
-          type: FileType.custom, allowedExtensions: ['md', 'json', 'txt']);
+          type: FileType.custom, allowedExtensions: ['md', 'json', 'txt', 'zip']);
       if (f == null || !mounted) return;
+      if (f.path!.toLowerCase().endsWith('.zip')) {
+        final bytes = await File(f.path!).readAsBytes();
+        setState(() => _busy = true);
+        try {
+          final zipB64 = base64Encode(bytes);
+          final preview = await widget.api.importSkills(zipBase64: zipB64, dryRun: true);
+          setState(() => _busy = false);
+          if (!mounted) return;
+          await _confirmImportPreview(preview, () async {
+            setState(() => _busy = true);
+            try {
+              final done = await widget.api.importSkills(zipBase64: zipB64);
+              setState(() => _busy = false);
+              if (!mounted) return;
+              _afterImport(done);
+            } catch (e) {
+              if (mounted) {
+                setState(() => _busy = false);
+                TopToast.show(context, trParams('导入失败: {p0}', {'p0': e}), error: true);
+              }
+            }
+          });
+        } catch (e) {
+          if (mounted) {
+            setState(() => _busy = false);
+            TopToast.show(context, trParams('导入失败: {p0}', {'p0': e}), error: true);
+          }
+        }
+        return;
+      }
       final raw = await File(f.path!).readAsString();
       await _confirmAndInstall(raw, f.name, 'file');
     } catch (e) {
@@ -2371,6 +2403,36 @@ class _SkillsPageState extends State<_SkillsPage>
       ),
     );
     if (url == null || url.isEmpty || !mounted) return;
+    // v1.4.34 审计 O1：GitHub 仓库 URL（github.com/owner/repo）→ 走三路
+    // 导入端点（tar.gz 下载 + 语义路径过滤），单文件直链保持原路径。
+    if (url.contains('github.com/') && !url.toLowerCase().endsWith('.md')) {
+      setState(() => _busy = true);
+      try {
+        final preview = await widget.api.importSkills(githubUrl: url, dryRun: true);
+        setState(() => _busy = false);
+        if (!mounted) return;
+        await _confirmImportPreview(preview, () async {
+          setState(() => _busy = true);
+          try {
+            final done = await widget.api.importSkills(githubUrl: url);
+            setState(() => _busy = false);
+            if (!mounted) return;
+            _afterImport(done);
+          } catch (e) {
+            if (mounted) {
+              setState(() => _busy = false);
+              TopToast.show(context, trParams('导入失败: {p0}', {'p0': e}), error: true);
+            }
+          }
+        });
+      } catch (e) {
+        if (mounted) {
+          setState(() => _busy = false);
+          TopToast.show(context, trParams('导入失败: {p0}', {'p0': e}), error: true);
+        }
+      }
+      return;
+    }
     setState(() => _busy = true);
     try {
       final req = await HttpClient().getUrl(Uri.parse(url));
@@ -2387,6 +2449,73 @@ class _SkillsPageState extends State<_SkillsPage>
         TopToast.show(context, trParams('下载失败: {p0}', {'p0': e}));
       }
     }
+  }
+
+  /// v1.4.34 审计 O1：dry_run 预览确认框——展示将导入的技能列表，
+  /// 用户确认后执行 [onConfirm]（真正入库）。
+  Future<void> _confirmImportPreview(
+      Map<String, dynamic> preview, Future<void> Function() onConfirm) async {
+    final ok = preview['ok'] == true;
+    if (!ok) {
+      if (mounted) {
+        TopToast.show(
+            context,
+            trParams('导入失败: {p0}',
+                {'p0': (preview['error'] ?? '未知错误').toString()}),
+            error: true);
+      }
+      return;
+    }
+    final imported = (preview['imported'] as List? ?? [])
+        .map((e) => e is Map ? e : <String, dynamic>{})
+        .toList();
+    final skipped = (preview['skipped'] as num?)?.toInt() ?? 0;
+    final sb = StringBuffer();
+    sb.writeln(trParams('将导入 {p0} 个技能：', {'p0': imported.length}));
+    for (final s in imported.take(8)) {
+      final name = (s['name'] ?? '').toString();
+      final path = (s['path'] ?? '').toString();
+      sb.writeln('· $name（$path）');
+    }
+    if (imported.length > 8) {
+      sb.writeln(trParams('… 等 {p0} 个', {'p0': imported.length}));
+    }
+    if (skipped > 0) {
+      sb.writeln(trParams('跳过 {p0} 个（空或损坏）', {'p0': skipped}));
+    }
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppC.card,
+        title: Text(tr('确认导入技能'), style: TextStyle(fontSize: 15)),
+        content: SizedBox(
+          width: 320,
+          child: SingleChildScrollView(
+            child: Text(sb.toString(),
+                style: const TextStyle(fontSize: 12, height: 1.6)),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false), child: Text(tr('取消'))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(tr('导入'),
+                  style: TextStyle(color: Brand.primary))),
+        ],
+      ),
+    );
+    if (go == true) {
+      await onConfirm();
+    }
+  }
+
+  /// v1.4.34 审计 O1：导入完成 toast + 刷新技能列表。
+  void _afterImport(Map<String, dynamic> done) {
+    final saved = (done['saved'] as num?)?.toInt() ?? 0;
+    TopToast.show(
+        context, trParams('已导入 {p0} 个技能（默认关闭，请手动开启）', {'p0': saved}));
+    _reload();
   }
 
   /// 解析技能文件并弹确认框（预填名字/描述/正文，可改后入库）

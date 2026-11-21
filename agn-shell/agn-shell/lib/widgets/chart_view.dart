@@ -1,0 +1,379 @@
+// v1.4.34 审计 L9（前端侧）：把后端 chart_display 工具输出的
+// ```chart fenced JSON 块渲染为真图表（bar / pie / line）。
+// 遵循 mermaid_view.dart 先例：纯 Dart 解析 + Flutter CustomPainter 自绘，
+// 不引入 fl_chart 等重依赖；JSON 损坏 / 类型未知 / 数据为空时
+// 如实回退源码视图并标注原因，绝不冒充渲染成功。
+library;
+
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+
+/// 解析结果：chart JSON 的结构化投影（纯函数，供测试直接调用）。
+class ChartSpec {
+  const ChartSpec({
+    required this.type,
+    required this.title,
+    required this.labels,
+    required this.values,
+    this.note,
+    this.invalidPoints = const <String>[],
+  });
+
+  final String type; // 'bar' | 'pie' | 'line'
+  final String title;
+  final List<String> labels;
+  final List<double> values;
+  final String? note;
+  final List<String> invalidPoints;
+}
+
+/// 解析 ```chart 块内 JSON：type 白名单外按 null 处理（回退源码视图，
+/// 不擅自改类型渲染——与后端「未配置不得改变行为」原则一致）。
+/// data 条目缺 label / value 非数字时跳过该条并记入 invalidPoints；
+/// 全部无效 → 数据为空 → 回退。
+ChartSpec? parseChartSpec(String code) {
+  final trimmed = code.trim();
+  if (trimmed.isEmpty) return null;
+  final dynamic decoded;
+  try {
+    decoded = jsonDecode(trimmed);
+  } catch (_) {
+    return null;
+  }
+  if (decoded is! Map) return null;
+  final type = decoded['type'];
+  if (type is! String) return null;
+  final t = type.trim().toLowerCase();
+  if (t != 'bar' && t != 'pie' && t != 'line') return null;
+  final title = decoded['title'];
+  final data = decoded['data'];
+  if (data is! List) return null;
+  final labels = <String>[];
+  final values = <double>[];
+  final invalid = <String>[];
+  for (var i = 0; i < data.length; i++) {
+    final e = data[i];
+    if (e is! Map) {
+      invalid.add('第${i + 1}条非对象');
+      continue;
+    }
+    final label = e['label'];
+    final v = e['value'];
+    if (label is! String || label.trim().isEmpty) {
+      invalid.add('第${i + 1}条缺 label');
+      continue;
+    }
+    if (v is num) {
+      labels.add(label.trim());
+      values.add(v.toDouble());
+    } else if (v is String) {
+      final parsed = double.tryParse(v.trim());
+      if (parsed == null) {
+        invalid.add('第${i + 1}条「$label」的 value 非数字');
+        continue;
+      }
+      labels.add(label.trim());
+      values.add(parsed);
+    } else {
+      invalid.add('第${i + 1}条「$label」的 value 非数字');
+    }
+  }
+  if (labels.isEmpty) return null;
+  final note = decoded['note'];
+  return ChartSpec(
+    type: t,
+    title: title is String ? title.trim() : '',
+    labels: labels,
+    values: values,
+    note: note is String ? note : null,
+    invalidPoints: invalid,
+  );
+}
+
+/// chart 块渲染入口：解析成功 → 卡片 + CustomPainter 图表 + 注记；
+/// 解析失败 / 数据为空 → 源码视图（附失败原因标注，方便排查）。
+class ChartView extends StatelessWidget {
+  const ChartView({super.key, required this.code, this.height = 240});
+
+  final String code;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final spec = parseChartSpec(code);
+    if (spec == null) {
+      return Container(
+        key: const Key('chart_source_fallback'),
+        width: double.infinity,
+        margin: const EdgeInsets.symmetric(vertical: 6),
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF6F8FA),
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: const Color(0xFFDDDDDD)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text('图表（无法渲染，显示源码）',
+                style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+            const SizedBox(height: 4),
+            Text(code,
+                style: const TextStyle(
+                    fontSize: 12, fontFamily: 'monospace')),
+          ],
+        ),
+      );
+    }
+    return Container(
+      key: const Key('chart_card'),
+      width: double.infinity,
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFDFEFF),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFD8E0E8)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (spec.title.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Text(spec.title,
+                  style: const TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w600)),
+            ),
+          SizedBox(
+            key: const Key('chart_canvas'),
+            width: double.infinity,
+            height: height,
+            child: CustomPaint(
+              painter: _ChartPainter(spec: spec),
+            ),
+          ),
+          if (spec.note != null || spec.invalidPoints.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            if (spec.note != null)
+              Text('注：${spec.note}',
+                  style: TextStyle(fontSize: 11, color: Colors.orange.shade800)),
+            for (final p in spec.invalidPoints)
+              Text('未绘制：$p',
+                  style: TextStyle(fontSize: 11, color: Colors.orange.shade800)),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 三型共通调色板（bar / line / pie 扇区按序取色，超出循环）。
+const List<Color> _kChartPalette = <Color>[
+  Color(0xFF1976D2),
+  Color(0xFF388E3C),
+  Color(0xFFF57C00),
+  Color(0xFF7B1FA2),
+  Color(0xFF0097A7),
+  Color(0xFFC2185B),
+  Color(0xFF5D4037),
+  Color(0xFF455A64),
+];
+
+class _ChartPainter extends CustomPainter {
+  _ChartPainter({required this.spec});
+
+  final ChartSpec spec;
+
+  // paint 时记录画布尺寸（_drawLabel 夹紧用）。
+  late Size canvasSize;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvasSize = size;
+    switch (spec.type) {
+      case 'pie':
+        _paintPie(canvas, size);
+        break;
+      case 'line':
+        _paintLine(canvas, size);
+        break;
+      default:
+        _paintBar(canvas, size);
+    }
+  }
+
+  void _paintBar(Canvas canvas, Size size) {
+    const leftPad = 8.0;
+    const topPad = 8.0;
+    const labelZone = 42.0; // 底部 label + 数值留白
+    final w = size.width - leftPad * 2;
+    final h = size.height - topPad - labelZone;
+    if (w <= 0 || h <= 0) return;
+    final maxV = spec.values.reduce((a, b) => a > b ? a : b);
+    final minV = spec.values.reduce((a, b) => a < b ? a : b);
+    // 全零 / 全负也按比例画（maxV==minV 时用单位高度）。
+    final span = maxV > 0
+        ? maxV
+        : (minV < 0 ? -minV : 1.0);
+    final n = spec.values.length;
+    final slot = w / n;
+    final barW = slot * 0.6;
+    for (var i = 0; i < n; i++) {
+      final v = spec.values[i];
+      final barH = (v.abs() / span) * h;
+      final x = leftPad + slot * i + (slot - barW) / 2;
+      final y = topPad + h - barH;
+      final paint = Paint()..color = _kChartPalette[i % _kChartPalette.length];
+      final rect = Rect.fromLTWH(x, y, barW, barH);
+      canvas.drawRRect(
+          RRect.fromRectAndRadius(rect, const Radius.circular(2)), paint);
+      _drawValue(canvas, _fmt(v), Offset(x + barW / 2, y - 14));
+      _drawLabel(canvas, spec.labels[i], leftPad + slot * (i + 0.5), topPad + h + 8);
+    }
+  }
+
+  void _paintLine(Canvas canvas, Size size) {
+    const leftPad = 16.0;
+    const topPad = 8.0;
+    const labelZone = 42.0;
+    final w = size.width - leftPad * 2;
+    final h = size.height - topPad - labelZone;
+    if (w <= 0 || h <= 0) return;
+    final n = spec.values.length;
+    if (n < 2) {
+      // 单点画不出折线：退化为散点 + label。
+      if (n == 1) {
+        _drawDot(canvas, Offset(w / 2 + leftPad, h / 2 + topPad));
+        _drawLabel(canvas, spec.labels[0], w / 2 + leftPad, topPad + h + 8);
+        _drawValue(canvas, _fmt(spec.values[0]), Offset(w / 2 + leftPad, h / 2 + topPad - 14));
+      }
+      return;
+    }
+    var maxV = spec.values[0];
+    var minV = spec.values[0];
+    for (final v in spec.values) {
+      if (v > maxV) maxV = v;
+      if (v < minV) minV = v;
+    }
+    if (maxV == minV) {
+      // 全平：给 ±1 的虚拟区间避免除零。
+      maxV = minV + 1;
+      minV = minV - 1;
+    }
+    final span = maxV - minV;
+    final dx = w / (n - 1);
+    final path = Path();
+    final pts = <Offset>[];
+    for (var i = 0; i < n; i++) {
+      final x = leftPad + dx * i;
+      final y = topPad + h - ((spec.values[i] - minV) / span) * h;
+      pts.add(Offset(x, y));
+      if (i == 0) {
+        path.moveTo(x, y);
+      } else {
+        path.lineTo(x, y);
+      }
+    }
+    canvas.drawPath(
+        path,
+        Paint()
+          ..color = _kChartPalette[0]
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2);
+    for (var i = 0; i < n; i++) {
+      _drawDot(canvas, pts[i]);
+      // label 密集时隔点绘制，避免重叠（n>8 时隔 2 点）。
+      final step = n > 8 ? 2 : 1;
+      if (i % step == 0) {
+        _drawLabel(canvas, spec.labels[i], pts[i].dx, topPad + h + 8);
+      }
+    }
+  }
+
+  void _paintPie(Canvas canvas, Size size) {
+    // 右侧图例区 40% 宽；饼图取短边直径，左对齐。
+    final legendW = size.width * 0.4;
+    final d = size.shortestSide * 0.9;
+    final cx = (size.width - legendW) / 2;
+    final cy = size.height / 2;
+    final total = spec.values.fold<double>(0, (a, b) => a + b);
+    if (total <= 0) {
+      // 负值饼图无意义：回退文本由上层（ChartView parse 阶段不拦，
+      // 这里如实画不出）——画空饼 + 说明。
+      _drawLabel(canvas, '非正值无法绘制扇区', cx, cy);
+      return;
+    }
+    var startAngle = -90.0 * 3.141592653589793 / 180;
+    const gap = 0.02; // 扇区间细缝
+    for (var i = 0; i < spec.values.length; i++) {
+      final sweep = (spec.values[i] / total) * 2 * 3.141592653589793;
+      final rect = Rect.fromCircle(center: Offset(cx, cy), radius: d / 2);
+      canvas.drawArc(
+          rect, startAngle + gap / 2, sweep - gap, true,
+          Paint()..color = _kChartPalette[i % _kChartPalette.length]);
+      startAngle += sweep;
+    }
+    // 图例：色块 + label + 数值 + 百分比。
+    var ly = cy - (spec.values.length * 16.0) / 2;
+    for (var i = 0; i < spec.values.length; i++) {
+      final x = size.width - legendW + 4;
+      canvas.drawRect(
+          Rect.fromLTWH(x, ly + 3, 8, 8),
+          Paint()..color = _kChartPalette[i % _kChartPalette.length]);
+      final pct = ((spec.values[i] / total) * 100).toStringAsFixed(0);
+      _drawLabel(
+          canvas,
+          '${spec.labels[i]} ${_fmt(spec.values[i])} ($pct%)',
+          x + 14, ly);
+      ly += 16.0;
+    }
+  }
+
+  // ── 文本/圆点辅助：painter 内无 TextPainter 缓存（一次性绘制，可接受）──
+
+  void _drawLabel(Canvas canvas, String s, double cx, double top) {
+    if (s.isEmpty) return;
+    final tp = TextPainter(
+      text: TextSpan(
+          text: s,
+          style: const TextStyle(fontSize: 10, color: Color(0xFF444444))),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    // 超出画布时中心夹紧，避免右边溢出。
+    var x = cx - tp.width / 2;
+    if (x + tp.width > canvasSize.width - 2) {
+      x = canvasSize.width - tp.width - 2;
+    }
+    if (x < 2) x = 2;
+    tp.paint(canvas, Offset(x, top));
+  }
+
+  void _drawValue(Canvas canvas, String s, Offset center) {
+    final tp = TextPainter(
+      text: TextSpan(
+          text: s,
+          style: const TextStyle(
+              fontSize: 10, color: Color(0xFF666666))),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(canvas, Offset(center.dx - tp.width / 2, center.dy));
+  }
+
+  void _drawDot(Canvas canvas, Offset c) {
+    canvas.drawCircle(c, 3,
+        Paint()..color = _kChartPalette[0].withValues(alpha: 0.85));
+  }
+
+  @override
+  bool shouldRepaint(covariant _ChartPainter oldDelegate) =>
+      oldDelegate.spec != spec;
+
+  static String _fmt(double v) {
+    if (v == v.truncateToDouble()) return v.truncate().toString();
+    return v.toStringAsFixed(2);
+  }
+}

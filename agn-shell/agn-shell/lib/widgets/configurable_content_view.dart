@@ -7,6 +7,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../services/render_config.dart';
+import 'chart_view.dart';
 import 'mermaid_view.dart';
 
 const double _kBaseFontSize = 14.0;
@@ -166,6 +167,14 @@ class ConfigurableContentView extends StatelessWidget {
         height: 240,
       );
     }
+    // v1.4.34 审计 L9：chart 块（后端 chart_display 工具输出）真渲染。
+    if (block.lang == 'chart') {
+      return ChartView(
+        key: alloc.chartKey(),
+        code: block.content,
+        height: 240,
+      );
+    }
     final showLineNumbers = config.codeLineNumbers;
     final collapsible = shouldCollapseCode(block.content, config);
     return _CodeBlock(
@@ -224,6 +233,7 @@ class _KeyAlloc {
   int _lineNumbers = 0;
   int _expand = 0;
   int _mermaid = 0;
+  int _chart = 0;
   int _latex = 0;
   int _link = 0;
 
@@ -233,6 +243,7 @@ class _KeyAlloc {
   Key lineNumbersKey() => _next('code_line_numbers', _lineNumbers++);
   Key expandKey() => _next('code_expand', _expand++);
   Key mermaidKey() => _next('mermaid_view', _mermaid++);
+  Key chartKey() => _next('chart_view', _chart++);
   Key latexKey() => _next('latex', _latex++);
   Key linkKey() => _next('link_tap', _link++);
 

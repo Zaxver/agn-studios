@@ -1979,7 +1979,6 @@ class AgnApi {
     _ensure();
     await _http('DELETE', '/api/skills/$name', null);
   }
-
   /// 技能开关（PATCH /api/skills/<name> 真实持久化）
   Future<bool> toggleSkill(String name, bool enabled) async {
     _ensure();
@@ -1990,6 +1989,28 @@ class AgnApi {
       return false;
     }
   }
+
+  /// v1.4.34 审计 O1：技能三路导入（POST /api/skills/import）——
+  /// github_url（GitHub 仓库 tar.gz） / zip_base64（本地 ZIP）/ markdown（单文本）。
+  /// dryRun=true 时仅预览不入库；返回 {ok, imported, skills, saved}。
+  Future<Map<String, dynamic>> importSkills({
+    String? githubUrl,
+    String? zipBase64,
+    String? markdown,
+    bool dryRun = false,
+  }) async {
+    _ensure();
+    final body = <String, dynamic>{
+      if (githubUrl != null) 'github_url': githubUrl,
+      if (zipBase64 != null) 'zip_base64': zipBase64,
+      if (markdown != null) 'markdown': markdown,
+      'dry_run': dryRun,
+    };
+    final d = await _http('POST', '/api/skills/import', body);
+    if (d is Map<String, dynamic>) return d;
+    throw 'import 返回异常: $d';
+  }
+
 
   // ===================== 内置插件（v1.4.11） =====================
 
