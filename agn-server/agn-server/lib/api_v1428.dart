@@ -24,6 +24,7 @@ import 'http_proxy.dart'
         shouldBypassProxy;
 import 'llm.dart' show LlmService;
 // v1.4.34 审计 G1/G2：媒体生成服务（图像/视频生成 provider）。
+import 'media_ffmpeg.dart' show MediaFfmpegService;
 import 'media_generation.dart' show MediaGenService;
 import 'memory_graph.dart' show MemoryGraph;
 import 'models_dev_catalog.dart'
@@ -57,6 +58,12 @@ class ApiV1428 {
   /// v1.4.34 审计 G1/G2：媒体生成服务（惰性初始化，进程内存态）。
   MediaGenService? _mediaGen;
   MediaGenService get mediaGen => _mediaGen ??= MediaGenService(store);
+  /// v1.4.34 审计 B6：FFmpeg 服务（惰性初始化，进程内存态）。
+  MediaFfmpegService? _ffmpeg;
+  MediaFfmpegService get ffmpeg => _ffmpeg ??= MediaFfmpegService(
+        store,
+        workspaceDir.isNotEmpty ? workspaceDir : '${store.dataDir}/workspace',
+      );
   void register(Router root) {
     // —— Rust QR 真二维码（P2-10）——
     root.get('/api/qr/matrix', _qrMatrix);
@@ -100,6 +107,8 @@ class ApiV1428 {
     // —— v1.4.34 审计 G1/G2：媒体生成（图像/视频 provider）——
     root.post('/api/mediagen/image', _mediagenImage);
     root.post('/api/mediagen/video', _mediagenVideo);
+    // —— v1.4.34 审计 B6：FFmpeg 音视频处理——
+    root.post('/api/media/ffmpeg', _mediaFfmpeg);
   }
 
   // ---------------- 工具测试器真实试跑（P2-12）----------------
@@ -160,6 +169,38 @@ class ApiV1428 {
       prompt: prompt,
       model: body['model']?.toString(),
       providerName: body['provider']?.toString(),
+    );
+    return _json(r);
+  }
+
+  /// POST /api/media/ffmpeg —— B6 FFmpeg 音视频处理。
+  /// 任务预设：probe / extract_audio / convert / thumbnail / concat；
+  /// 结构化参数直传 argv，运行时发现二进制，未安装时如实报错。
+  Future<Response> _mediaFfmpeg(Request req) async {
+    final body = await _body(req);
+    final task = (body['task'] ?? '').toString().trim();
+    if (task.isEmpty) {
+      return _json(
+          <String, dynamic>{'ok': false, 'error': 'task is required'}, 400);
+    }
+    final r = await ffmpeg.run(
+      task: task,
+      input: body['input']?.toString(),
+      output: body['output']?.toString(),
+      videoCodec: body['video_codec']?.toString(),
+      audioCodec: body['audio_codec']?.toString(),
+      format: body['format']?.toString(),
+      scale: body['scale']?.toString(),
+      ss: body['ss']?.toString(),
+      to: body['to']?.toString(),
+      crf: body['crf']?.toString(),
+      fps: body['fps']?.toString(),
+      time: body['time']?.toString(),
+      inputs: body['inputs'] is List
+          ? (body['inputs'] as List).map((e) => e.toString()).toList()
+          : null,
+      timeoutSec:
+          body['timeout_sec'] is num ? (body['timeout_sec'] as num).toInt() : 300,
     );
     return _json(r);
   }

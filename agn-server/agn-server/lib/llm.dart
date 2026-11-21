@@ -34,6 +34,7 @@ import 'http_proxy.dart'
 import 'ids.dart';
 import 'memory_graph.dart' show MemoryGraph;
 // v1.4.34 审计 G1/G2：媒体生成服务（图像/视频 provider）。
+import 'media_ffmpeg.dart' show MediaFfmpegService;
 import 'media_generation.dart' show MediaGenService;
 import 'memory_rank.dart';
 import 'message_index.dart';
@@ -2684,7 +2685,31 @@ String relevantMemories(String? query) {
         'prompt': {'type': 'string', 'description': '视频内容描述'},
         'model': {'type': 'string', 'description': '覆盖 provider 配置的模型 id（可选）'},
       }, req: ['prompt']),
-      // v1.4.33 P0-2/3/5：把真机上已挂载的 5 个原生 MethodChannel 与
+      // v1.4.34 审计 B6：FFmpeg 音视频处理（运行时发现二进制 + 结构化 argv）。
+      fn('media_ffmpeg', 'FFmpeg 音视频处理：探测媒体信息（probe）/提取音轨'
+          '（extract_audio）/转码转换（convert）/截取封面帧（thumbnail）/'
+          '拼接多段（concat）。结构化参数直传 argv（不走 shell 天然防注入），'
+          '文件须为工作区相对路径。运行时自动发现 ffmpeg 二进制'
+          '（config 覆盖 > PATH > Termux/proot 候选），未安装时如实报错'
+          '并给出安装指引。', {
+        'task': {'type': 'string', 'description': 'probe | extract_audio | convert | thumbnail | concat'},
+        'input': {'type': 'string', 'description': '输入文件（工作区相对路径）'},
+        'output': {'type': 'string', 'description': '输出文件（工作区相对路径）'},
+        'inputs': {
+          'type': 'array',
+          'items': {'type': 'string'},
+          'description': 'concat 多输入列表（≥2 个，工作区相对路径）',
+        },
+        'video_codec': {'type': 'string', 'description': '视频编码（如 libx264）'},
+        'audio_codec': {'type': 'string', 'description': '音频编码（如 aac）'},
+        'format': {'type': 'string', 'description': '容器格式（如 mp4）'},
+        'scale': {'type': 'string', 'description': '缩放（如 1280:720）'},
+        'ss': {'type': 'string', 'description': '起始时间（如 00:00:10 或秒数）'},
+        'to': {'type': 'string', 'description': '结束时间'},
+        'crf': {'type': 'string', 'description': '质量因子（如 23）'},
+        'fps': {'type': 'string', 'description': '帧率（如 30）'},
+        'time': {'type': 'string', 'description': 'thumbnail 截帧时间点（默认 1s）'},
+      }, req: ['task']),
       // WebView 浏览器页接进 Agent 工具链。声明只负责「可达」，真执行由
       // _runTool() 经 WS bridge 下发；未授权/未开启时前端如实失败。
       ...deviceToolSchemas(),
@@ -4611,6 +4636,43 @@ String relevantMemories(String? query) {
                       : '视频生成成功：${(r['urls'] as List?)?.length ?? 0} 个 URL，轮询 ${(r['polls'] ?? 0)} 次（${r['provider']}/${r['model']}，task=${r['task_id']}）')
                   : (r['error'] ?? '媒体生成失败'),
               if (r['ok'] == true) 'mediagen_result': r,
+            };
+          }
+          // v1.4.34 审计 B6：FFmpeg 音视频处理（运行时发现 + 结构化 argv）。
+          if (name == 'media_ffmpeg') {
+            final task = (args['task'] ?? '').toString().trim();
+            if (task.isEmpty) {
+              return {'success': false, 'output': '缺少 task'};
+            }
+            final svc = MediaFfmpegService(
+              store,
+              workspaceDir,
+            );
+            final r = await svc.run(
+              task: task,
+              input: args['input']?.toString(),
+              output: args['output']?.toString(),
+              videoCodec: args['video_codec']?.toString(),
+              audioCodec: args['audio_codec']?.toString(),
+              format: args['format']?.toString(),
+              scale: args['scale']?.toString(),
+              ss: args['ss']?.toString(),
+              to: args['to']?.toString(),
+              crf: args['crf']?.toString(),
+              fps: args['fps']?.toString(),
+              time: args['time']?.toString(),
+              inputs: args['inputs'] is List
+                  ? (args['inputs'] as List)
+                      .map((e) => e.toString())
+                      .toList()
+                  : null,
+            );
+            return {
+              'success': r['ok'] == true,
+              'output': r['ok'] == true
+                  ? '任务 ${r['task']} 成功（exit=0）：${r['output']}'
+                  : (r['error'] ?? 'ffmpeg 任务失败'),
+              if (r['ok'] == true) 'ffmpeg_result': r,
             };
           }
           // v1.4.27 P3：advanced 工具（13 个纯函数/只读工具 + 真实深度搜索）。
