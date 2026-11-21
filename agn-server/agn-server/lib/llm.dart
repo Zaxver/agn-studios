@@ -87,6 +87,17 @@ import 'sub_agent_loop.dart'
         subAgentStopReason,
         subAgentToolCallMessage,
         subAgentToolResultMessage;
+// v1.4.34 审计 B1：视觉 GUI 自动化代理循环（observe→decide→act 状态机）。
+import 'phone_agent.dart'
+    show
+        kPhoneAgentTools,
+        kPhoneAgentDefaultMaxRounds,
+        phoneAgentPrompt,
+        phoneAgentTools,
+        parsePhoneAgentAction,
+        shouldContinuePhoneLoop,
+        phoneAgentStopReason,
+        phoneAgentLogLine;
 import 'tool_pkg.dart' show validateToolPkg;
 import 'token_estimator.dart';
 import 'tool_permissions.dart';
@@ -2638,6 +2649,14 @@ String relevantMemories(String? query) {
       // v1.4.28 第 2 期：子 Agent 委派 / 记忆图谱 / 模型目录 / ToolPkg 校验 /
       // Rust QR / 渲染配置 6 个工具，真实能力由 _runV1428Tool 回调注入。
       ...v1428ToolSchemas(),
+      // v1.4.34 审计 B1：视觉 GUI 自动化代理循环（observe→decide→act）。
+      // 模型经此入口描述任务，内部循环复用 ui_*/screenshot 白名单工具。
+      fn('phone_agent', '视觉 GUI 自动化代理：多步循环执行设备操作任务'
+          '（截图观察→LLM 决策→点击/滑动/输入→循环直到完成）。'
+          '需无障碍服务与（视觉观察时）截屏权限，未授权时如实失败。', {
+        'task': {'type': 'string', 'description': '要完成的设备操作任务，如「打开设置→关于手机」'},
+        'max_rounds': {'type': 'integer', 'description': '最大循环轮数（默认 10，上限 20）'},
+      }, req: ['task']),
       // v1.4.33 P0-2/3/5：把真机上已挂载的 5 个原生 MethodChannel 与
       // WebView 浏览器页接进 Agent 工具链。声明只负责「可达」，真执行由
       // _runTool() 经 WS bridge 下发；未授权/未开启时前端如实失败。
@@ -3143,6 +3162,140 @@ String relevantMemories(String? query) {
       'chain': <String>[...chain],
       'elapsed_ms': DateTime.now().millisecondsSinceEpoch - started,
       'results': results,
+    };
+  }
+  // ==================== v1.4.34 审计 B1：视觉 GUI 自动化代理循环 ====================
+  /// B1：observe → decide → act 多步设备操作代理（对标 Operit PhoneAgent）。
+  ///
+  /// 复用子 Agent 上游链路（_subAgentUpstreamOnce）+ 主循环真执行链路
+  /// （_runTool bridge）：每轮把「上轮工具结果」灌回 messages 让模型决策
+  /// 下一动作，直到模型输出 DONE / 达到轮数上限 / 取消。所有失败如实
+  /// 返回，绝不伪造「已点击/已完成」。
+  Future<Map<String, dynamic>> runPhoneAgent({
+    required String task,
+    int maxRounds = kPhoneAgentDefaultMaxRounds,
+    bool Function()? isCancelled,
+  }) async {
+    final started = DateTime.now().millisecondsSinceEpoch;
+    final rounds = maxRounds.clamp(1, 20);
+    final tools = phoneAgentTools(_toolSchemas());
+    if (tools.isEmpty) {
+      return <String, dynamic>{
+        'ok': false,
+        'error': '设备工具未注册（ui_*/screenshot 声明缺失）',
+      };
+    }
+    // 每轮消息：system（循环协议）+ user（任务 + 上轮观察结果累积）。
+    final messages = <Map<String, dynamic>>[
+      {'role': 'system', 'content': phoneAgentPrompt(task, maxRounds: rounds)},
+      {'role': 'user', 'content': '任务：$task\n请开始第 1 轮观察。'},
+    ];
+    final trace = <String>[];
+    var done = false;
+    var doneText = '';
+    var usedRounds = 0;
+    var stopReason = 'unknown';
+    for (var round = 0; round < rounds; round++) {
+      usedRounds = round + 1;
+      if (isCancelled?.call() ?? false) {
+        stopReason = 'cancelled';
+        break;
+      }
+      final resp = await _subAgentUpstreamOnce(messages, tools, 2048);
+      if (resp['ok'] != true) {
+        return <String, dynamic>{
+          'ok': false,
+          'error': 'Phone Agent 上游补全失败：${resp['error'] ?? '未知原因'}'
+              '（已完成 ${usedRounds - 1} 轮，未伪造后续）',
+          'rounds_used': usedRounds - 1,
+          'trace': trace,
+          'stop_reason': 'upstream_error',
+        };
+      }
+      final action = parsePhoneAgentAction(resp['content'],
+          toolCalls: (resp['tool_calls'] as List?)?.cast<Map<String, dynamic>>());
+      done = action['done'] as bool;
+      doneText = (action['done_text'] ?? '').toString();
+      final thought = (action['thought'] ?? '').toString();
+      final toolName = (action['tool_name'] ?? '').toString();
+      if (done) {
+        stopReason = 'done';
+        break;
+      }
+      // 终止判定（轮数上限）
+      if (!shouldContinuePhoneLoop(
+          round: round, maxRounds: rounds, done: done)) {
+        stopReason = phoneAgentStopReason(
+            done: done, round: round, maxRounds: rounds);
+        break;
+      }
+      if (toolName.isEmpty) {
+        // 模型只输出了思考没给行动：把思考灌回，请求明确行动。
+        messages.add(<String, dynamic>{
+          'role': 'assistant',
+          'content': thought,
+        });
+        messages.add(<String, dynamic>{
+          'role': 'user',
+          'content': '（第 ${round + 1} 轮只有思考没有行动。'
+              '请调用一个工具，或输出 DONE: 汇报完成/失败。）',
+        });
+        trace.add('R$round △ 无行动（thought 已回灌）');
+        continue;
+      }
+      if (!kPhoneAgentTools.contains(toolName)) {
+        // 白名单外工具：如实拒绝并告知可用工具（不扩大权限）。
+        messages.add(<String, dynamic>{
+          'role': 'user',
+          'content': '工具「$toolName」不在 Phone Agent 白名单内'
+              '（可用：${kPhoneAgentTools.join(' / ')}）。请换用白名单工具。',
+        });
+        trace.add('R$round ✗ $toolName（白名单外，已拒绝）');
+        continue;
+      }
+      // 真执行（复用主循环 _runTool bridge 链路）
+      final r = await _runTool(toolName,
+          Map<String, dynamic>.from(action['tool_args'] as Map));
+      trace.add(phoneAgentLogLine(round, toolName, r, thought: thought));
+      // 工具结果回灌（截断防超长——截图 base64 等大结果只保留摘要）
+      var resultText = (r['output'] ?? '').toString();
+      if (resultText.length > 4000) {
+        resultText = '${resultText.substring(0, 4000)}…（已截断）';
+      }
+      messages.add(<String, dynamic>{
+        'role': 'assistant',
+        'content': null,
+        'tool_calls': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'id': 'pa-$round',
+            'type': 'function',
+            'function': <String, dynamic>{
+              'name': toolName,
+              'arguments': jsonEncode(action['tool_args']),
+            },
+          },
+        ],
+      });
+      messages.add(<String, dynamic>{
+        'role': 'tool',
+        'tool_call_id': 'pa-$round',
+        'content': resultText,
+      });
+    }
+    return <String, dynamic>{
+      'ok': done,
+      'done': done,
+      'report': doneText,
+      'task': task,
+      'rounds_used': usedRounds,
+      'stop_reason': done ? 'done' : (stopReason == 'unknown' ? 'max_rounds' : stopReason),
+      'trace': trace,
+      'elapsed_ms': DateTime.now().millisecondsSinceEpoch - started,
+      if (!done)
+        'error': done
+            ? ''
+            : 'Phone Agent 未在 $rounds 轮内完成任务'
+              '（stop_reason=$stopReason，轨迹见 trace，未伪造完成）',
     };
   }
   /// v1.4.28 P2-3 / v1.4.33 P1-8：真实子 Agent 委派「多轮工具循环」。
@@ -4262,6 +4415,24 @@ String relevantMemories(String? query) {
           return {'success': true, 'output': out};
         }
         default:
+          // v1.4.34 审计 B1：视觉 GUI 自动化代理循环（observe→decide→act）。
+          if (name == 'phone_agent') {
+            final task = (args['task'] ?? '').toString().trim();
+            if (task.isEmpty) {
+              return {'success': false, 'output': '缺少 task'};
+            }
+            final mr = ((args['max_rounds'] ?? kPhoneAgentDefaultMaxRounds)
+                    as num)
+                .toInt();
+            final r = await runPhoneAgent(task: task, maxRounds: mr);
+            return {
+              'success': r['ok'] == true,
+              'output': r['report'] is String && (r['report'] as String).isNotEmpty
+                  ? r['report']
+                  : jsonEncode(r),
+              'phone_agent_result': r,
+            };
+          }
           // v1.4.27 P3：advanced 工具（13 个纯函数/只读工具 + 真实深度搜索）。
           if (_advancedToolNames.contains(name)) {
             return await _runAdvancedTool(name, args);
