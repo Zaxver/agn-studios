@@ -13,6 +13,7 @@ import 'dart:convert';
 /// v1.4.28 注册进主循环的工具名集合（llm.dart default 分支据此分派）。
 const Set<String> v1428ToolNames = <String>{
   'delegate_agent',
+  'delegate_parallel',
   'memory_graph_query',
   'model_catalog_search',
   'tool_pkg_validate',
@@ -51,6 +52,28 @@ List<Map<String, dynamic>> v1428ToolSchemas() {
           'context': {'type': 'string', 'description': '可选的精简上下文摘要'},
         },
         req: <String>['task']),
+    fn(
+        'delegate_parallel',
+        '把多个子任务并行委派给多个子 Agent 同时执行（每个子 Agent 默认绑定不同的 '
+        'API Key，适配免费站每 Key 独立限流：Key 足够时各持一 Key 互不冲突，'
+        'Key 不足时自动循环复用）。适合可拆分且互不依赖的批量任务（如多主题检索、'
+        '多文件分析）。单项失败不影响其他任务，结果逐项归并返回。',
+        <String, dynamic>{
+          'tasks': {
+            'type': 'array',
+            'description': '子任务数组；每项含 task（必填）与 agent_id / '
+                'context（可选，agent_id 留空自动匹配）',
+            'items': {
+              'type': 'object',
+              'properties': {
+                'task': {'type': 'string'},
+                'agent_id': {'type': 'string'},
+                'context': {'type': 'string'},
+              },
+            },
+          },
+        },
+        req: <String>['tasks']),
     fn(
         'memory_graph_query',
         '查询本地记忆图谱：节点数、按类型聚类、指定节点的邻居或两点间最短关联路径',
@@ -105,6 +128,9 @@ Future<String> runV1428Tool(
           String agentId, String task, int depth, List<String> chain,
           String? context)
       delegate,
+  required Future<Map<String, dynamic>> Function(
+          List<Map<String, dynamic>> tasks)
+      delegateParallel,
   required Map<String, dynamic> Function() memoryGraph,
   required List<Map<String, dynamic>> Function(String query) catalogSearch,
   required Map<String, dynamic> Function(dynamic manifest) validatePkg,
@@ -114,6 +140,24 @@ Future<String> runV1428Tool(
   String clip(String s) => s.length > 6000 ? '${s.substring(0, 6000)}\n…（已裁剪）' : s;
   try {
     switch (name) {
+      case 'delegate_parallel':
+        // v1.4.34 审计 R1：多-Key 并行委派（delegateParallel 回调注入）。
+        final rawTasks = args['tasks'];
+        if (rawTasks is! List || rawTasks.isEmpty) {
+          return '错误：缺少参数「tasks」（非空数组）';
+        }
+        final tasks = <Map<String, dynamic>>[
+          for (final t in rawTasks)
+            if (t is Map) Map<String, dynamic>.from(t),
+        ];
+        if (tasks.isEmpty) return '错误：tasks 数组中无有效条目';
+        final r = await delegateParallel(tasks);
+        if (r['ok'] != true) {
+          return '错误：并行委派失败：${r['error'] ?? '全部任务失败（详见 summary）'}';
+        }
+        return clip('并行委派完成：${r['succeeded']}/${r['total']} 成功'
+            '${r['keys_reused'] == true ? '（Key 不足已复用）' : ''}：\n'
+            '${r['summary'] ?? ''}');
       case 'delegate_agent':
         final task = (args['task'] ?? '').toString().trim();
         if (task.isEmpty) return '错误：缺少参数「task」';

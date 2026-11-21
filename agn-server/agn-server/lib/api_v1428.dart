@@ -62,6 +62,8 @@ class ApiV1428 {
     root.delete('/api/agents/<id>', _deleteAgent);
     root.get('/api/agents/card', _agentCard);
     root.post('/api/agents/delegate', _delegateAgent);
+    // v1.4.34 审计 R1：多-Key 并行委派——tasks 数组 → 各持专属 Key 并行执行。
+    root.post('/api/agents/delegate-parallel', _delegateParallel);
     // —— 记忆图谱（P2-13）——
     root.get('/api/memory/graph', _getGraph);
     root.post('/api/memory/graph', _setGraph);
@@ -270,6 +272,42 @@ class ApiV1428 {
           .map((x) => x.toString())
           .toList(),
       context: body['context']?.toString(),
+    );
+    return _json(r, r['ok'] == true ? 200 : 422);
+  }
+
+  /// v1.4.34 审计 R1：POST /api/agents/delegate-parallel —— 多-Key 并行委派。
+  ///
+  /// body: {tasks: [{agent_id?, task, context?}, ...], depth?, chain?, maxDepth?}
+  /// 走 LlmService.delegateParallel（Key 均分 + Future.wait 并行），
+  /// 未注入 llm 时如实 503，不伪造结果。
+  Future<Response> _delegateParallel(Request req) async {
+    final body = await _body(req);
+    final rawTasks = body['tasks'];
+    if (rawTasks is! List || rawTasks.isEmpty) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': 'tasks is required (non-empty array)',
+      }, 400);
+    }
+    final service = llm;
+    if (service == null) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': 'LlmService 未注入：真实委派不可用（不降级为伪造结果）',
+      }, 503);
+    }
+    final tasks = <Map<String, dynamic>>[
+      for (final t in rawTasks)
+        if (t is Map) Map<String, dynamic>.from(t),
+    ];
+    final r = await service.delegateParallel(
+      tasks: tasks,
+      depth: int.tryParse(body['depth'].toString()) ?? 0,
+      chain: ((body['chain'] as List?) ?? const [])
+          .map((x) => x.toString())
+          .toList(),
+      maxDepth: int.tryParse(body['maxDepth'].toString()) ?? 3,
     );
     return _json(r, r['ok'] == true ? 200 : 422);
   }

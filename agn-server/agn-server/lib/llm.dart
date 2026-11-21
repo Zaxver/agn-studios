@@ -2845,6 +2845,7 @@ String relevantMemories(String? query) {
                 depth: depth,
                 chain: chain,
                 context: context),
+        delegateParallel: (tasks) => delegateParallel(tasks: tasks),
         memoryGraph: _v1428GraphSnapshot,
         catalogSearch: (q) => searchCatalog(q),
         validatePkg: (m) => validateToolPkg(m),
@@ -2885,7 +2886,11 @@ String relevantMemories(String? query) {
   Future<Map<String, dynamic>> _subAgentUpstreamOnce(
       List<Map<String, dynamic>> messages,
       List<Map<String, dynamic>>? tools,
-      int maxTokens) async {
+      int maxTokens, {
+      // v1.4.34 审计 R1：并行委派时绑定专属 Key（Map 形态：kid/realKey/
+      // prov/status）。null = 旧版 _pickKey 轮换行为，零回归。
+      Map<String, dynamic>? preferKey,
+    }) async {
     String model = '';
     Map<String, dynamic>? chosen;
     for (final m in store.models) {
@@ -2910,7 +2915,7 @@ String relevantMemories(String? query) {
     if (base.isEmpty) {
       return <String, dynamic>{'ok': false, 'error': '提供商未配置 base'};
     }
-    final key = _pickKey(provName);
+    final key = preferKey ?? _pickKey(provName);
     if (key == null) {
       return <String, dynamic>{'ok': false, 'error': '无可用 Key / OAuth token'};
     }
@@ -2964,6 +2969,182 @@ String relevantMemories(String? query) {
     // v1.4.34 M5：client 复用 _http 单例——不再逐次 close（连接池由单例管理）。
   }
 
+  // ==================== v1.4.34 审计 R1：多-Key 子 Agent 并行调度 ====================
+
+  /// R1：为 n 个并行子 Agent 均分可用 Key。
+  ///
+  /// 免费站点对每个 API key 单独限流（审计 R1 背景）——并行子 Agent 若全
+  /// 打同一 Key 必触发限流。分配策略：
+  /// 1. 取该提供商下 status=available 的 Key 池；
+  /// 2. Round-Robin：第 i 个子 Agent 拿 pool[i % pool.length]——Key 数
+  ///    足够时各持一 Key（互不重叠）；Key 不足时自动循环复用（R1 需求 ③：
+  ///    允许部分 Key 重复使用），复用信息随返回值透出（keys_reused: true）。
+  /// 3. 池空 → 空列表（调用方如实降级，不伪造 Key）。
+  ///
+  /// 返回长度恒等于 agentCount 的 Key 列表（元素为 store.keys 的直接引用，
+  /// req 计数与限流状态由 _subAgentUpstreamOnce 的使用路径自然维护）。
+  List<Map<String, dynamic>> _assignKeysForAgents(String prov, int agentCount) {
+    if (agentCount <= 0) return <Map<String, dynamic>>[];
+    _recoverCooling();
+    final pool = store.keys
+        .where((k) => k['status'] == 'available' && k['prov'] == prov)
+        .toList();
+    if (pool.isEmpty) {
+      // 池空：返回空列表——调用方（delegateParallel）逐子项回落
+      // _pickKey（含 OAuth 虚拟 Key），与既有单委派降级行为一致。
+      return <Map<String, dynamic>>[];
+    }
+    // Round-Robin：i % pool.length。Key 多时不重叠，Key 少时循环复用。
+    return [
+      for (var i = 0; i < agentCount; i++) pool[i % pool.length],
+    ];
+  }
+
+  /// R1：多-Key 并行委派——多个子 Agent 各持专属 Key 同时执行。
+  ///
+  /// 对标审计 R1：免费站每 Key 独立限流，需「并行子 Agent 各持不同 Key」
+  /// 才能跑满速度。实现：
+  /// 1. [tasks] 每项 {agent_id?, task, context?}——agent_id 缺省走
+  ///    planDelegation 自动匹配（与单委派同源）；
+  /// 2. `_assignKeysForAgents` 按子 Agent 数均分 Key（不足循环复用）；
+  /// 3. `Future.wait` 并行执行 delegateToSubAgent（各自绑定 Key）；
+  /// 4. 逐项归并：单 Agent 失败不影响其他（子项带 ok/error），整体
+  ///    ok=有任一成功即 true，summary 如实标注失败数；
+  /// 5. 并发上限 `v1428.sub_agent_parallel.maxConcurrent`（缺省 4，0=不限），
+  ///    超出分批执行（同一批内各持不同 Key）。
+  ///
+  /// 全 IO 容错：上游异常逐项捕获（delegateToSubAgent 内部已 try），本层
+  /// 只做调度与归并，绝不因单项失败整体伪造成功。
+  Future<Map<String, dynamic>> delegateParallel({
+    required List<Map<String, dynamic>> tasks,
+    int depth = 0,
+    List<String> chain = const <String>[],
+    int maxDepth = 3,
+    bool Function()? isCancelled,
+  }) async {
+    final started = DateTime.now().millisecondsSinceEpoch;
+    // 1. 参数校验：空任务列表如实拒绝（不伪造"0 个成功"）。
+    final clean = <Map<String, dynamic>>[];
+    for (final t in tasks) {
+      final taskText = (t['task'] ?? t['prompt'] ?? '').toString().trim();
+      if (taskText.isEmpty) continue;
+      clean.add(<String, dynamic>{
+        'agent_id': (t['agent_id'] ?? t['agentId'] ?? t['id'] ?? '')
+            .toString()
+            .trim(),
+        'task': taskText,
+        'context': t['context']?.toString(),
+      });
+    }
+    if (clean.isEmpty) {
+      return <String, dynamic>{
+        'ok': false,
+        'error': '任务列表为空或全部缺少 task 字段（不伪造结果）',
+      };
+    }
+    // 2. 注册表非空校验（与单委派同源）。
+    final specs = <SubAgentSpec>[];
+    final raw = _v1428Extras()['sub_agents'];
+    if (raw is List) {
+      for (final m in raw) {
+        final s = parseSubAgentSpec(m);
+        if (s != null) specs.add(s);
+      }
+    }
+    if (specs.isEmpty) {
+      return <String, dynamic>{
+        'ok': false,
+        'error': '尚未注册任何子 Agent（/api/agents 可新增）',
+      };
+    }
+    // 3. 并发上限（v1428.sub_agent_parallel.maxConcurrent，缺省 4）。
+    final pc = _cfgMap(_v1428Extras()['sub_agent_parallel']);
+    var maxConc = ((pc['maxConcurrent'] ?? 4) as num?)?.toInt() ?? 4;
+    if (maxConc < 0) maxConc = 0; // 0 = 不限
+    // 4. 目标提供商（与 _subAgentUpstreamOnce 同源：首个可用模型 → prov）。
+    String provName = '';
+    for (final m in store.models) {
+      if (m['on'] == false) continue;
+      final id = (m['id'] ?? '').toString();
+      if (id.isEmpty) continue;
+      provName = (m['prov'] ??
+              (store.providers.isNotEmpty
+                  ? store.providers.first['name']
+                  : ''))
+          .toString();
+      break;
+    }
+    // 5. 分批并行执行：批内各持不同 Key（Key 不足自动循环复用）。
+    final results = <Map<String, dynamic>>[];
+    final batches = <List<Map<String, dynamic>>>[];
+    if (maxConc == 0) {
+      batches.add(clean); // 不限并发：一批全上
+    } else {
+      for (var i = 0; i < clean.length; i += maxConc) {
+        batches.add(clean.sublist(
+            i, (i + maxConc) < clean.length ? i + maxConc : clean.length));
+      }
+    }
+    var reused = false;
+    for (final batch in batches) {
+      if (isCancelled?.call() ?? false) {
+        break; // 取消：保留已完成的，未跑的标 skipped_by_cancel
+      }
+      final keys = provName.isEmpty
+          ? <Map<String, dynamic>>[]
+          : _assignKeysForAgents(provName, batch.length);
+      if (keys.isNotEmpty && keys.length < batch.length) reused = true;
+      if (keys.isNotEmpty &&
+          keys.toSet().length < keys.length) reused = true;
+      // Key 池为空时 keys 全空 → 子项各自回落 _pickKey（含 OAuth 虚拟 Key），
+      // 与既有单委派降级行为一致，不伪造 Key。
+      final futures = <Future<Map<String, dynamic>>>[];
+      for (var i = 0; i < batch.length; i++) {
+        final k = keys.isEmpty ? null : keys[i];
+        futures.add(delegateToSubAgent(
+          agentId: batch[i]['agent_id'] as String,
+          task: batch[i]['task'] as String,
+          depth: depth,
+          chain: chain,
+          context: batch[i]['context'] as String?,
+          maxDepth: maxDepth,
+          isCancelled: isCancelled,
+          preferKey: k,
+        ));
+      }
+      final batchResults = await Future.wait(futures);
+      results.addAll(batchResults.map((r) => Map<String, dynamic>.from(r)));
+    }
+    final cancelledEarly = (isCancelled?.call() ?? false) &&
+        results.length < clean.length;
+    // 6. 归并：单项失败不影响整体（子项带 ok/error），summary 如实。
+    final okCount = results.where((r) => r['ok'] == true).length;
+    final summaryBuf = StringBuffer();
+    for (var i = 0; i < results.length; i++) {
+      final r = results[i];
+      final agentId = (r['agent_id'] ?? r['agent'] ?? 'agent$i').toString();
+      final text = r['ok'] == true
+          ? ((r['output'] ?? r['content'] ?? '') as dynamic).toString()
+          : '失败：${r['error'] ?? '未知'}';
+      summaryBuf.writeln('[$i] $agentId: $text');
+    }
+    return <String, dynamic>{
+      'ok': okCount > 0,
+      'summary': summaryBuf.toString(),
+      'total': clean.length,
+      'succeeded': okCount,
+      'failed': results.length - okCount,
+      if (results.length < clean.length)
+        'skipped_by_cancel': clean.length - results.length,
+      if (cancelledEarly) 'cancelled': true,
+      'keys_reused': reused,
+      'max_concurrent': maxConc,
+      'depth': depth,
+      'chain': <String>[...chain],
+      'elapsed_ms': DateTime.now().millisecondsSinceEpoch - started,
+      'results': results,
+    };
+  }
   /// v1.4.28 P2-3 / v1.4.33 P1-8：真实子 Agent 委派「多轮工具循环」。
   ///
   /// 流程：读注册表 → 选 Agent（显式 id 或 planDelegation 关键词匹配）→
@@ -2975,6 +3156,10 @@ String relevantMemories(String? query) {
   /// 相比 v1.4.28 单次补全，本版具备：真工具集、多轮、depth+1 递归、
   /// chain 防环、取消、轮次上限、权限裁剪、执行日志。任何一步失败都如实
   /// 返回 ok:false，绝不伪造子 Agent 输出。
+  /// v1.4.34 审计 R1：[preferKey] 并行委派时绑定专属 Key——每个子 Agent
+  /// 固定用分配的 Key 跑完所有轮次（免费站每 Key 独立限流，并行子 Agent
+  /// 各持一 Key 才能跑满不触发限流）。缺省 null 时行为与旧版逐字一致
+  /// （_pickKey 轮换），零回归。
   Future<Map<String, dynamic>> delegateToSubAgent({
     required String agentId,
     required String task,
@@ -2983,6 +3168,9 @@ String relevantMemories(String? query) {
     String? context,
     int maxDepth = 3,
     bool Function()? isCancelled,
+    // v1.4.34 审计 R1：并行委派时由 _assignKeysForAgents 分配的专属 Key
+    //（kid/realKey/prov Map 形态，直接透传 _subAgentUpstreamOnce）。
+    Map<String, dynamic>? preferKey,
   }) async {
     final started = DateTime.now().millisecondsSinceEpoch;
     final specs = <SubAgentSpec>[];
@@ -3048,7 +3236,8 @@ String relevantMemories(String? query) {
             'executed_tools': executed,
           };
         }
-        final resp = await _subAgentUpstreamOnce(messages, tools, 4096);
+        final resp = await _subAgentUpstreamOnce(messages, tools, 4096,
+            preferKey: preferKey);
         if (resp['ok'] != true) {
           return <String, dynamic>{
             'ok': false,
@@ -3105,6 +3294,8 @@ String relevantMemories(String? query) {
           }
           if (name == 'delegate_agent') {
             // 真递归：depth+1、chain 追加当前 Agent、context 传本轮摘要。
+            // R1：递归委派继承父 Agent 的专属 Key（同 Agent 树共享 Key
+            // 限额，避免父子并发抢占不同 Key 造成超限）。
             final sub = await delegateToSubAgent(
               agentId: (args['agent_id'] ?? args['agentId'] ?? args['id'] ?? '')
                   .toString(),
@@ -3114,6 +3305,7 @@ String relevantMemories(String? query) {
               context: finalText.trim().isNotEmpty ? finalText : task,
               maxDepth: maxDepth,
               isCancelled: isCancelled,
+              preferKey: preferKey,
             );
             executed.add('delegate_agent(depth=${depth + 1})');
             results.add(<String, dynamic>{

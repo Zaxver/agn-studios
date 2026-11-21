@@ -26,11 +26,19 @@ Future<String> _run(
   Map<String, dynamic> validate = const {'ok': true, 'errors': [], 'warnings': []},
   Map<String, dynamic> qr = const {'ok': true, 'size': 21, 'ecc': 'L', 'version': 1},
   Map<String, dynamic> render = const {'mermaid': true, 'code_line_numbers': true},
+  Map<String, dynamic> parallelResult = const {
+    'ok': true,
+    'succeeded': 1,
+    'total': 1,
+    'keys_reused': false,
+    'summary': '[0] agent: done',
+  },
 }) {
   return runV1428Tool(
     name,
     args,
     delegate: (agentId, task, depth, chain, context) async => delegateResult,
+    delegateParallel: (tasks) async => parallelResult,
     memoryGraph: () => graph,
     catalogSearch: (q) => catalog,
     validatePkg: (m) => validate,
@@ -41,9 +49,9 @@ Future<String> _run(
 
 void main() {
   group('v1428ToolSchemas', () {
-    test('6 个工具声明结构合法且名字在集合内', () {
+    test('7 个工具声明结构合法且名字在集合内', () {
       final schemas = v1428ToolSchemas();
-      expect(schemas.length, 6);
+      expect(schemas.length, 7);
       for (final s in schemas) {
         expect(s['type'], 'function');
         final f = s['function'] as Map<String, dynamic>;
@@ -96,6 +104,7 @@ void main() {
           seenCtx = ctx;
           return {'ok': true, 'agentId': id, 'output': 'ok'};
         },
+        delegateParallel: (tasks) async => {'ok': true, 'summary': ''},
         memoryGraph: () => {},
         catalogSearch: (_) => [],
         validatePkg: (_) => {},
@@ -215,6 +224,7 @@ void main() {
         'render_config_get',
         {},
         delegate: (_, __, ___, ____, _____) async => {},
+        delegateParallel: (tasks) async => {'ok': true, 'summary': ''},
         memoryGraph: () => {},
         catalogSearch: (_) => [],
         validatePkg: (_) => {},
