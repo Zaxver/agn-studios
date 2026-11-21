@@ -5,6 +5,8 @@
 library;
 
 import 'dart:convert';
+// v1.4.34 审计 A1：Claude prompt caching TTL 档位（5m/1h）归一化。
+import 'account_auth.dart' show resolveClaudeCacheControl;
 
 /// 上游协议类型。
 enum UpstreamProtocol {
@@ -320,7 +322,13 @@ UpstreamRequestSpec buildUpstreamRequest({
       if (thinking is Map) {
         body['thinking'] = Map<String, dynamic>.from(thinking);
       }
-      final cacheControl = protocolOptions?['cache_control'];
+      final cacheControlRaw = protocolOptions?['cache_control'];
+      // v1.4.34 审计 A1：TTL 档位支持——'5m'/'1h' 字符串或
+      // {ttl: '5m'} 简写经 resolveClaudeCacheControl 归一化为完整
+      // {type: ephemeral, ttl: ...}；已是完整 Map 则原样使用。
+      final cacheControl = cacheControlRaw is Map && cacheControlRaw['type'] != null
+          ? cacheControlRaw
+          : resolveClaudeCacheControl(cacheControlRaw);
       if (cacheControl is Map) {
         if (sysParts.isNotEmpty) {
           // Anthropic 只对 block 形式的 system 支持 cache_control。

@@ -17,10 +17,19 @@
 library;
 
 import 'dart:convert';
-
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
-
+// v1.4.34 审计 A1：官方账号直连（ChatGPT PKCE+loopback / Grok 设备码 /
+// Vertex JWT / Claude TTL 档位）。
+import 'account_auth.dart'
+    show
+        buildChatGptAuthRequest,
+        exchangeChatGptCode,
+        buildVertexServiceAccountJwt,
+        GrokDeviceFlowService,
+        kChatGptScopes;
+// v1.4.34 审计 A1：OAuthTokenExchange（ChatGPT code 换 token 真交换）。
+import 'oauth_exchange.dart' show OAuthTokenExchange;
 import 'account_workspace.dart'
     show
         OAuthAccountRegistry,
@@ -58,6 +67,9 @@ class ApiV1431 {
 
   final LlmService? llm;
   final OAuthAccountRegistry _oauth = OAuthAccountRegistry();
+  // v1.4.34 审计 A1：token 交换（ChatGPT code 换 token）+ Grok 设备码流程。
+  final OAuthTokenExchange _tokenExchange = OAuthTokenExchange();
+  final GrokDeviceFlowService _grokDevice = GrokDeviceFlowService();
   final SshWorkspaceRegistry _ssh = SshWorkspaceRegistry();
 
   static const String _version = agnSoftwareVersion;
@@ -79,6 +91,14 @@ class ApiV1431 {
     root.get('/api/oauth/accounts/<id>', _oauthGet);
     root.post('/api/oauth/accounts/<id>/consume', _oauthConsume);
     root.post('/api/oauth/accounts/<id>/revoke', _oauthRevoke);
+
+    // v1.4.34 审计 A1：官方账号直连（ChatGPT PKCE+loopback / Grok 设备码 /
+    // Vertex JWT / Claude TTL 档位）。
+    root.post('/api/account/chatgpt/auth', _chatgptAuth);
+    root.post('/api/account/chatgpt/exchange', _chatgptExchange);
+    root.post('/api/account/grok/device/start', _grokDeviceStart);
+    root.post('/api/account/grok/device/poll', _grokDevicePoll);
+    root.post('/api/account/vertex/jwt', _vertexJwt);
 
     // A-5 SSH/SFTP 工作区数据层
     root.post('/api/workspace/ssh', _sshRegister);
@@ -249,11 +269,121 @@ class ApiV1431 {
     final r = _oauth.consumeCode(id, (b['state'] ?? '').toString(), token);
     return _json(r, (r['status_code'] as int?) ?? (r['ok'] == true ? 200 : 400));
   }
-
   Response _oauthRevoke(Request req, String id) {
     final r = _oauth.revoke(id);
     return _json(r, r['ok'] == true ? 200 : 404);
   }
+
+  // ---------------- v1.4.34 审计 A1：官方账号直连 ----------------
+
+  /// POST /api/account/chatgpt/auth —— ChatGPT PKCE + loopback 授权请求构造。
+  /// 返回授权 URL（用户浏览器打开）+ verifier（本地保存，不回显给 REST 客户端之外）。
+  Response _chatgptAuth(Request req) {
+    final r = buildChatGptAuthRequest();
+    return _json(<String, dynamic>{
+      'ok': true,
+      'url': r['url'],
+      'redirect_uri': r['redirect_uri'],
+      'code_challenge': r['code_challenge'],
+      'scopes': kChatGptScopes,
+      'note': r['note'],
+    });
+  }
+
+  /// POST /api/account/chatgpt/exchange —— loopback 收到的 code + verifier
+  /// 换 token（401 自动刷新由 withChatGptAuthRetry 在调用侧实现）。
+  Future<Response> _chatgptExchange(Request req) async {
+    final b = await _body(req);
+    if (_bad(b)) {
+      return _json(<String, dynamic>{'ok': false, 'error': 'invalid json'}, 400);
+    }
+    final code = (b['code'] ?? '').toString();
+    final verifier = (b['verifier'] ?? '').toString();
+    if (code.isEmpty || verifier.isEmpty) {
+      return _json(
+          <String, dynamic>{'ok': false, 'error': 'code / verifier required'},
+          400);
+    }
+    final r = await exchangeChatGptCode(
+      code: code,
+      verifier: verifier,
+      exchange: ({
+        required tokenEndpoint,
+        required clientId,
+        required code,
+        required codeVerifier,
+        required redirectUri,
+        String? provider,
+      }) =>
+          _tokenExchange.exchangeAuthorizationCode(
+        tokenEndpoint: tokenEndpoint,
+        clientId: clientId,
+        code: code,
+        codeVerifier: codeVerifier,
+        redirectUri: redirectUri,
+        provider: provider,
+      ),
+    );
+    return _json(r);
+  }
+
+  /// POST /api/account/grok/device/start —— Grok 设备码授权启动。
+  Future<Response> _grokDeviceStart(Request req) async {
+    final b = await _body(req);
+    final r = await _grokDevice.startDeviceFlow(
+      tokenEndpoint: b['device_endpoint']?.toString(),
+      clientId: b['client_id']?.toString(),
+    );
+    return _json(r, r['ok'] == true ? 200 : 502);
+  }
+
+  /// POST /api/account/grok/device/poll —— 设备码 token 轮询（阻塞到完成/失败/超限）。
+  Future<Response> _grokDevicePoll(Request req) async {
+    final b = await _body(req);
+    if (_bad(b)) {
+      return _json(<String, dynamic>{'ok': false, 'error': 'invalid json'}, 400);
+    }
+    final deviceCode = (b['device_code'] ?? '').toString();
+    if (deviceCode.isEmpty) {
+      return _json(<String, dynamic>{'ok': false, 'error': 'device_code required'}, 400);
+    }
+    final r = await _grokDevice.pollForToken(
+      deviceCode: deviceCode,
+      intervalSeconds: b['interval'] is num ? (b['interval'] as num).toInt() : null,
+      maxAttempts: b['max_attempts'] is num ? (b['max_attempts'] as num).toInt() : 120,
+      tokenEndpoint: b['token_endpoint']?.toString(),
+    );
+    return _json(r, r['ok'] == true ? 200 : 422);
+  }
+
+  /// POST /api/account/vertex/jwt —— service account JWT 构造
+  /// （RS256 签名边界如实标注：纯 Dart 无原生 RSA，签名需注入）。
+  Future<Response> _vertexJwt(Request req) async {
+    final b = await _body(req);
+    if (_bad(b)) {
+      return _json(<String, dynamic>{'ok': false, 'error': 'invalid json'}, 400);
+    }
+    final email = (b['client_email'] ?? '').toString();
+    final keyId = (b['private_key_id'] ?? '').toString();
+    final scope = (b['scope'] ?? '').toString();
+    if (email.isEmpty || keyId.isEmpty || scope.isEmpty) {
+      return _json(
+          <String, dynamic>{
+            'ok': false,
+            'error': 'client_email / private_key_id / scope required',
+          },
+          400);
+    }
+    final r = buildVertexServiceAccountJwt(
+      clientEmail: email,
+      privateKeyId: keyId,
+      scope: scope,
+      tokenLifetimeSeconds:
+          b['lifetime_seconds'] is num ? (b['lifetime_seconds'] as num).toInt() : 3600,
+    );
+    return _json(r);
+  }
+
 
   // ---------------- A-5 SSH/SFTP 工作区 ----------------
 
