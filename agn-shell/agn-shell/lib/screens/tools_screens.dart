@@ -187,9 +187,7 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
   /// 基础（头像/名称/描述）+ 角色内容（设定/开场白/附加信息）+
   /// 高级（高级自定义提示词/标记/标签）。default 卡无头像。
   Future<void> _editDialog([Map<String, dynamic>? p]) async {
-    final emojis = ['', '🤖', '👨‍💻', '🌍', '🧩', '🎓', '🎨', '📝', '🐱', '⭐', '🧪'];
-    var emoji = (p?['emoji'] as String?) ?? '';
-    // v1.4.12：头像支持从相册选图（存 avatars/ 文件名；空 = 用 emoji）
+    // v1.4.34 审计 R3：删去 emoji 头像功能，头像只从相册选择
     var avatar = (p?['avatar'] as String?) ?? '';
     final nameCtrl = TextEditingController(text: p?['name'] as String? ?? '');
     final descCtrl = TextEditingController(text: p?['desc'] as String? ?? '');
@@ -229,14 +227,14 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
             body: ListView(
             padding: const EdgeInsets.all(14),
             children: [
-              // —— 头像（v1.4.12：支持相册选图 + emoji 备选）——
+              // —— 头像（v1.4.34 审计 R3：仅相册选图，无 emoji）——
               Text(tr('头像（default 卡留空即无头像）'),
                   style: const TextStyle(
                       fontSize: 13, fontWeight: FontWeight.w600)),
               const SizedBox(height: 8),
               StatefulBuilder(builder: (ctx2, setAv) => Row(
                 children: [
-                  // 相册头像预览（无则显示 emoji 或占位）
+                  // 相册头像预览（无则显示占位）
                   Container(
                     width: 44,
                     height: 44,
@@ -246,20 +244,17 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: AppC.border, width: 1),
                     ),
-                    child: avatar.isNotEmpty &&
-                            widget.api.dataDirPath != null
+                    child: avatar.isNotEmpty && widget.api.dataDirPath != null
                         ? Image.file(
                             File('${widget.api.dataDirPath}/avatars/$avatar'),
                             fit: BoxFit.cover,
                             errorBuilder: (_, __, ___) => Center(
-                                child: Text(emoji.isEmpty ? '?' : emoji,
-                                    style: const TextStyle(fontSize: 20))),
+                                child: Icon(Icons.image_outlined,
+                                    size: 20, color: AppC.fgSoft)),
                           )
                         : Center(
-                            child: Text(emoji.isEmpty ? '+' : emoji,
-                                style: TextStyle(
-                                    fontSize: emoji.isEmpty ? 20 : 22,
-                                    color: AppC.fg))),
+                            child: Icon(Icons.add_photo_alternate_outlined,
+                                size: 20, color: AppC.fgSoft)),
                   ),
                   const SizedBox(width: 10),
                   OutlinedButton.icon(
@@ -302,38 +297,6 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
                   ],
                 ],
               )),
-              const SizedBox(height: 6),
-              // —— emoji 备选（avatar 为空时使用）——
-              StatefulBuilder(builder: (ctx2, setEmoji) => Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final e in emojis)
-                    GestureDetector(
-                      onTap: () => setEmoji(() => emoji = e),
-                      child: Container(
-                        width: 34,
-                        height: 34,
-                        decoration: BoxDecoration(
-                          color: emoji == e
-                              ? Brand.primary.withOpacity(0.2)
-                              : AppC.field,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                              color: emoji == e
-                                  ? Brand.primary
-                                  : AppC.border,
-                              width: 1.2),
-                        ),
-                        child: Center(
-                            child: Text(e.isEmpty ? tr('无') : e,
-                                style: TextStyle(
-                                    fontSize: e.isEmpty ? 11 : 17,
-                                    color: AppC.fg))),
-                      ),
-                    ),
-                ],
-              )),
               const SizedBox(height: 12),
               _dlgField(tr('名称'), nameCtrl),
               _dlgField(tr('一句话描述'), descCtrl),
@@ -365,8 +328,7 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
         .toList();
     final fields = <String, dynamic>{
       'name': name,
-      'emoji': emoji,
-      // v1.4.12：相册头像（avatars/ 文件名；空 = 用 emoji）
+      // v1.4.34 审计 R3：头像只走相册（avatar 字段），emoji 不再写库
       'avatar': avatar,
       'desc': descCtrl.text.trim(),
       'prompt': promptCtrl.text,
@@ -381,7 +343,6 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
     if (p == null) {
       final created = await widget.api.addPersona(
         name: name,
-        emoji: emoji,
         desc: descCtrl.text.trim(),
         prompt: promptCtrl.text,
         characterSetting: settingCtrl.text,
@@ -458,7 +419,6 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
       final pm = card.toPersonaMap();
       final created = await widget.api.addPersona(
         name: (pm['name'] ?? '').toString(),
-        emoji: (pm['emoji'] ?? '').toString(),
         desc: (pm['desc'] ?? '').toString(),
         prompt: (pm['prompt'] ?? '').toString(),
         color: pm['color'] is int ? pm['color'] as int : 0xFFA5B4FC,
@@ -697,7 +657,7 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
                     leading: Container(
                       width: 44,
                       height: 44,
-                      // v1.4.12：相册头像优先，回退 emoji
+                      // v1.4.34 审计 R3：相册头像优先，无则占位图标（emoji 功能已删）
                       clipBehavior: Clip.antiAlias,
                       decoration: BoxDecoration(
                         color: Color((p['color'] as int)).withOpacity(0.16),
@@ -710,13 +670,12 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
                                   '${widget.api.dataDirPath}/avatars/${p['avatar']}'),
                               fit: BoxFit.cover,
                               errorBuilder: (_, __, ___) => Center(
-                                  child: Text(p['emoji'] as String,
-                                      style:
-                                          const TextStyle(fontSize: 22))),
+                                  child: Icon(Icons.image_outlined,
+                                      size: 20, color: AppC.fgSoft)),
                             )
                           : Center(
-                              child: Text(p['emoji'] as String,
-                                  style: const TextStyle(fontSize: 22))),
+                              child: Icon(Icons.person_outline,
+                                  size: 20, color: AppC.fgSoft)),
                     ),
                     title: Row(
                       children: [

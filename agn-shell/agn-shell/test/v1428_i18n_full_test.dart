@@ -14,9 +14,9 @@ void main() {
   });
 
   // 主字典（app_strings.dart 的 _en）key 数：按任务要求硬编码期望下限 900，
-  // 并同时断言实际值 918，防止字典被意外截断。
+  // 并同时断言实际值 917（v1.4.34 审计 R3 删「头像 emoji」死键后），防止字典被意外截断。
   const masterKeyCountLowerBound = 900;
-  const actualMasterKeyCount = 918;
+  const actualMasterKeyCount = 917;
 
   final koHangul = RegExp(r'[\uAC00-\uD7A3]');
   // 抽样 key 的繁体译文必然命中的一组繁体特征字（简→繁字表差异字）。
@@ -34,7 +34,7 @@ void main() {
   const koSample = hantSample;
 
   group('koStrings / zhHantStrings 全量覆盖', () {
-    test('两字典条目数 ≥ 下限 900，且等于主字典实际 918', () {
+    test('两字典条目数 ≥ 下限 900，且等于主字典实际 917', () {
       expect(koStrings.length, greaterThanOrEqualTo(masterKeyCountLowerBound),
           reason: 'koStrings.length=${koStrings.length}');
       expect(zhHantStrings.length,

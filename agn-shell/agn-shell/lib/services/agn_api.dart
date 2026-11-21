@@ -1306,7 +1306,7 @@ class AgnApi {
   }
 
   // ---------- 角色卡 ----------
-  /// {id, name, emoji, color, desc, prompt, character_setting, opening_statement, ...}
+  /// {id, name, avatar, color, desc, prompt, character_setting, opening_statement, ...}
   final List<Map<String, dynamic>> personas = [];
 
   /// 当前激活的角色卡名（聊天页输入框左下角显示）
@@ -1328,14 +1328,12 @@ class AgnApi {
   /// 新建角色卡（POST /api/personas 真实落库；v1.4.0 扩展字段）
   Future<Map<String, dynamic>?> addPersona(
       {required String name,
-      String emoji = '',
       String desc = '',
       String prompt = '',
       int color = 0xFFA5B4FC,
       String characterSetting = '',
       String openingStatement = '',
       String otherContentChat = '',
-      String otherContentVoice = '',
       String advancedCustomPrompt = '',
       String marks = '',
       List<String> tags = const []}) async {
@@ -1343,14 +1341,12 @@ class AgnApi {
     try {
       final d = await _http('POST', '/api/personas', {
         'name': name,
-        'emoji': emoji,
         'desc': desc,
         'prompt': prompt,
         'color': color,
         'character_setting': characterSetting,
         'opening_statement': openingStatement,
         'other_content_chat': otherContentChat,
-        'other_content_voice': otherContentVoice,
         'advanced_custom_prompt': advancedCustomPrompt,
         'marks': marks,
         'tags': tags,
@@ -2212,7 +2208,6 @@ class AgnApi {
         }
         await addPersona(
           name: name,
-          emoji: (pm['emoji'] ?? '🤖') as String,
           desc: (pm['desc'] ?? '') as String,
           prompt: (pm['prompt'] ?? '') as String,
           color: (pm['color'] as int?) ?? 0xFFA5B4FC,

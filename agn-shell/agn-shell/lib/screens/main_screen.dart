@@ -2336,32 +2336,20 @@ class _MainScreenState extends State<MainScreen> {
         child: Icon(Icons.person, size: 16, color: Brand.primary),
       );
     }
-    // AI 头像：v1.4.12 优先当前角色卡的相册头像 → emoji → 默认渐变方块
+    // AI 头像：v1.4.34 审计 R3：相册头像优先；emoji 分支已删（角色卡无
+    // 头像时回退默认品牌图标）
     final pa = (_activePersona?['avatar'] ?? '') as String;
     if (pa.isNotEmpty && widget.api.dataDirPath != null) {
       final f = File('${widget.api.dataDirPath}/avatars/$pa');
       if (f.existsSync()) {
         return Container(
-          width: 28,
-          height: 28,
+          width: 28, height: 28,
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(borderRadius: BorderRadius.circular(8)),
           child: Image.file(f, fit: BoxFit.cover,
               errorBuilder: (_, __, ___) => _defaultAiAvatar()),
         );
       }
-    }
-    final pe = (_activePersona?['emoji'] ?? '') as String;
-    if (pe.isNotEmpty) {
-      return Container(
-        width: 28,
-        height: 28,
-        decoration: BoxDecoration(
-          color: Brand.primary.withOpacity(0.16),
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Center(child: Text(pe, style: const TextStyle(fontSize: 15))),
-      );
     }
     return _defaultAiAvatar();
   }
@@ -3456,8 +3444,44 @@ class _MainScreenState extends State<MainScreen> {
   /// 角色卡按钮（头像 + 名字；点击选择/新建/管理）
   Widget _buildPersonaButton() {
     final p = _activePersona;
-    final emoji = p != null ? (p['emoji'] as String) : '🤖';
     final name = p != null ? (p['name'] as String) : tr('角色');
+    // v1.4.34 审计 R3：emoji 头像已删——相册头像优先，无则首字母方块
+    Widget avatarWidget;
+    final av = p != null ? ((p['avatar'] ?? '') as String) : '';
+    if (av.isNotEmpty && widget.api.dataDirPath != null &&
+        File('${widget.api.dataDirPath}/avatars/$av').existsSync()) {
+      avatarWidget = ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Image.file(
+            File('${widget.api.dataDirPath}/avatars/$av'),
+            width: 18,
+            height: 18,
+            fit: BoxFit.cover),
+      );
+    } else {
+      avatarWidget = Container(
+        width: 18,
+        height: 18,
+        decoration: BoxDecoration(
+          color: (p != null
+                  ? Color(p['color'] as int)
+                  : Brand.primary)
+              .withOpacity(0.2),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Center(
+          child: Text(
+            name.isNotEmpty ? name.characters.first : 'A',
+            style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                color: p != null
+                    ? Color(p['color'] as int)
+                    : Brand.primary),
+          ),
+        ),
+      );
+    }
     return GestureDetector(
       onTap: _showPersonaPicker,
       child: Container(
@@ -3472,8 +3496,8 @@ class _MainScreenState extends State<MainScreen> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(emoji, style: const TextStyle(fontSize: 14)),
-            const SizedBox(width: 3),
+            avatarWidget,
+            const SizedBox(width: 5),
             Flexible(
               child: Text(name,
                   maxLines: 1,
@@ -3487,6 +3511,38 @@ class _MainScreenState extends State<MainScreen> {
     );
   }
 
+  /// 角色卡小头像（v1.4.34 审计 R3：相册头像优先，无则首字母方块；
+  /// emoji 头像功能已删）。
+  Widget _personaTileAvatar(Map<String, dynamic> p) {
+    final av = (p['avatar'] ?? '') as String;
+    if (av.isNotEmpty && widget.api.dataDirPath != null) {
+      final f = File('${widget.api.dataDirPath}/avatars/$av');
+      if (f.existsSync()) {
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Image.file(f,
+              width: 28, height: 28, fit: BoxFit.cover),
+        );
+      }
+    }
+    final name = (p['name'] ?? '') as String;
+    final c = Color((p['color'] ?? 0xFFA5B4FC) as int);
+    return Container(
+      width: 28,
+      height: 28,
+      decoration: BoxDecoration(
+        color: c.withOpacity(0.16),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Center(
+        child: Text(
+          name.isNotEmpty ? name.characters.first : 'A',
+          style: TextStyle(
+              fontSize: 13, fontWeight: FontWeight.w700, color: c),
+        ),
+      ),
+    );
+  }
   /// 角色卡选择（经典风格：可选 / 新建 / 管理）
   void _showPersonaPicker() {
     showModalBottomSheet(
@@ -3506,18 +3562,12 @@ class _MainScreenState extends State<MainScreen> {
                   style: TextStyle(
                       fontSize: 14, fontWeight: FontWeight.bold)),
             ),
-            for (final p in widget.api.personas)
+for (final p in widget.api.personas)
               ListTile(
                 dense: true,
-                leading: CircleAvatar(
-                  radius: 14,
-                  backgroundColor:
-                      Color((p['color'] as int)).withOpacity(0.2),
-                  child: Text(p['emoji'] as String,
-                      style: const TextStyle(fontSize: 14)),
-                ),
+                leading: _personaTileAvatar(p),
                 title: Text(p['name'] as String,
-                    style: const TextStyle(fontSize: 13)),
+                    style: TextStyle(fontSize: 13)),
                 subtitle: Text(p['desc'] as String,
                     style: TextStyle(fontSize: 10, color: Colors.grey[600])),
                 trailing: _activePersona?['id'] == p['id']
@@ -3573,7 +3623,7 @@ class _MainScreenState extends State<MainScreen> {
     final nameCtrl = TextEditingController();
     final descCtrl = TextEditingController();
     final promptCtrl = TextEditingController();
-    final emojiCtrl = TextEditingController(text: '🙂');
+    // v1.4.34 审计 R3：emoji 头像输入框已删（头像在管理页用相册设置）
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -3583,12 +3633,6 @@ class _MainScreenState extends State<MainScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              TextField(
-                controller: emojiCtrl,
-                maxLength: 2,
-                style: const TextStyle(fontSize: 20),
-                decoration: InputDecoration(labelText: tr('头像 emoji')),
-              ),
               TextField(
                 controller: nameCtrl,
                 style: const TextStyle(fontSize: 14),
@@ -3621,9 +3665,6 @@ class _MainScreenState extends State<MainScreen> {
               if (name.isEmpty) return;
               final p = await widget.api.addPersona(
                 name: name,
-                emoji: emojiCtrl.text.trim().isEmpty
-                    ? '🙂'
-                    : emojiCtrl.text.trim(),
                 desc: descCtrl.text.trim(),
                 prompt: promptCtrl.text.trim().isEmpty
                     ? trParams('你是{p0}。', {'p0': name})
