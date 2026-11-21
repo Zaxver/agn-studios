@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v1.4.34 审计 H2（第三十六批）：AGN 桌面小组件布局。
+     RemoteViews 仅支持简单布局：LinearLayout + TextView（无自定义属性）。
+     会话行（widget_session_1/2/3）+ 「新对话」入口（widget_new_chat）。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="12dp"
+    android:background="#EE1C1C2E">
+
+    <TextView
+        android:id="@+id/widget_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="AGN · 最近会话"
+        android:textColor="#FFFFFFFF"
+        android:textSize="13sp"
+        android:textStyle="bold"
+        android:paddingBottom="6dp" />
+
+    <TextView
+        android:id="@+id/widget_session_1"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="—"
+        android:textColor="#FFDDDDDD"
+        android:textSize="13sp"
+        android:paddingTop="3dp"
+        android:paddingBottom="3dp"
+        android:maxLines="1"
+        android:ellipsize="end" />
+
+    <TextView
+        android:id="@+id/widget_session_2"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="—"
+        android:textColor="#FFDDDDDD"
+        android:textSize="13sp"
+        android:paddingTop="3dp"
+        android:paddingBottom="3dp"
+        android:maxLines="1"
+        android:ellipsize="end" />
+
+    <TextView
+        android:id="@+id/widget_session_3"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="—"
+        android:textColor="#FFDDDDDD"
+        android:textSize="13sp"
+        android:paddingTop="3dp"
+        android:paddingBottom="3dp"
+        android:maxLines="1"
+        android:ellipsize="end" />
+
+    <TextView
+        android:id="@+id/widget_new_chat"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="＋ 新对话"
+        android:textColor="#FF8AB4F8"
+        android:textSize="13sp"
+        android:textStyle="bold"
+        android:paddingTop="8dp" />
+</LinearLayout>

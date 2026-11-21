@@ -139,23 +139,43 @@ class SystemChannel {
   /// 拉取冷启动时的分享文本（一次性消费；null = 无分享 / 通道不可用）。
   static Future<String?> getPendingShareText() =>
       _safe(() => _ch.invokeMethod<String>('getPendingShareText'));
+  // v1.4.34 审计 H2：agn/system 是单槽 handler——sharedText 与
+  // openConversation 用静态回调注册表 + 统一安装，互不覆盖。
+  static void Function(String text)? _onSharedText;
+  static void Function(String convId)? _onOpenConv;
+
+  static void _installSystemHandler() {
+    _ch.setMethodCallHandler((call) async {
+      if (call.method == 'sharedText') {
+        final m = call.arguments;
+        final text = m is Map ? (m['text']?.toString() ?? '') : '';
+        if (text.isNotEmpty) _onSharedText?.call(text);
+      } else if (call.method == 'openConversation') {
+        final id = (call.arguments as Map?)?['conversation_id'];
+        if (id is String && id.isNotEmpty) _onOpenConv?.call(id);
+      }
+      return null;
+    });
+  }
 
   /// 订阅热启动分享文本事件（onNewIntent → sharedText）。
   /// 返回取消订阅函数。插件缺失环境（测试/桌面）安全 no-op。
   static void Function() listenSharedText(void Function(String text) onText) {
-    void handler(MethodCall call) {
-      if (call.method == 'sharedText') {
-        final m = call.arguments;
-        final text = m is Map ? (m['text']?.toString() ?? '') : '';
-        if (text.isNotEmpty) onText(text);
-      }
-    }
-    _ch.setMethodCallHandler((call) async {
-      handler(call);
-return null;
-    });
+    _onSharedText = onText;
+    _installSystemHandler();
     return () {
-      _ch.setMethodCallHandler(null);
+      _onSharedText = null;
+    };
+  }
+
+  /// 深链会话推送监听：小组件点击会话行 → Kotlin openConversation → Dart。
+  /// 与 listenSharedText 共享单槽 handler（注册表分发，互不覆盖）。
+  static void Function() listenOpenConversation(
+      void Function(String convId) onOpen) {
+    _onOpenConv = onOpen;
+    _installSystemHandler();
+    return () {
+      _onOpenConv = null;
     };
   }
 
@@ -163,6 +183,22 @@ return null;
 
   /// 外部触发通道（专用 channel，不与 agn/system 的 handler 互抢）。
   static const _triggerCh = MethodChannel('agn/external_trigger');
+  // v1.4.34 审计 H2：桌面小组件通道（agn/widget）+ 深链会话（agn/system）。
+  static const _widgetCh = MethodChannel('agn/widget');
+
+  /// 桌面小组件：推送最近会话列表（JSON：[{id,title,updatedAt}]）。
+  /// 插件缺失环境（测试/桌面）静默失败，绝不抛异常。
+  static Future<void> pushWidgetSessions(String sessionsJson) async =>
+      await _safe(() => _widgetCh.invokeMethod<void>(
+          'saveSessions', {'sessions_json': sessionsJson}));
+
+  /// 桌面小组件：请求刷新（数据源为 Kotlin 侧缓存）。
+  static Future<void> refreshWidget() async =>
+      await _safe(() => _widgetCh.invokeMethod<void>('refresh'));
+
+  /// 拉取冷启动时的小组件深链会话 id（一次性消费）。
+  static Future<String?> getPendingConversation() async =>
+      await _safe(() => _ch.invokeMethod<String>('getPendingConversation'));
 
   /// 订阅外部触发事件（ExternalTriggerReceiver → Dart）。
   ///

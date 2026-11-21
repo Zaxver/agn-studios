@@ -120,8 +120,10 @@ class _MainScreenState extends State<MainScreen> {
   final _drawerKey = GlobalKey<ScaffoldState>();
   // v1.4.34 审计 M1：系统分享文本订阅（dispose 时取消）。
   void Function()? _shareTextSub;
-  // v1.4.34 审计 I1：外部触发订阅（收 dispose 时同步退订）。
+// v1.4.34 审计 I1：外部触发订阅（收 dispose 时同步退订）。
   void Function()? _extTriggerSub;
+  // v1.4.34 审计 H2：小组件深链订阅（同上）。
+  void Function()? _openConvSub;
 
   // === v1.4.0：工作区 / 终端状态（工具调用可用性联动） ===
   String? _workspaceName; // 绑定的工作区名（null = 未绑定）
@@ -507,6 +509,17 @@ class _MainScreenState extends State<MainScreen> {
         'body': event['body'] ?? '外部 Intent 触发',
       }).catchError((_) => <String, dynamic>{'ok': false});
     });
+    // v1.4.34 审计 H2：小组件深链订阅（点击会话行 → openConversation → 切会话）
+    // + 冷启动深链拉取（一次性消费）。
+    _openConvSub = SystemChannel.listenOpenConversation((convId) async {
+      if (!mounted) return;
+      await _selectConv(convId);
+    });
+    SystemChannel.getPendingConversation().then((convId) {
+      if (mounted && convId != null && convId.isNotEmpty) {
+        _selectConv(convId);
+      }
+    });
   }
 
   void _onBackendReady() {
@@ -548,6 +561,7 @@ class _MainScreenState extends State<MainScreen> {
     _fastReconnectTimer?.cancel();
     _shareTextSub?.call();
     _extTriggerSub?.call();
+    _openConvSub?.call();
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     // 先取消订阅再关连接：close 触发的 onDone 回调若在 defunct element
@@ -580,6 +594,20 @@ class _MainScreenState extends State<MainScreen> {
     final ok = await widget.api.ping();
     if (mounted) setState(() => _backendOnline = ok);
   }
+  /// v1.4.34 审计 H2：把最近会话列表推给桌面小组件（Kotlin 缓存 + 刷新）。
+  /// 失败静默（插件缺失环境/桌面未添加小组件时 no-op，绝不影响主流程）。
+  void _pushWidgetSessions() {
+    try {
+      final arr = _conversations.take(3).map((c) => {
+            'id': c.id,
+            'title': c.title,
+            'updatedAt': c.updatedAt, // ISO 字符串（Kotlin 侧按需解析）
+          }).toList();
+      SystemChannel.pushWidgetSessions(jsonEncode(arr));
+    } catch (_) {
+      // 序列化失败 / 通道缺失：静默（小组件显示缓存）
+    }
+  }
 
   Future<void> _loadData() async {
     try {
@@ -589,6 +617,7 @@ class _MainScreenState extends State<MainScreen> {
         setState(() {
           _conversations = convs;
         });
+        _pushWidgetSessions(); // v1.4.34 审计 H2：小组件同步
         if (_selectedModel == null && models.isNotEmpty) {
           setState(() => _selectedModel = models.first.id);
         }
@@ -825,7 +854,10 @@ class _MainScreenState extends State<MainScreen> {
             _stopNotified = false;
             // 静默刷新会话列表（原会话 updatedAt 变化），不切换当前查看
             widget.api.getConversations().then((convs) {
-              if (mounted) setState(() => _conversations = convs);
+              if (mounted) {
+                setState(() => _conversations = convs);
+                _pushWidgetSessions(); // v1.4.34 审计 H2：小组件同步
+              }
             }).catchError((_) {});
             _snack(tr('原会话回复已完成，回到该会话可查看'));
             return;

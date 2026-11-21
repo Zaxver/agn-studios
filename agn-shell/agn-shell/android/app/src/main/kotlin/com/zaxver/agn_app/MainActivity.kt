@@ -32,6 +32,8 @@ class MainActivity : FlutterActivity() {
         // 已就绪（Flutter 引擎刚 attach，channel 尚需 setMethodCallHandler
         // 之后才通；文本先存 pendingShareText，Dart 侧启动后拉取）。
         try { handleShareIntent(intent) } catch (e: Exception) { /* no-op */ }
+        // v1.4.34 审计 H2：冷启动深链（小组件会话）同样先存 pendingConvId。
+        try { handleConversationDeepLink(intent) } catch (e: Exception) { /* no-op */ }
         try { NativeCapabilities(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* 探测通道注册失败绝不影响主流程 */ }
         // v1.4.32：Android 12+ 壁纸动态取色（只读取 seed，失败如实回落；
         // 注册失败同样不影响主流程，真机行为待用户测试）。
@@ -52,6 +54,8 @@ class MainActivity : FlutterActivity() {
         try { ExternalTriggerChannel.attach(flutterEngine) } catch (e: Exception) { /* no-op */ }
         // v1.4.34 审计 B5（第三十五批）：蓝牙 BLE 工具族通道
         try { BleChannel(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
+        // v1.4.34 审计 H2（第三十六批）：桌面小组件通道（最近会话 push + 刷新）
+        try { WidgetChannel.attach(this, flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "agn/system")
         channel?.setMethodCallHandler { call, result ->
             try {
@@ -114,6 +118,8 @@ class MainActivity : FlutterActivity() {
                     }
                     // v1.4.34 审计 M1：Dart 侧拉取冷启动分享文本（一次性）
                     "getPendingShareText" -> result.success(consumePendingShareText())
+                    // v1.4.34 审计 H2：小组件深链会话拉取（一次性消费）
+                    "getPendingConversation" -> result.success(consumePendingConversation())
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {
@@ -135,6 +141,33 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         // FlutterActivity 默认不转发 onNewIntent，这里手动处理（热启动分享）
         handleShareIntent(intent)
+        // v1.4.34 审计 H2：小组件会话深链（agn.action.OPEN_CONVERSATION
+        // + agn://conversation/<id>）→ 经 "agn/system" 推给 Dart 切会话。
+        handleConversationDeepLink(intent)
+    }
+
+    private var pendingConvId: String? = null
+
+    private fun handleConversationDeepLink(intent: Intent?): String? {
+        if (intent == null) return null
+        if (intent.action != "agn.action.OPEN_CONVERSATION") return null
+        val uri = intent.data ?: return null
+        if (uri.scheme != "agn" || uri.host != "conversation") return null
+        val convId = uri.lastPathSegment ?: return null
+        if (convId.isBlank()) return null
+        pendingConvId = convId
+        // 引擎 ready 时即时推送；未 ready 由 Dart 侧 getPendingConversation 拉取
+        try {
+            channel?.invokeMethod("openConversation", mapOf("conversation_id" to convId))
+        } catch (e: Exception) { /* 引擎未就绪：Dart 稍后拉取 */ }
+        return convId
+    }
+
+    /** Dart 侧主动拉取冷启动时的深链会话（一次性消费）。 */
+    private fun consumePendingConversation(): String? {
+        val id = pendingConvId
+        pendingConvId = null
+        return id
     }
     private fun handleShareIntent(intent: Intent?): String? {
         if (intent == null) return null

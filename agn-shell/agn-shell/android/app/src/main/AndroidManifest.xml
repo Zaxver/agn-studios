@@ -117,6 +117,18 @@
                 <action android:name="com.zaxver.agn_app.EXTERNAL_TRIGGER" />
             </intent-filter>
         </receiver>
+        <!-- v1.4.34 · 审计 H2：桌面小组件（最近会话 + 快捷入口）。 -->
+        <receiver
+            android:name=".AgnWidgetProvider"
+            android:exported="false"
+            android:label="AGN 最近会话">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/agn_widget_info" />
+        </receiver>
 
         <!-- v1.4.32 · DEV-05：无障碍服务（真实节点树读取、点击、手势注入） -->
         <service
