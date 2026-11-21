@@ -25,8 +25,13 @@
     <!-- Allow installing APK updates -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- v1.4.12：Termux RUN_COMMAND——此前只有 queries 包可见性声明、
-         缺少权限声明，startService 必然 SecurityException（Termux 永远连不上） -->
+             缺少权限声明，startService 必然 SecurityException（Termux 永远连不上） -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
+    <!-- v1.4.34 审计 B4：日历读写（CalendarContract 运行时权限） -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <!-- v1.4.34 审计 I2：精确闹钟（SCHEDULE_EXACT_ALARM 由用户在设置授权，USE_EXACT_ALARM 仅日历类 app） -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!-- Debugger page: overlay / battery / location / camera / mic -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- v1.4.32 · DEV-05：MediaProjection 前台服务（截屏需前台服务保活） -->
@@ -109,6 +114,16 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
+        </service>
+        <!-- v1.4.34 审计 B2：通知读取服务（用户在系统设置 → 通知访问 授权） -->
+        <service
+            android:name=".AgnNotificationListener"
+            android:exported="true"
+            android:label="AGN 通知读取"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
         </service>
         <!-- v1.4.4：Shizuku provider——使本 app 能 binder 连接 server，
              requestPermission 才能弹授权窗 -->

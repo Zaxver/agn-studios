@@ -3344,6 +3344,15 @@ String relevantMemories(String? query) {
         'browser_scroll': 'browser_scroll',
         'browser_extract': 'browser_extract',
         'browser_screenshot': 'browser_screenshot',
+        // v1.4.34 第十九批：Android 信息通道（通知/应用使用/日历/精确闹钟/
+        // 安全存储），前端按工具名路由到 agn/android_info 通道执行。
+        'read_notifications': 'read_notifications',
+        'app_usage': 'app_usage',
+        'calendar_query': 'calendar_query',
+        'calendar_create': 'calendar_create',
+        'exact_alarm': 'exact_alarm',
+        'secure_put': 'secure_put',
+        'secure_get': 'secure_get',
       };
       if (bridged.containsKey(name)) {
         return _clipResult(await _bridgeTool(bridged[name]!, args));

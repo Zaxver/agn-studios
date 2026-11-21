@@ -170,15 +170,14 @@ void main() {
       expect(r['output'], 'accessibility_service_not_connected');
     });
 
-    test('注入通道抛异常 → 如实失败，不伪造成功', () {
+    test('注入通道抛异常 → execute 层兜底归一化失败，不崩溃不伪造成功', () async {
       final ex = DeviceToolExecutor(
         call: (String c, String m, Map<String, dynamic> a) async =>
             throw StateError('plugin crashed'),
       );
-      expect(
-        () => ex.execute('screenshot', <String, dynamic>{}),
-        throwsA(isA<StateError>()),
-      );
+      final r = await ex.execute('screenshot', <String, dynamic>{});
+      expect(r['success'], false);
+      expect(r['output'].toString(), contains('plugin crashed'));
     });
 
     test('system 路由的工具不执行任何通道调用', () async {

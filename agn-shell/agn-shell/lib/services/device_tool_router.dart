@@ -25,8 +25,7 @@ import 'package:flutter/services.dart';
 
 /// 设备类工具应优先使用的原生通道；[system] 表示沿用既有
 /// `agn/system.bridgeTool`（su input 回退链路），不改动既有行为。
-enum DeviceChannel { a11y, screenCapture, overlay, quickjs, system }
-
+enum DeviceChannel { a11y, screenCapture, overlay, quickjs, androidInfo, system }
 /// 纯函数：工具名 → 目标通道。未知工具一律回落 [DeviceChannel.system]，
 /// 保证「别修坏」——所有既有工具（device_info / clipboard / termux / ...）
 /// 仍走原来的 SystemChannel.bridge 路径，逐字不变。
@@ -47,6 +46,15 @@ DeviceChannel routeDeviceTool(String tool) {
       return DeviceChannel.overlay;
     case 'js_eval':
       return DeviceChannel.quickjs;
+    // v1.4.34 审计 B2/B3/B4/I2/I3（第十九批）：Android 信息工具族。
+    case 'read_notifications':
+    case 'app_usage':
+    case 'calendar_query':
+    case 'calendar_create':
+    case 'exact_alarm':
+    case 'secure_get':
+    case 'secure_put':
+      return DeviceChannel.androidInfo;
     default:
       return DeviceChannel.system;
   }
@@ -97,6 +105,7 @@ class DeviceToolExecutor {
     DeviceChannel.screenCapture: 'agn/screen_capture',
     DeviceChannel.overlay: 'agn/overlay',
     DeviceChannel.quickjs: 'agn/quickjs',
+    DeviceChannel.androidInfo: 'agn/android_info',
   };
 
   static final Map<String, MethodChannel> _channels =
@@ -124,7 +133,16 @@ class DeviceToolExecutor {
       return <String, dynamic>{'ok': false, 'error': e.toString()};
     }
   }
-
+  /// 带兜底包装的通道调用：注入的 call（如测试桩）没有自带 try/catch，
+  /// 在 execute 层统一兜底，异常一律如实归一化，绝不向上穿透崩溃。
+  Future<Map<String, dynamic>> _callWithGuard(
+      String channel, String method, Map<String, dynamic> args) async {
+    try {
+      return await _call(channel, method, args);
+    } catch (e) {
+      return <String, dynamic>{'ok': false, 'error': e.toString()};
+    }
+  }
   double _num(Map<String, dynamic> a, String k) {
     final v = a[k];
     if (v is num) return v.toDouble();
@@ -229,6 +247,59 @@ class DeviceToolExecutor {
           'source': (args['code'] ?? args['source'] ?? '').toString(),
         };
         break;
+      // ── v1.4.34 审计 B2/B3/B4/I2/I3（第十九批）：Android 信息工具族 ──
+      case 'read_notifications':
+        method = 'readNotifications';
+        callArgs = <String, dynamic>{
+          'limit': (args['limit'] is num) ? (args['limit'] as num).toInt() : 20,
+        };
+        break;
+      case 'app_usage':
+        method = 'queryAppUsage';
+        callArgs = <String, dynamic>{
+          'hours': (args['hours'] is num) ? (args['hours'] as num).toInt() : 24,
+        };
+        break;
+      case 'calendar_query':
+        method = 'queryCalendar';
+        callArgs = <String, dynamic>{
+          'days': (args['days'] is num) ? (args['days'] as num).toInt() : 7,
+        };
+        break;
+      case 'calendar_create':
+        method = 'createCalendarEvent';
+        callArgs = <String, dynamic>{
+          'title': (args['title'] ?? '').toString(),
+          'description': (args['description'] ?? '').toString(),
+          'begin_ms': (args['begin_ms'] is num)
+              ? (args['begin_ms'] as num).toInt()
+              : 0,
+          'end_ms': (args['end_ms'] is num) ? (args['end_ms'] as num).toInt() : null,
+          'all_day': args['all_day'] == true,
+        };
+        break;
+      case 'exact_alarm':
+        method = 'scheduleExactAlarm';
+        callArgs = <String, dynamic>{
+          'trigger_at_ms': (args['trigger_at_ms'] is num)
+              ? (args['trigger_at_ms'] as num).toInt()
+              : 0,
+          'label': (args['label'] ?? 'AGN 定时任务').toString(),
+        };
+        break;
+      case 'secure_put':
+        method = 'securePut';
+        callArgs = <String, dynamic>{
+          'key': (args['key'] ?? '').toString(),
+          'value': (args['value'] ?? '').toString(),
+        };
+        break;
+      case 'secure_get':
+        method = 'secureGet';
+        callArgs = <String, dynamic>{
+          'key': (args['key'] ?? '').toString(),
+        };
+        break;
       default:
         return <String, dynamic>{
           'output': '未实现的设备工具 $tool',
@@ -237,7 +308,7 @@ class DeviceToolExecutor {
         };
     }
 
-    final r = await _call(channel, method, callArgs);
+    final r = await _callWithGuard(channel, method, callArgs);
     final ok = r['ok'] == true;
     return <String, dynamic>{
       'output': ok ? jsonEncode(r) : (r['error'] ?? 'channel_not_ready').toString(),

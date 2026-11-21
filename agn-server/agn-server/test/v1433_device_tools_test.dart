@@ -44,9 +44,9 @@ void main() {
   }
 
   group('T. 工具声明', () {
-    test('T1 deviceToolSchemas 8 项结构合法且名称唯一', () {
+    test('T1 deviceToolSchemas 15 项结构合法且名称唯一', () {
       final s = deviceToolSchemas();
-      expect(s.length, 8);
+      expect(s.length, 15);
       assertSchemaShape(s);
       expect(schemaNames(s), kDeviceToolNames);
     });
@@ -68,7 +68,7 @@ void main() {
               ((s['function'] as Map)['parameters'] as Map)
                   .cast<String, dynamic>(),
       };
-      expect(byName.length, 13);
+      expect(byName.length, 20);
       expect((byName['ui_click_text']!['required'] as List),
           contains('text'));
       expect((byName['js_eval']!['required'] as List), contains('code'));
@@ -104,7 +104,8 @@ void main() {
         expect(r['success'], true, reason: '$n 未成功下发');
       }
       expect(seen.toSet(), allDeviceToolNames());
-      expect(seen.length, 13, reason: '每个工具恰好下发一次，无重复路由');
+      expect(seen.length, allDeviceToolNames().length,
+          reason: '每个工具恰好下发一次，无重复路由');
     });
 
     test('W2 参数原样透传到 bridge', () async {

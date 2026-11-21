@@ -20,6 +20,14 @@ const Set<String> kDeviceToolNames = <String>{
   'overlay_hide',
   'overlay_update',
   'js_eval',
+  // v1.4.34 审计 B2/B3/B4/I2/I3（第十九批）：Android 信息工具族。
+  'read_notifications',
+  'app_usage',
+  'calendar_query',
+  'calendar_create',
+  'exact_alarm',
+  'secure_put',
+  'secure_get',
 };
 
 /// 浏览器 Agent 工具（需前端有活跃的 WebView 页面，否则如实不可用）。
@@ -106,6 +114,88 @@ List<Map<String, dynamic>> deviceToolSchemas() => <Map<String, dynamic>>[
             },
           },
           req: <String>['code']),
+      // ── v1.4.34 审计 B2/B3/B4/I2/I3（第十九批）：Android 信息工具族 ──
+      _fn('read_notifications',
+          '读取设备最近的通知列表（应用/标题/内容/时间）。'
+          '需要用户已在系统设置 → 通知访问 中开启 AGN；未授权时如实失败并给引导。',
+          <String, dynamic>{
+            'limit': <String, dynamic>{
+              'type': 'number',
+              'description': '最多返回条数，默认 20',
+            },
+          }),
+      _fn('app_usage',
+          '统计过去 N 小时内各应用的前台使用时长。'
+          '需要系统设置 → 使用情况访问 授权；未授权时如实失败并给引导。',
+          <String, dynamic>{
+            'hours': <String, dynamic>{
+              'type': 'number',
+              'description': '统计窗口（小时），默认 24',
+            },
+          }),
+      _fn('calendar_query',
+          '查询日历中接下来 N 天的事件（标题/描述/起止时间）。'
+          '需要 READ_CALENDAR 运行时权限。',
+          <String, dynamic>{
+            'days': <String, dynamic>{
+              'type': 'number',
+              'description': '查询天数，默认 7',
+            },
+          }),
+      _fn('calendar_create',
+          '在设备日历创建一个事件。需要 WRITE_CALENDAR 运行时权限。',
+          <String, dynamic>{
+            'title': <String, dynamic>{
+              'type': 'string',
+              'description': '事件标题',
+            },
+            'begin_ms': <String, dynamic>{
+              'type': 'number',
+              'description': '开始时间（Unix 毫秒）',
+            },
+            'end_ms': <String, dynamic>{
+              'type': 'number',
+              'description': '结束时间（Unix 毫秒），默认开始+1小时',
+            },
+            'description': <String, dynamic>{
+              'type': 'string',
+              'description': '事件描述',
+            },
+            'all_day': <String, dynamic>{
+              'type': 'boolean',
+              'description': '是否全天事件，默认 false',
+            },
+          },
+          req: <String>['title', 'begin_ms']),
+      _fn('exact_alarm',
+          '设置一个精确闹钟（setExactAndAllowWhileIdle，Doze 下也准点）。'
+          'Android 12+ 需用户在系统设置授权精确闹钟。',
+          <String, dynamic>{
+            'trigger_at_ms': <String, dynamic>{
+              'type': 'number',
+              'description': '触发时间（Unix 毫秒）',
+            },
+            'label': <String, dynamic>{
+              'type': 'string',
+              'description': '闹钟标签',
+            },
+          },
+          req: <String>['trigger_at_ms']),
+      _fn('secure_put',
+          '把敏感键值对写入加密存储（AES-256-GCM，密钥常驻 AndroidKeyStore）。'
+          '适合保存 API Key 等机密。',
+          <String, dynamic>{
+            'key': <String, dynamic>{'type': 'string', 'description': '键名'},
+            'value': <String, dynamic>{'type': 'string', 'description': '机密值'},
+          },
+          req: <String>['key', 'value']),
+      _fn('secure_get',
+          '从加密存储读取机密值（不存在返回 missing）。'
+          '写入用 secure_put。',
+          <String, dynamic>{
+            'key': <String, dynamic>{'type': 'string', 'description': '键名'},
+          },
+          req: <String>['key']),
     ];
 
 /// 5 个浏览器 Agent 工具声明。全部经 /api/browser/* 校验后由前端 WebView 执行。
