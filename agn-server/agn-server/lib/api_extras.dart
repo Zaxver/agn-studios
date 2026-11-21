@@ -24,6 +24,8 @@ import 'cloud_sync.dart';
 import 'conversation_meta.dart';
 import 'dart:typed_data' show Uint8List;
 import 'importer.dart' show importFrom;
+import 'migration_rikka_operit.dart'
+    show migrateExport, migrateImport;
 import 'theme_presets.dart'
     show kThemePresets, themePresetPatch, parseAssistantPreset;
 import 'ids.dart' show Ids;
@@ -91,6 +93,9 @@ class ApiExtras {
     // v1.4.34 审计 M4：三方迁移导入器（Chatbox/CherryStudio/DeepSeek）。
     // format 未知 → 400；解析结果逐条容错（skipped 计数不中断）。
     root.post('/api/import', _importExternalData);
+    // v1.4.34 审计 R2：RikkaHub / Operit 双向互导
+    root.post('/api/migrate/import', _migrateImport);
+    root.post('/api/migrate/export', _migrateExport);
     // v1.4.34 审计 J3：主题预设库 + 助手预设导入。
     // GET /api/theme-presets 列 8 套内置预设；POST /api/theme-presets/apply
     // 应用三键补丁（深合并进 general）；POST /api/assistants/import
@@ -1085,6 +1090,89 @@ class ApiExtras {
               'messages': ((c['messages'] as List).length),
             }).toList(),
     });
+  }
+  // ================= v1.4.34 审计 R2：RikkaHub / Operit 双向互导 =================
+  /// POST /api/migrate/import
+  /// body: {format: 'rikkahub'|'operit', data: {...}, dry_run?}
+  Future<Response> _migrateImport(Request req) async {
+    final body = await _body(req);
+    final format = (body['format'] ?? '').toString().trim().toLowerCase();
+    if (format.isEmpty) {
+      return _json({'ok': false,
+        'error': 'format is required (rikkahub / operit)'}, 400);
+    }
+    final data = body['data'];
+    if (data is! Map) {
+      return _json({'ok': false, 'error': 'data must be a JSON object'}, 400);
+    }
+    final r = migrateImport(format, Map<String, dynamic>.from(data));
+    if (r['error'] != null) {
+      return _json({'ok': false, 'error': r['error']}, 400);
+    }
+    final imported = (r['imported'] ?? 0) as int;
+    if (imported == 0) {
+      // 格式正确但无可导入会话：如实返回（不伪造成功）
+      return _json({
+        'ok': false,
+        'error': '未解析到可导入会话（检查导出格式）',
+        'imported': 0,
+        'skipped': r['skipped'],
+      }, 422);
+    }
+    final dryRun = body['dry_run'] == true;
+    if (!dryRun) {
+      store.conversations
+          .addAll((r['conversations'] as List).cast<Map<String, dynamic>>());
+      store.markDirty();
+    }
+    return _json({
+      'ok': true,
+      'format': format,
+      'dry_run': dryRun,
+      'imported': imported,
+      'skipped': r['skipped'],
+      if (r['nodes_skipped'] != null) 'nodes_skipped': r['nodes_skipped'],
+      if (dryRun)
+        'preview': (r['conversations'] as List).take(3).map((c) => {
+              'id': c['id'],
+              'title': c['title'],
+              'messages': ((c['messages'] as List).length),
+            }).toList(),
+    });
+  }
+
+  /// POST /api/migrate/export
+  /// body: {format: 'rikkahub'|'operit', conversation_ids?: [...], all?: bool}
+  /// 不传 conversation_ids 且 all != true → 400（不导出整个库以免误操作）。
+  Future<Response> _migrateExport(Request req) async {
+    final body = await _body(req);
+    final format = (body['format'] ?? '').toString().trim().toLowerCase();
+    if (format.isEmpty) {
+      return _json({'ok': false,
+        'error': 'format is required (rikkahub / operit)'}, 400);
+    }
+    final ids = body['conversation_ids'];
+    final all = body['all'] == true;
+    if (ids is! List && !all) {
+      return _json({
+        'ok': false,
+        'error': '需指定 conversation_ids 数组，或 all: true 导出全部',
+      }, 400);
+    }
+    final selected = all
+        ? store.conversations
+        : store.conversations
+            .where((c) => ids.contains(c['id']))
+            .toList();
+    if (selected.isEmpty) {
+      return _json({'ok': false,
+        'error': '未匹配到任何会话（ids 无效或库为空）'}, 422);
+    }
+    final r = migrateExport(format, selected);
+    if (r['ok'] != true) {
+      return _json(r, 400);
+    }
+    return _json(r);
   }
   // ================= v1.4.34 审计 J3：主题预设 + 助手预设 =================
   /// config 深合并（与 Api._mergeInto 同构：只覆盖同名键、保留未提及子键）。
