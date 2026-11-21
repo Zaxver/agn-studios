@@ -32,6 +32,8 @@
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <!-- v1.4.34 审计 I2：精确闹钟（SCHEDULE_EXACT_ALARM 由用户在设置授权，USE_EXACT_ALARM 仅日历类 app） -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- v1.4.34 审计 I1：开机广播（BOOT_COMPLETED 接收） -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Debugger page: overlay / battery / location / camera / mic -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- v1.4.32 · DEV-05：MediaProjection 前台服务（截屏需前台服务保活） -->
@@ -99,6 +101,20 @@
                 android:resource="@xml/device_admin" />
             <intent-filter>
                 <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+        <!-- v1.4.34 · 审计 I1：外部触发接收器（Tasker / Intent / 开机广播）。
+             BOOT_COMPLETED / QUICKBOOT 变体：开机自启触发；
+             EXTERNAL_TRIGGER：Tasker / am / 其它 App 显式 Intent 触发
+             （exported=true + signature 保护免任意 App 群发）。 -->
+        <receiver
+            android:name=".ExternalTriggerReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERSON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERSON" />
+                <action android:name="com.zaxver.agn_app.EXTERNAL_TRIGGER" />
             </intent-filter>
         </receiver>
 

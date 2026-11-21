@@ -152,10 +152,46 @@ class SystemChannel {
     }
     _ch.setMethodCallHandler((call) async {
       handler(call);
-      return null;
+return null;
     });
     return () {
       _ch.setMethodCallHandler(null);
+    };
+  }
+
+  // ───── v1.4.34 审计 I1：外部触发（Tasker/Intent/开机广播）─────
+
+  /// 外部触发通道（专用 channel，不与 agn/system 的 handler 互抢）。
+  static const _triggerCh = MethodChannel('agn/external_trigger');
+
+  /// 订阅外部触发事件（ExternalTriggerReceiver → Dart）。
+  ///
+  /// 回调收到 {trigger_id, source, title, body, at}；
+  /// 订阅方自行把事件 POST 到后端 `/api/triggers/external`
+  /// 落收件箱。返回取消订阅函数；通道缺失环境安全 no-op。
+  static void Function() listenExternalTrigger(
+      void Function(Map<String, String> event) onEvent) {
+    void handler(MethodCall call) {
+      if (call.method == 'external_trigger') {
+        final m = call.arguments;
+        if (m is Map) {
+          final event = <String, String>{};
+          for (final k in const [
+            'trigger_id', 'source', 'title', 'body', 'at'
+          ]) {
+            final v = m[k]?.toString();
+            if (v != null && v.isNotEmpty) event[k] = v;
+          }
+          if (event.isNotEmpty) onEvent(event);
+        }
+      }
+    }
+    _triggerCh.setMethodCallHandler((call) async {
+      handler(call);
+      return null;
+    });
+    return () {
+      _triggerCh.setMethodCallHandler(null);
     };
   }
 }

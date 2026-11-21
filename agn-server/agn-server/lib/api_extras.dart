@@ -65,6 +65,8 @@ class ApiExtras {
     root.get('/api/triggers', _getTriggers);
     root.post('/api/triggers', _saveTrigger);
     root.delete('/api/triggers/<id>', _deleteTrigger);
+    // v1.4.34 审计 I1：外部触发上报（Tasker/Intent/开机广播 → Dart 补交）。
+    root.post('/api/triggers/external', _externalTrigger);
     root.get('/api/quick-phrases', _getQuickPhrases);
     root.post('/api/quick-phrases', _setQuickPhrases);
     // v1.4.34 审计 A4：自定义价格表 + 按模型成本报表。
@@ -709,6 +711,47 @@ class ApiExtras {
     e['triggers'] = list;
     _writeExtras(e);
     return _json({'ok': true, 'removed': before - list.length});
+}
+
+  /// v1.4.34 审计 I1：外部触发上报落收件箱。
+  ///
+  /// 前端 Dart（listenExternalTrigger）把 Tasker / am 显式 Intent /
+  /// 开机 BOOT_COMPLETED 事件 POST 到这里；后端写 `config.extras.inbox`
+  /// （与定时触发同构，最多 100 条）。source 白名单 external / boot /
+  /// boot_variant，未知 source 如实 400。
+  Future<Response> _externalTrigger(Request req) async {
+    final body = await _body(req);
+    final source = (body['source'] ?? '').toString();
+    if (!const <String>['external', 'boot', 'boot_variant'].contains(source)) {
+      return _json(
+          <String, dynamic>{
+            'ok': false,
+            'error': 'source must be external / boot / boot_variant',
+          },
+          400);
+    }
+    final e = _extras();
+    final inbox = List<dynamic>.from((e['inbox'] as List?) ?? const []);
+    final now = DateTime.now();
+    inbox.insert(0, <String, dynamic>{
+      'id': 'ext-${now.millisecondsSinceEpoch}',
+      'at': now.toIso8601String(),
+      'title': (body['title'] ?? '外部触发').toString(),
+      'body': (body['body'] ?? body['message'] ?? '外部 Intent 触发').toString(),
+      'trigger_id': (body['trigger_id'] ?? '').toString(),
+      'source': source,
+      'read': false,
+    });
+    while (inbox.length > 100) {
+      inbox.removeLast();
+    }
+    e['inbox'] = inbox;
+    _writeExtras(e);
+    return _json(<String, dynamic>{
+      'ok': true,
+      'inbox_count': inbox.length,
+      'source': source,
+    });
   }
 
   // ---------------- 快捷消息 ----------------

@@ -120,6 +120,8 @@ class _MainScreenState extends State<MainScreen> {
   final _drawerKey = GlobalKey<ScaffoldState>();
   // v1.4.34 审计 M1：系统分享文本订阅（dispose 时取消）。
   void Function()? _shareTextSub;
+  // v1.4.34 审计 I1：外部触发订阅（收 dispose 时同步退订）。
+  void Function()? _extTriggerSub;
 
   // === v1.4.0：工作区 / 终端状态（工具调用可用性联动） ===
   String? _workspaceName; // 绑定的工作区名（null = 未绑定）
@@ -496,6 +498,15 @@ class _MainScreenState extends State<MainScreen> {
         _inputCtrl.text = t;
       }
     });
+    // v1.4.34 审计 I1：外部触发订阅（Tasker/Intent/开机广播 → POST 后端收件箱）。
+    _extTriggerSub = SystemChannel.listenExternalTrigger((event) {
+      widget.api.httpPost('/api/triggers/external', body: {
+        'source': event['source'] ?? 'external',
+        'trigger_id': event['trigger_id'] ?? '',
+        'title': event['title'] ?? '外部触发',
+        'body': event['body'] ?? '外部 Intent 触发',
+      }).catchError((_) => <String, dynamic>{'ok': false});
+    });
   }
 
   void _onBackendReady() {
@@ -536,6 +547,7 @@ class _MainScreenState extends State<MainScreen> {
     _reconnectTimer?.cancel();
     _fastReconnectTimer?.cancel();
     _shareTextSub?.call();
+    _extTriggerSub?.call();
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     // 先取消订阅再关连接：close 触发的 onDone 回调若在 defunct element

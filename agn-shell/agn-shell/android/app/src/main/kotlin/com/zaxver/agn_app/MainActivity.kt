@@ -48,6 +48,8 @@ class MainActivity : FlutterActivity() {
         try { overlayChannel?.attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         // v1.4.34 审计 B2/B3/B4/I2/I3（第十九批）：Android 信息通道
         try { AndroidInfoChannel(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
+        // v1.4.34 审计 I1：外部触发通道（Tasker/Intent/开机广播 → Dart 补交）
+        try { ExternalTriggerChannel.attach(flutterEngine) } catch (e: Exception) { /* no-op */ }
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "agn/system")
         channel?.setMethodCallHandler { call, result ->
             try {
