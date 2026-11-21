@@ -863,6 +863,25 @@ Future<Map<String, dynamic>> _runSkillScript(Map<String, dynamic> args) async {
 /// 步骤执行器复用 _runTool（完整工具链可用，含 MCP 桥接与门控）；
 /// 单步 max 步数 16（防失控长链）；结果整体回传（截断由 _clipResult 统一）。
 Future<Map<String, dynamic>> _runWorkflow(Map<String, dynamic> args) async {
+  // v1.4.34 审计 E1：workflow_id 引用持久化定义（store.workflows，
+  // /api/workflows CRUD 管理）。优先于 name+steps 临时定义。
+  final wfId = (args['workflow_id'] ?? '').toString().trim();
+  if (wfId.isNotEmpty) {
+    final stored = store.workflows
+        .where((w) => (w['id'] ?? '') == wfId)
+        .firstOrNull;
+    if (stored == null) {
+      return <String, dynamic>{
+        'success': false,
+        'output': '工作流不存在：$wfId（可先经 /api/workflows 保存）',
+      };
+    }
+    final r = await runWorkflow(WorkflowDef.fromJson(stored), _runTool);
+    return <String, dynamic>{
+      'success': r.ok,
+      'output': jsonEncode(r.toJson()),
+    };
+  }
   final name = (args['name'] ?? '').toString().trim();
   final rawSteps = args['steps'];
   if (name.isEmpty) {
@@ -1552,6 +1571,9 @@ String relevantMemories(String? query) {
         if (streamEnabled)
           'stream_options': <String, dynamic>{'include_usage': true},
       },
+      // v1.4.34 审计 M6：厂商内置工具开关——见下方 buildUpstreamRequest
+      // 的 serverTools / serverToolOptions 参数（不走 bodyOverrides：
+      // List 类型 override 会整体覆盖 function tools，必须追加）。
     };
     final spec = buildUpstreamRequest(
       protocol: protocol,
@@ -1563,6 +1585,10 @@ String relevantMemories(String? query) {
       temperature: ((agent['temperature'] ?? 0.7) as num).toDouble(),
       maxTokens: ((agent['max_tokens'] ?? 8192) as num).toInt(),
       tools: toolsEnabled ? _toolSchemas() : null,
+      // v1.4.34 审计 M6：厂商内置工具——server-side 声明追加（不覆盖
+      // function tools）+ request 级选项键。未配置 → 空，零回归。
+      serverTools: _serverToolDeclarations(prov),
+      serverToolOptions: _serverToolOptions(prov),
       customHeaders: customHeaders,
       bodyOverrides: <String, dynamic>{
         ...builtinOverrides,
@@ -2237,6 +2263,49 @@ String relevantMemories(String? query) {
   /// v1.4.0：默认工具全集（文件/终端/HTTP/计算/记忆/角色卡/会话/设备桥接）
   // MCP_HOOK：动态工具注入点见文件顶部 mcpDynamicTools（顶层列表），
   // 本方法返回末尾会把它拼接进来；签名仅依赖 List<Map<String,dynamic>>。
+  /// v1.4.34 审计 M6：provider 级厂商内置工具开关。
+  /// builtin_tools 配置（provider 对象的 Map 字段，{工具名: bool}）：
+  ///   {'web_search': true}          → 各协议的联网搜索声明；
+  ///   {'anthropic_web_search': true} → Anthropic server tool 专用；
+  ///   {'google_search': true}       → Gemini googleSearch grounding 专用。
+  /// 未配置 / 全 false → 两个方法都返回空（零回归，不加任何键）。
+  ///
+  /// server-side 工具声明数组（追加到各协议 tools，不覆盖 function 工具）。
+  List<Map<String, dynamic>> _serverToolDeclarations(
+      Map<String, dynamic>? prov) {
+    if (prov == null) return const [];
+    final bt = prov['builtin_tools'];
+    if (bt is! Map || bt.isEmpty) return const [];
+    final protocol = resolveProtocol(prov['protocol']);
+    if (protocol == UpstreamProtocol.anthropicMessages) {
+      if (bt['anthropic_web_search'] == true || bt['web_search'] == true) {
+        return [
+          {'type': 'web_search_20250305'},
+        ];
+      }
+    } else if (protocol == UpstreamProtocol.googleGenerative) {
+      if (bt['google_search'] == true || bt['web_search'] == true) {
+        return [
+          {'googleSearch': <String, dynamic>{}},
+        ];
+      }
+    }
+    return const [];
+  }
+
+  /// request 级工具选项（顶层键并入 body，如 web_search_options）。
+  Map<String, dynamic> _serverToolOptions(Map<String, dynamic>? prov) {
+    if (prov == null) return const {};
+    final bt = prov['builtin_tools'];
+    if (bt is! Map || bt.isEmpty) return const {};
+    final protocol = resolveProtocol(prov['protocol']);
+    final out = <String, dynamic>{};
+    // OpenAI Chat：web_search_options（官方 Search 的 request 级开关）
+    if (protocol == UpstreamProtocol.openaiChat && bt['web_search'] == true) {
+      out['web_search_options'] = <String, dynamic>{};
+    }
+    return out;
+  }
   List<Map<String, dynamic>> _toolSchemas() {
     Map<String, dynamic> fn(String name, String desc, Map<String, dynamic> props,
         {List<String>? req}) =>

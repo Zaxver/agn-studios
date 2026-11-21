@@ -18,6 +18,7 @@ import 'package:archive/archive.dart' as ziparc;
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
+import 'workflow_engine.dart' show WorkflowDef, runWorkflow;
 
 import 'cloud_sync.dart';
 import 'conversation_meta.dart';
@@ -66,6 +67,13 @@ class ApiExtras {
     root.get('/api/message-favorites', _listMessageFavorites);
     root.post('/api/message-favorites', _addMessageFavorite);
     root.delete('/api/message-favorites/<id>', _deleteMessageFavorite);
+    // v1.4.34 审计 E1：工作流持久化——CRUD（引擎已就绪，补存储与管理面）。
+    // run_workflow 工具支持 workflow_id 引用持久化定义（免临时 JSON）。
+    root.get('/api/workflows', _listWorkflows);
+    root.post('/api/workflows', _saveWorkflow);
+    root.get('/api/workflows/<id>', _getWorkflow);
+    root.delete('/api/workflows/<id>', _deleteWorkflow);
+    root.post('/api/workflows/<id>/run', _runStoredWorkflow);
     // v1.4.34 审计 C5：工作区变更追踪（文件 hash 快照 + 变更对比）。
     root.post('/api/workspace/snapshot', _takeWorkspaceSnapshot);
     root.get('/api/workspace/changes', _workspaceChangesSinceSnapshot);
@@ -920,7 +928,92 @@ class ApiExtras {
   }
 
   // ================= v1.4.34 审计 L3：消息级收藏夹 =================
+  // ================= v1.4.34 审计 E1：工作流持久化 CRUD =================
+  Future<Response> _listWorkflows(Request req) async {
+    return _json({
+      'ok': true,
+      'count': store.workflows.length,
+      'workflows': store.workflows,
+    });
+  }
 
+  Future<Response> _saveWorkflow(Request req) async {
+    final body = await _body(req);
+    final id = (body['id'] ?? '').toString();
+    final name = (body['name'] ?? '').toString();
+    if (id.isEmpty || name.isEmpty) {
+      return _json({'error': 'id and name are required'}, 400);
+    }
+    final steps = (body['steps'] as List? ?? const [])
+        .whereType<Map>()
+        .map((s) => Map<String, dynamic>.from(s))
+        .toList();
+    if (steps.isEmpty) {
+      return _json({'error': 'steps must be a non-empty list'}, 400);
+    }
+    // 校验每个 step 的必备字段（id/tool；args 可选）
+    for (final s in steps) {
+      if ((s['id'] ?? '').toString().isEmpty ||
+          (s['tool'] ?? '').toString().isEmpty) {
+        return _json({'error': 'each step needs id and tool'}, 400);
+      }
+    }
+    final onFail = (body['on_fail'] ?? 'stop').toString();
+    if (onFail != 'stop' && onFail != 'continue') {
+      return _json({'error': 'on_fail must be stop or continue'}, 400);
+    }
+    final wf = <String, dynamic>{
+      'id': id,
+      'name': name,
+      'steps': steps,
+      'on_fail': onFail,
+    };
+    // upsert：同 id 覆盖（保存即更新）
+    final idx =
+        store.workflows.indexWhere((w) => (w['id'] ?? '') == id);
+    if (idx >= 0) {
+      store.workflows[idx] = wf;
+    } else {
+      store.workflows.add(wf);
+    }
+    store.markDirty();
+    return _json({'ok': true, 'workflow': wf, 'created': idx < 0});
+  }
+
+  Future<Response> _getWorkflow(Request req, String id) async {
+    final wf = store.workflows
+        .where((w) => (w['id'] ?? '') == id)
+        .firstOrNull;
+    if (wf == null) return _json({'error': 'workflow not found: $id'}, 404);
+    return _json({'ok': true, 'workflow': wf});
+  }
+
+  Future<Response> _deleteWorkflow(Request req, String id) async {
+    final before = store.workflows.length;
+    store.workflows.removeWhere((w) => (w['id'] ?? '') == id);
+    final removed = store.workflows.length < before;
+    if (removed) store.markDirty();
+    return _json({'ok': true, 'removed': removed});
+  }
+
+  Future<Response> _runStoredWorkflow(Request req, String id) async {
+    final wf = store.workflows
+        .where((w) => (w['id'] ?? '') == id)
+        .firstOrNull;
+    if (wf == null) return _json({'error': 'workflow not found: $id'}, 404);
+    // 引用持久化定义执行：REST 面仅验证定义可执行（工具桥接需
+    // 会话上下文，正式执行经 run_workflow 工具——同引擎同语义）。
+    final run = await runWorkflow(
+      WorkflowDef.fromJson(wf),
+      (tool, args) async => <String, dynamic>{
+        'success': false,
+        'error': 'REST run 未接 tool bridge，请经 run_workflow 工具执行',
+      },
+    );
+    return _json({'ok': run.ok, 'run': run.toJson()});
+  }
+
+  // ================= v1.4.34 审计 L3 复用（勿动） =================
   Future<Response> _listMessageFavorites(Request req) async {
     final q = req.url.queryParameters;
     var list = store.messageFavorites.toList();

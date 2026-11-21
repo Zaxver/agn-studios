@@ -53,6 +53,10 @@ class Store {
   List<Map<String, dynamic>> injects = [];
   /// v1.4.34 审计 L3：消息级收藏夹（{id, convId, msgId, role, content, note, savedAt}）
   List<Map<String, dynamic>> messageFavorites = [];
+  /// v1.4.34 审计 E1：工作流持久化（WorkflowDef.toJson 原样存储：
+  /// {id, name, steps: [{id, tool, args, when}], on_fail}）。
+  /// 引擎不改造（执行时从集合读入 WorkflowDef 即可）。
+  List<Map<String, dynamic>> workflows = [];
   /// v1.4.0：IP 限流状态（prov → 解除时间戳 ms）。检测到按 IP 限流时，
   /// 该提供商所有 Key 自动冷却到解除时间，期间不发请求。
   final Map<String, int> ipLimitedUntil = {};
@@ -222,6 +226,8 @@ class Store {
     injects = ((j['injects'] as List?) ?? const []).cast<Map<String, dynamic>>();
     messageFavorites = ((j['message_favorites'] as List?) ?? const [])
         .cast<Map<String, dynamic>>();
+    workflows = ((j['workflows'] as List?) ?? const [])
+        .cast<Map<String, dynamic>>();
     recycled = (j['recycled'] ?? 0) as int;
     stats = (j['stats'] ?? stats) as Map<String, dynamic>;
     usageLog
@@ -336,6 +342,7 @@ class Store {
         'skills': skills,
         'injects': injects,
         'message_favorites': messageFavorites,
+        'workflows': workflows,
         'recycled': recycled,
         'stats': stats,
         'usage_log': usageLog,

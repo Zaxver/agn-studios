@@ -86,6 +86,13 @@ UpstreamRequestSpec buildUpstreamRequest({
   //   anthropic_thinking   → Anthropic extended thinking 配置（Map）
   //   cache_control        → Anthropic system prompt 缓存标记（Map）
   Map<String, dynamic>? protocolOptions,
+  // v1.4.34 审计 M6：厂商内置（server-side）工具声明——按协议原样追加：
+  //   openaiChat: web_search_options 等 request 级键直接并入 body；
+  //   anthropic:  tools 数组追加 {type:'web_search_20250305'} 等声明；
+  //   google:     tools 数组追加 {googleSearch:{}} 等 grounding 声明。
+  // null / 空 → 零变化（既有调用方不受影响）。
+  List<Map<String, dynamic>>? serverTools,
+  Map<String, dynamic>? serverToolOptions,
 }) {
   final trimmed = _trimBase(base);
   Uri uri = Uri.parse(trimmed);
@@ -114,6 +121,15 @@ UpstreamRequestSpec buildUpstreamRequest({
       if (tools != null && tools.isNotEmpty) {
         body['tools'] = tools;
         body['tool_choice'] = 'auto';
+      }
+      // v1.4.34 审计 M6：request 级内置工具选项（如 web_search_options）
+      if (serverToolOptions != null && serverToolOptions.isNotEmpty) {
+        body.addAll(serverToolOptions);
+      }
+      // serverTools 声明（openai_chat 无此协议级数组语义，作为 tools 追加）
+      if (serverTools != null && serverTools.isNotEmpty) {
+        final cur = (body['tools'] as List?) ?? const [];
+        body['tools'] = [...cur, ...serverTools];
       }
       if (stream) {
         body['stream_options'] = <String, dynamic>{'include_usage': true};
@@ -198,6 +214,10 @@ UpstreamRequestSpec buildUpstreamRequest({
       };
       if (tools != null && tools.isNotEmpty) {
         body['tools'] = _responsesTools(tools);
+      }
+      // v1.4.34 审计 M6：Responses 协议 request 级工具选项（如 web_search）。
+      if (serverToolOptions != null && serverToolOptions.isNotEmpty) {
+        body.addAll(serverToolOptions);
       }
       final prevId = protocolOptions?['previous_response_id'];
       if (prevId is String && prevId.isNotEmpty) {
@@ -290,6 +310,11 @@ UpstreamRequestSpec buildUpstreamRequest({
       if (sysParts.isNotEmpty) body['system'] = sysParts.join('\n');
       if (tools != null && tools.isNotEmpty) {
         body['tools'] = _anthropicTools(tools);
+      }
+      // v1.4.34 审计 M6：server tools（web_search_20250305 等）追加到 tools 数组
+      if (serverTools != null && serverTools.isNotEmpty) {
+        final cur = (body['tools'] as List?) ?? const [];
+        body['tools'] = [...cur, ...serverTools];
       }
       final thinking = protocolOptions?['anthropic_thinking'];
       if (thinking is Map) {
@@ -431,6 +456,11 @@ UpstreamRequestSpec buildUpstreamRequest({
         body['tools'] = <Map<String, dynamic>>[
           <String, dynamic>{'functionDeclarations': _googleTools(tools)},
         ];
+      }
+      // v1.4.34 审计 M6：Gemini server tools（googleSearch 等）追加到 tools 数组
+      if (serverTools != null && serverTools.isNotEmpty) {
+        final cur = (body['tools'] as List?) ?? const [];
+        body['tools'] = [...cur, ...serverTools];
       }
       break;
   }
