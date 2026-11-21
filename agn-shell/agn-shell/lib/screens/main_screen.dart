@@ -2088,6 +2088,34 @@ class _MainScreenState extends State<MainScreen> {
             ],
           ),
           const SizedBox(height: 8),
+          // v1.4.34 审计 R5：中断恢复提示——后端启动时从 stream_journal
+          // 恢复出的半成品消息（interrupted: true），灰框提示已保留的内容
+          // 因上次生成中途中断（退出 App/系统回收/崩溃），非错误、可继续。
+          if (msg.interrupted) ...[
+            Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.grey[850] ?? Colors.black26,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.history_toggle_off,
+                      size: 13, color: Colors.grey[400]),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      tr('上次生成中途中断，已保留已生成的部分内容'),
+                      style:
+                          TextStyle(fontSize: 10.5, color: Colors.grey[400]),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           // v1.4.12：新格式消息（带有序内容块）按序渲染——思考/正文/工具
           // 严格按生成顺序排列，多块不覆盖；旧格式消息走原渲染路径
           if ((msg.parts ?? const []).isNotEmpty)

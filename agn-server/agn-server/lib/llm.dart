@@ -65,6 +65,7 @@ import 'skill_guard.dart' show activeSkillGuard;
 import 'skill_md.dart'
     show SkillDoc, parseSkillMd, parseSkillScripts, skillToolSchemas;
 import 'store.dart';
+import 'stream_journal.dart';
 // 审计 2026-11 §三.9：工作流引擎（batch3 已建引擎，本批接线为工具）。
 import 'workflow_engine.dart';
 import 'sub_agent.dart'
@@ -1080,6 +1081,39 @@ String relevantMemories(String? query) {
     bool skipUserTurn = false,
   }) async {
     this.bridge = bridge ?? this.bridge;
+    // v1.4.34 审计 R5：流式 Journal——进程被杀（退出 App/系统回收/崩溃）时
+    // 半成品只在内存，`appendAssistantTurn` 只在 _finish 才写 store →
+    // 重进后正在生成的内容全丢（重新生成场景下旧回复已归档为分支 = 双重
+    // 丢失）。此处开 journal：事件增量落 JSONL，启动时恢复为带
+    // `interrupted: true` 的半成品消息（stream_journal.dart）。包装层只记录
+    // 事件、透传原回调，IO 失败静默降级（保险层不反噬生成主链路）。
+    // journal 在 convId 落定后 begin（见下）；此前事件直接透传。
+    StreamJournal? journal;
+    final origOnEvent = onEvent;
+    void emitWithJournal(Map<String, dynamic> ev) {
+      final j = journal;
+      if (j != null) {
+        switch (ev['type']) {
+          case 'text_chunk':
+          case 'reasoning':
+          case 'tool_call':
+          case 'tool_result':
+            j.append(ev['type'] as String, ev);
+        }
+        // 终态单点收口：done / error 后流已结束（含取消落库、上游失败
+        // partial 落库、_finish 成功落库三条路径，终态事件都必发）。
+        // close 删 journal——进程死于此后的任何点，恢复逻辑无残留可救。
+        if (ev['type'] == 'done' || ev['type'] == 'error') {
+          j.close();
+        }
+      }
+      origOnEvent(ev);
+    }
+
+    // 参数重绑定：函数体内所有 onEvent(...)（含传给 _streamFromProvider /
+    // 工具循环的回调引用）自动经过记录层，零侵入既有调用点。
+    onEvent = emitWithJournal;
+
     // v1.2.5：前端首条消息的 conversation_id 为空 → 由后端负责建会话，并
     // 在 done 事件回传真实 id。此前前端拿不到新会话 id，done 后无法重取
     // （表现为消息不刷新、工具调用卡片被"吞掉"）。
@@ -1114,6 +1148,10 @@ String relevantMemories(String? query) {
     if (!skipUserTurn) {
       store.appendUserTurn(convId, content, attachments: attachments);
     }
+    // R5 journal 落定：convId 已解析、用户消息已落库——此后开始增量记录
+    // （此前 status/done 等事件不落盘不影响恢复：恢复重建的只是半成品正文）。
+    journal = StreamJournal.begin(store.dataDir, convId, model, content,
+        attachments: attachments);
     if (isCancelled != null && isCancelled()) {
       onEvent({'type': 'done', 'content': '', 'cancelled': true,
         'conversation_id': convId});

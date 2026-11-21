@@ -86,7 +86,10 @@ class ChatMessage {
   /// {kind:'tool',call:{id,name,arguments,output,success,at}}] 按时间序。
   /// 历史消息按序渲染，多个思考/工具块不再互相覆盖；空/缺省走旧格式渲染。
   final List<Map<String, dynamic>>? parts;
-
+  /// v1.4.34 审计 R5：流式中断恢复标记——进程被杀后启动时由
+  /// stream_journal 恢复出的半成品消息（后端打 interrupted: true），
+  /// 气泡渲染「上次生成中断」提示；正常消息缺省为 false。
+  final bool interrupted;
   ChatMessage({
     required this.id,
     required this.role,
@@ -101,6 +104,7 @@ class ChatMessage {
     this.alts,
     this.branchSnapshots,
     this.parts,
+    this.interrupted = false,
   });
 
   /// v1.4.13：仅替换 id 用（done 后对齐服务端消息 id，不重渲染、不吞内容）
@@ -118,6 +122,7 @@ class ChatMessage {
         alts: alts,
         branchSnapshots: branchSnapshots,
         parts: parts ?? this.parts,
+        interrupted: interrupted,
       );
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
@@ -157,6 +162,8 @@ class ChatMessage {
             return m;
           })
           .toList(),
+      // v1.4.34 审计 R5：后端恢复出的半成品消息带 interrupted: true
+      interrupted: json['interrupted'] == true,
     );
   }
 
@@ -195,6 +202,8 @@ class ChatMessage {
           ],
         if (alts != null) 'alts': [for (final a in alts!) a.toPersistJson()],
         if (parts != null && parts!.isNotEmpty) 'parts': parts,
+        // v1.4.34 审计 R5：中断标记随落库往返保留（编辑/分支归档不丢提示）
+        if (interrupted) 'interrupted': true,
         if (branchSnapshots != null)
           'branch_snapshots': [
             for (final b in branchSnapshots!)

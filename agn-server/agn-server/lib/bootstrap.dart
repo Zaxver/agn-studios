@@ -31,6 +31,7 @@ import 'package:agn_server/mcp_api.dart';
 import 'package:agn_server/native_capabilities.dart'
     show deviceImplementationLedger;
 import 'package:agn_server/store.dart';
+import 'package:agn_server/stream_journal.dart';
 import 'package:agn_server/web_ui_v2.dart';
 import 'a2a_api.dart';
 import 'version.dart';
@@ -78,6 +79,19 @@ class AgnServer {
     }
 
     final store = Store(dataDir)..seed();
+    // v1.4.34 审计 R5：流式 Journal 启动恢复——上次进程死亡时残留的
+    // stream_journal/*.jsonl 里有已落盘的流式增量（text_chunk/reasoning/
+    // tool_call/tool_result），据此重建半成品 assistant 消息（带
+    // interrupted: true），退出 App/系统回收/崩溃后重进不再吞对话内容。
+    // 全 IO 容错：恢复失败仅记日志，绝不阻断启动。
+    try {
+      final recovered = recoverInterruptedStreams(store);
+      final n = (recovered['recovered'] as num?)?.toInt() ?? 0;
+      if (n > 0) {
+        stdout.writeln(
+            '[R5] 已恢复 $n 条中断流式半成品消息（见 stream_journal 恢复日志）');
+      }
+    } catch (_) {}
     _store = store;
     final api = Api(store);
     final chat = ChatService(store);
