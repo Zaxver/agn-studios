@@ -22,7 +22,11 @@ import 'workflow_engine.dart' show WorkflowDef, runWorkflow;
 
 import 'cloud_sync.dart';
 import 'conversation_meta.dart';
+import 'dart:typed_data' show Uint8List;
 import 'importer.dart' show importFrom;
+// v1.4.34 审计 O1：Skills 三路导入（本地 ZIP / 单 Markdown / GitHub URL）。
+import 'skill_importer.dart'
+    show importSkillFromGithub, importSkillFromMarkdown, importSkillFromZipBytes;
 import 'document_parser.dart';
 import 'message_index.dart';
 import 'model_registry.dart';
@@ -84,6 +88,9 @@ class ApiExtras {
     // v1.4.34 审计 M4：三方迁移导入器（Chatbox/CherryStudio/DeepSeek）。
     // format 未知 → 400；解析结果逐条容错（skipped 计数不中断）。
     root.post('/api/import', _importExternalData);
+    // v1.4.34 审计 O1：Skills 三路导入（本地 ZIP / 单 Markdown / GitHub URL）。
+    // 模式判定：base64_zip / markdown / github_url；dry_run 只预览不入库。
+    root.post('/api/skills/import', _importSkills);
     // v1.4.34 审计 C5：工作区变更追踪（文件 hash 快照 + 变更对比）。
     root.post('/api/workspace/snapshot', _takeWorkspaceSnapshot);
     root.get('/api/workspace/changes', _workspaceChangesSinceSnapshot);
@@ -1068,6 +1075,118 @@ class ApiExtras {
               'messages': ((c['messages'] as List).length),
             }).toList(),
     });
+  }
+  // v1.4.34 审计 O1：Skills 三路导入 handler。
+  // 模式判定：mode=zip(markdown→base64_zip)/markdown/github(url)；或按
+  // body 键自动识别（zip_base64 / markdown / github_url）。
+  Future<Response> _importSkills(Request req) async {
+    final body = await _body(req);
+    final dryRun = body['dry_run'] == true;
+    final mode = (body['mode'] ?? '').toString().trim().toLowerCase();
+    // —— GitHub URL 路 ——
+    final ghUrl = (body['github_url'] ?? body['url'] ?? '').toString().trim();
+    if (mode == 'github' || (mode.isEmpty && ghUrl.isNotEmpty)) {
+      if (ghUrl.isEmpty) {
+        return _json({'error': 'github_url is required'}, 400);
+      }
+      final branch = (body['branch'] ?? '').toString().trim();
+      final r = await importSkillFromGithub(
+          ghUrl, branch: branch.isEmpty ? null : branch);
+      if (r.imported == 0) {
+        return _json({
+          'ok': false,
+          'error': switch (r.source) {
+            'bad_url' => '无法解析 GitHub URL（需要 owner/repo 或完整 codeload 链接）',
+            'network_error' => 'tarball 拉取失败（网络不可达或仓库不存在）',
+            'no_skills_dir' => '仓库内未找到 .md 文件',
+            'no_md_in_skills' => '仓库内无 skills/skill/agents 目录下的 .md',
+            _ => '未导入任何技能',
+          },
+          'imported': 0,
+        }, 422);
+      }
+      final saved = dryRun ? 0 : _upsertSkills(r.skills);
+      return _json({
+        'ok': true,
+        'dry_run': dryRun,
+        'imported': r.imported,
+        'skipped': r.skipped,
+        'source': r.source,
+        if (dryRun) 'preview': r.skills.take(5).map((s) => s['name']).toList(),
+        if (!dryRun) 'saved': saved,
+      });
+    }
+    // —— 本地 ZIP 路（base64）——
+    final zipB64 = (body['zip_base64'] ?? body['base64_zip'] ?? '').toString();
+    if (mode == 'zip' || (mode.isEmpty && zipB64.isNotEmpty)) {
+      if (zipB64.isEmpty) {
+        return _json({'error': 'zip_base64 is required'}, 400);
+      }
+      Uint8List zipBytes;
+      try {
+        zipBytes = base64Decode(zipB64);
+      } catch (e) {
+        return _json({'error': 'zip_base64 解码失败: $e'}, 400);
+      }
+      final r = importSkillFromZipBytes(zipBytes);
+      if (r.imported == 0) {
+        return _json({
+          'ok': false,
+          'error': 'ZIP 内未找到可导入的 .md 技能文件',
+          'imported': 0,
+          'skipped': r.skipped,
+        }, 422);
+      }
+      final saved = dryRun ? 0 : _upsertSkills(r.skills);
+      return _json({
+        'ok': true,
+        'dry_run': dryRun,
+        'imported': r.imported,
+        'skipped': r.skipped,
+        'source': r.source,
+        if (dryRun) 'preview': r.skills.take(5).map((s) => s['name']).toList(),
+        if (!dryRun) 'saved': saved,
+      });
+    }
+    // —— 单 Markdown 路 ——
+    final md = (body['markdown'] ?? body['content'] ?? '').toString();
+    if (mode == 'markdown' || mode.isEmpty) {
+      if (md.trim().isEmpty) {
+        return _json({'error': 'markdown content is required'}, 400);
+      }
+      final name = (body['name'] ?? '').toString().trim();
+      final r = importSkillFromMarkdown(md, sourcePath: name.isEmpty ? 'inline.md' : '$name.md');
+      if (r.imported == 0) {
+        return _json({'error': 'markdown 内容为空'}, 422);
+      }
+      final saved = dryRun ? 0 : _upsertSkills(r.skills);
+      return _json({
+        'ok': true,
+        'dry_run': dryRun,
+        'imported': r.imported,
+        'source': r.source,
+        if (dryRun) 'preview': r.skills.map((s) => s['name']).toList(),
+        if (!dryRun) 'saved': saved,
+      });
+    }
+    return _json({'error': 'unknown mode: $mode'}, 400);
+  }
+  /// 技能入库（同名覆盖 upsert，与 POST /skills 语义一致）。
+  int _upsertSkills(List<Map<String, dynamic>> skills) {
+    var n = 0;
+    for (final sk in skills) {
+      final name = (sk['name'] ?? '').toString();
+      if (name.isEmpty) continue;
+      final i = store.skills.indexWhere((s) => s['name'] == name);
+      if (i >= 0) {
+        store.skills[i] = sk;
+      } else {
+        store.skills.add(sk);
+      }
+      n++;
+    }
+    if (n > 0) store.markDirty();
+    return n;
   }
   List<Map<String, dynamic>> _queue() {
     final e = store.config['extras'];
