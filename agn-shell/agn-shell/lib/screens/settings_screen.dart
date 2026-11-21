@@ -707,8 +707,34 @@ class _ThemePageState extends State<_ThemePage> with _Cfg {
     (tr('淡蓝紫'), Color(0xFFA5B4FC)),
     (tr('淡蓝'), Color(0xFF93C5FD)),
     (tr('淡紫'), Color(0xFFB9A8F9)),
-    (tr('樱粉'), Color(0xFFF9A8C9)),
+(tr('樱粉'), Color(0xFFF9A8C9)),
   ];
+  // v1.4.34 审计 J3：内置主题预设（id → 显示名；与后端 kThemePresets 对齐）。
+  static const List<(String, String)> _themePresetIds = <(String, String)>[
+    ('default-lilac', '淡蓝紫（默认）'),
+    ('ocean-blue', '海蓝'),
+    ('violet-dream', '紫罗兰'),
+    ('sakura-pink', '樱粉'),
+    ('paper-light', '纸白'),
+    ('system-follow', '跟随系统'),
+    ('blue-grey-light', '海蓝·纸白'),
+    ('sakura-dark', '樱粉·深空'),
+  ];
+  Future<void> _applyThemePreset(String presetId) async {
+    try {
+      final r = await api.httpPost('/api/theme-presets/apply',
+          body: {'preset_id': presetId});
+      if (!mounted) return;
+      if (r['ok'] == true) {
+        TopToast.show(context, '已应用主题预设');
+      } else {
+        TopToast.show(context, '预设应用失败：${r['error'] ?? '未知原因'}', error: true);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      TopToast.show(context, '预设应用异常：$e', error: true);
+    }
+  }
 
   bool _dcBusy = false;
   Map<String, dynamic>? _dcResult;
@@ -754,6 +780,19 @@ class _ThemePageState extends State<_ThemePage> with _Cfg {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          _secLabel(tr('主题预设')),
+          // v1.4.34 审计 J3：8 套内置主题预设（一键切换主题色/亮暗/纯黑组合）。
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final (id, name) in _themePresetIds)
+                ActionChip(
+                  label: Text(name, style: const TextStyle(fontSize: 12)),
+                  onPressed: () => _applyThemePreset(id),
+                ),
+            ],
+          ),
           _secLabel(tr('深色模式')),
           _chips([('system', tr('跟随系统')), ('dark', tr('深色')), ('light', tr('浅色'))],
               mode, (v) => patch({'general': {'theme_mode': v}})),

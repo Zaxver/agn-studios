@@ -24,12 +24,18 @@ android {
     compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
-    }
+    // v1.4.34 arm64 构建机适配：quickjs_jni 已预编译进 jniLibs/arm64-v8a/
+    // （本机 clang + NDK sysroot 交叉编译，NEEDED=libquickjs.so 双保险已验证）。
+    // arm64 Linux 无官方 NDK，externalNativeBuild 的 x86_64 工具链跑不了，
+    // 预编译产物路线下直接关闭 externalNativeBuild，AGP 会照常打包 jniLibs。
+    // 若需重新从源码编译，把 jniLibs/arm64-v8a/libagn_quickjs_jni.so 删除
+    // 并恢复下方 externalNativeBuild 块（x86_64 构建机路线）。
+    // externalNativeBuild {
+    //     cmake {
+    //         path = file("src/main/cpp/CMakeLists.txt")
+    //         version = "3.22.1"
+    //     }
+    // }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

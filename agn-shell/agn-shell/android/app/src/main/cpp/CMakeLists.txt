@@ -1,4 +1,12 @@
 cmake_minimum_required(VERSION 3.22)
+# v1.4.34 arm64 构建机适配：若 jniLibs 已有预编译 libagn_quickjs_jni.so
+# （本机 clang + NDK sysroot 交叉编译产物），则跳过 C 编译器检测直接返回。
+# （arm64 Linux 无官方 NDK，Gradle 的 externalNativeBuild 会因 x86_64 工具链
+#  无法执行而失败；预编译产物路线绕开这一限制，NEEDED 仍为 libquickjs.so。）
+if(EXISTS "${CMAKE_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libagn_quickjs_jni.so")
+    message(STATUS "Using prebuilt libagn_quickjs_jni.so for ${ANDROID_ABI}: skip native build")
+    return()
+endif()
 project(agn_quickjs)
 
 # v1.4.32: Only build for arm64-v8a (libquickjs.so only available for this ABI)

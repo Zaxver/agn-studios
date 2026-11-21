@@ -24,6 +24,9 @@ import 'cloud_sync.dart';
 import 'conversation_meta.dart';
 import 'dart:typed_data' show Uint8List;
 import 'importer.dart' show importFrom;
+import 'theme_presets.dart'
+    show kThemePresets, themePresetPatch, parseAssistantPreset;
+import 'ids.dart' show Ids;
 // v1.4.34 审计 O1：Skills 三路导入（本地 ZIP / 单 Markdown / GitHub URL）。
 import 'skill_importer.dart'
     show importSkillFromGithub, importSkillFromMarkdown, importSkillFromZipBytes;
@@ -88,6 +91,13 @@ class ApiExtras {
     // v1.4.34 审计 M4：三方迁移导入器（Chatbox/CherryStudio/DeepSeek）。
     // format 未知 → 400；解析结果逐条容错（skipped 计数不中断）。
     root.post('/api/import', _importExternalData);
+    // v1.4.34 审计 J3：主题预设库 + 助手预设导入。
+    // GET /api/theme-presets 列 8 套内置预设；POST /api/theme-presets/apply
+    // 应用三键补丁（深合并进 general）；POST /api/assistants/import
+    // 助手预设 JSON → personas 骨架（缺 name 逐条跳过计数）。
+    root.get('/api/theme-presets', _listThemePresets);
+    root.post('/api/theme-presets/apply', _applyThemePreset);
+    root.post('/api/assistants/import', _importAssistantPreset);
     // v1.4.34 审计 O1：Skills 三路导入（本地 ZIP / 单 Markdown / GitHub URL）。
     // 模式判定：base64_zip / markdown / github_url；dry_run 只预览不入库。
     root.post('/api/skills/import', _importSkills);
@@ -1074,6 +1084,102 @@ class ApiExtras {
               'title': c['title'],
               'messages': ((c['messages'] as List).length),
             }).toList(),
+    });
+  }
+  // ================= v1.4.34 审计 J3：主题预设 + 助手预设 =================
+  /// config 深合并（与 Api._mergeInto 同构：只覆盖同名键、保留未提及子键）。
+  void _mergeGeneral(Map<String, dynamic> base, Map<String, dynamic> patch) {
+    patch.forEach((k, v) {
+      if (v is Map && base[k] is Map) {
+        final sub = Map<String, dynamic>.from(base[k] as Map);
+        _mergeGeneral(sub, Map<String, dynamic>.from(v));
+        base[k] = sub;
+      } else {
+        base[k] = v;
+      }
+    });
+  }
+  Future<Response> _listThemePresets(Request req) async {
+    return _json({'ok': true, 'presets': kThemePresets});
+  }
+  Future<Response> _applyThemePreset(Request req) async {
+    final body = await _body(req);
+    final id = (body['preset_id'] ?? body['id'] ?? '').toString().trim();
+    if (id.isEmpty) {
+      return _json({'error': 'preset_id is required'}, 400);
+    }
+    final patch = themePresetPatch(id);
+    if (patch.isEmpty) {
+      return _json({'error': 'unknown preset: $id'}, 404);
+    }
+    // 深合并进 config.general（与 PATCH /config 同一机制；configRevision 广播）
+    final general = (store.config['general'] ?? const {}) as Map;
+    final merged = <String, dynamic>{...general, ...patch};
+    _mergeGeneral(store.config, {'general': merged});
+    store.markDirty();
+    return _json({'ok': true, 'preset_id': id, 'applied': patch});
+  }
+  Future<Response> _importAssistantPreset(Request req) async {
+    final body = await _body(req);
+    final data = body['data'];
+    if (data is! Map) {
+      return _json({'error': 'data must be a JSON object'}, 400);
+    }
+    final r = parseAssistantPreset(Map<String, dynamic>.from(data));
+    if (r.imported == 0) {
+      return _json({
+        'ok': false,
+        'error': r.skippedReasons.isNotEmpty
+            ? r.skippedReasons.first
+            : '未解析到助手条目',
+        'imported': 0,
+        'skipped': r.skippedReasons,
+      }, 422);
+    }
+    final dryRun = body['dry_run'] == true;
+    if (!dryRun) {
+      // personas 骨架入库（与 POST /personas 同构；重名不覆盖——加序号后缀）
+      var name = r.persona['name'] as String;
+      if (store.personas.any((p) => p['name'] == name)) {
+        var i = 2;
+        while (store.personas.any((p) => p['name'] == '$name ($i)')) {
+          i++;
+        }
+        name = '$name ($i)';
+      }
+      store.personas.add(<String, dynamic>{
+        'id': Ids.next('p'),
+        'name': name,
+        'emoji': '',
+        'avatar': '',
+        'color': 0xFFA5B4FC,
+        'desc': r.persona['desc'] ?? '',
+        'prompt': r.persona['prompt'] ?? '',
+        'character_setting': '',
+        'opening_statement': '',
+        'other_content_chat': '',
+        'other_content_voice': '',
+        'advanced_custom_prompt': '',
+        'marks': '',
+        'tags': r.persona['tags'] ?? <String>[],
+        'is_default': false,
+      });
+      if (r.generalPatch.isNotEmpty) {
+        final general = (store.config['general'] ?? const {}) as Map;
+        final merged = <String, dynamic>{...general, ...r.generalPatch};
+        _mergeGeneral(store.config, {'general': merged});
+      }
+      store.markDirty();
+    }
+    return _json({
+      'ok': true,
+      'dry_run': dryRun,
+      'imported': r.imported,
+      'name': dryRun
+          ? (r.names.isNotEmpty ? r.names.first : null)
+          : (store.personas.isNotEmpty ? store.personas.last['name'] : null),
+      if (r.generalPatch.isNotEmpty) 'theme_applied': r.generalPatch,
+      if (r.skippedReasons.isNotEmpty) 'skipped': r.skippedReasons,
     });
   }
   // v1.4.34 审计 O1：Skills 三路导入 handler。
