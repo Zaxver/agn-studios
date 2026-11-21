@@ -230,4 +230,128 @@ void main() {
       expect(api.paths, contains('/api/browser/metadata'));
     });
   });
+  group('B10. 深度工具（v1.4.34 审计 B10）', () {
+    test('B10-1 evaluate：先过 action 校验再执行任意 JS', () async {
+      web.result = '42';
+      final r = await ex.execute('browser_evaluate',
+          <String, dynamic>{'js': '1 + 41'});
+      expect(r['success'], true);
+      expect(api.bodies.single['type'], 'evaluate');
+      expect(api.bodies.single['target'], '1 + 41');
+      expect(web.jsReturning.single, '1 + 41');
+      expect(r['output'].toString(), contains('42'));
+    });
+    test('B10-2 evaluate：空 js 如实拒绝', () async {
+      final r = await ex.execute('browser_evaluate',
+          <String, dynamic>{'js': '  '});
+      expect(r['success'], false);
+      expect(web.jsReturning, isEmpty);
+    });
+    test('B10-3 type：填文本 + input/change 事件 + 原生 setter', () async {
+      web.result = 'typed:你好';
+      final r = await ex.execute('browser_type',
+          <String, dynamic>{'selector': '#q', 'text': '你好'});
+      expect(r['success'], true);
+      expect(api.bodies.single['type'], 'type');
+      expect(web.jsReturning.single, contains('HTMLInputElement.prototype'));
+      expect(web.jsReturning.single, contains('new Event("input"'));
+      expect(web.jsReturning.single, contains('new Event("change"'));
+    });
+    test('B10-4 type：clear=false 追加模式（el.value + 文本）', () async {
+      web.result = 'typed:ab';
+      final r = await ex.execute('browser_type',
+          <String, dynamic>{'selector': '#q', 'text': 'b', 'clear': false});
+      expect(r['success'], true);
+      expect(web.jsReturning.single, contains('el.value + "b"'));
+    });
+    test('B10-5 type：元素未找到 → 如实失败', () async {
+      web.result = 'not_found';
+      final r = await ex.execute('browser_type',
+          <String, dynamic>{'selector': '.missing', 'text': 'x'});
+      expect(r['success'], false);
+      expect(r['output'].toString(), contains('未找到'));
+    });
+    test('B10-6 hover：三事件序列', () async {
+      web.result = 'hovered';
+      final r = await ex.execute('browser_hover',
+          <String, dynamic>{'selector': '.menu'});
+      expect(r['success'], true);
+      expect(api.bodies.single['type'], 'hover');
+      expect(web.jsReturning.single, contains('mouseover'));
+      expect(web.jsReturning.single, contains('mouseenter'));
+      expect(web.jsReturning.single, contains('mousemove'));
+    });
+    test('B10-7 drag：pointer 序列 + 双选择器', () async {
+      web.result = 'dragged';
+      final r = await ex.execute('browser_drag',
+          <String, dynamic>{
+            'from_selector': '.src',
+            'to_selector': '.dst',
+          });
+      expect(r['success'], true);
+      expect(api.bodies.single['type'], 'drag');
+      expect(web.jsReturning.single, contains('pointerdown'));
+      expect(web.jsReturning.single, contains('pointermove'));
+      expect(web.jsReturning.single, contains('pointerup'));
+    });
+    test('B10-8 drag：起点未找到 → 如实失败', () async {
+      web.result = 'from_not_found';
+      final r = await ex.execute('browser_drag',
+          <String, dynamic>{
+            'from_selector': '.nope',
+            'to_selector': '.dst',
+          });
+      expect(r['success'], false);
+      expect(r['output'].toString(), contains('起点'));
+    });
+    test('B10-9 console：注入拦截器 + 读取', () async {
+      web.result = '["log|hello"]';
+      final r = await ex.execute('browser_console',
+          <String, dynamic>{'clear': true});
+      expect(r['success'], true);
+      expect(api.bodies.single['type'], 'console');
+      // 两次 runJsReturning：注入 + 读取
+      expect(web.jsReturning.length, 2);
+      expect(web.jsReturning.first, contains('__agnConsoleHooked'));
+      expect(web.jsReturning.last, contains('splice(0)'));
+      expect(r['output'].toString(), contains('log|hello'));
+    });
+    test('B10-10 network：fetch/XHR 双拦截器', () async {
+      web.result = '["fetch|/api/x|200"]';
+      final r = await ex.execute('browser_network',
+          <String, dynamic>{'clear': true});
+      expect(r['success'], true);
+      expect(api.bodies.single['type'], 'network');
+      expect(web.jsReturning.first, contains('window.fetch'));
+      expect(web.jsReturning.first, contains('XMLHttpRequest.prototype.open'));
+      expect(r['output'].toString(), contains('fetch|/api/x|200'));
+    });
+    test('B10-11 dialog：策略写入 + 非法策略拒绝', () async {
+      web.result = 'accept';
+      final r = await ex.execute('browser_dialog',
+          <String, dynamic>{'strategy': 'accept', 'prompt_text': 'ok'});
+      expect(r['success'], true);
+      expect(api.bodies.single['type'], 'dialog');
+      expect(api.bodies.single['target'], 'accept');
+      expect(web.jsReturning.single, contains('__agnDialogStrategy'));
+      // 非法策略
+      final r2 = await ex.execute('browser_dialog',
+          <String, dynamic>{'strategy': 'maybe'});
+      expect(r2['success'], false);
+      expect(r2['output'].toString(), contains('none / accept / dismiss'));
+    });
+    test('B10-12 七工具全部先过 /api/browser/action 校验（不绕过）', () async {
+      await ex.execute('browser_evaluate', <String, dynamic>{'js': '1'});
+      await ex.execute('browser_type',
+          <String, dynamic>{'selector': '#a', 'text': 'x'});
+      await ex.execute('browser_hover', <String, dynamic>{'selector': '#b'});
+      await ex.execute('browser_drag',
+          <String, dynamic>{'from_selector': '#a', 'to_selector': '#b'});
+      await ex.execute('browser_console', <String, dynamic>{});
+      await ex.execute('browser_network', <String, dynamic>{});
+      await ex.execute('browser_dialog', <String, dynamic>{'strategy': 'none'});
+      expect(api.paths.length, 7);
+      expect(api.paths.every((p) => p == '/api/browser/action'), isTrue);
+    });
+  });
 }

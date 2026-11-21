@@ -635,6 +635,9 @@ Map<String, dynamic> extractPageMetadata(String html) {
 
 const Set<String> kBrowserActionTypes = <String>{
   'open', 'search', 'click', 'scroll', 'extract', 'back',
+  // v1.4.34 审计 B10：深度动作类型（evaluate/type/hover/drag/
+  // console/network/dialog），与 browser_* 工具族一一对应。
+  'evaluate', 'type', 'hover', 'drag', 'console', 'network', 'dialog',
 };
 
 /// 浏览器动作指令规范化（只校验、不执行）。
@@ -648,7 +651,11 @@ Map<String, dynamic> validateBrowserAction(Map<String, dynamic> action) {
     };
   }
   final target = (action['target'] ?? '').toString();
-  if (const <String>['open', 'search', 'click'].contains(type) &&
+  // v1.4.34 审计 B10：evaluate/type/hover/drag 同样要求非空 target
+  // （type 动作 target=selector、drag 动作 target=from_selector）。
+  if (const <String>[
+        'open', 'search', 'click', 'evaluate', 'type', 'hover', 'drag',
+      ].contains(type) &&
       target.trim().isEmpty) {
     return <String, dynamic>{'ok': false, 'error': 'target required'};
   }

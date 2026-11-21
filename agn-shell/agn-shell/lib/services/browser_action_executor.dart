@@ -82,12 +82,241 @@ class BrowserActionExecutor {
             }
             return _fail(shot['output'].toString());
           }
+        // v1.4.34 审计 B10：浏览器深度工具七件套。
+        case 'browser_evaluate':
+          return await _evaluate(args);
+        case 'browser_type':
+          return await _type(args);
+        case 'browser_hover':
+          return await _hover(args);
+        case 'browser_drag':
+          return await _drag(args);
+        case 'browser_console':
+          return await _console(args);
+        case 'browser_network':
+          return await _network(args);
+        case 'browser_dialog':
+          return await _dialog(args);
         default:
           return _fail('浏览器工具 $tool 未实现（不执行任何动作）');
       }
     } catch (e) {
       return _fail('浏览器动作执行异常：$e');
     }
+  }
+
+  /// B10：执行任意 JS 并返回结果（截断 4000 字符）。
+  Future<Map<String, dynamic>> _evaluate(Map<String, dynamic> args) async {
+    final js = (args['js'] ?? '').toString();
+    if (js.trim().isEmpty) {
+      return _fail('js 参数为空（不执行任何代码）');
+    }
+    final v = await _post(
+        '/api/browser/action', <String, dynamic>{'type': 'evaluate', 'target': js});
+    if (v['ok'] != true) {
+      return _fail('evaluate 动作校验未通过：${v['error'] ?? '未知原因'}');
+    }
+    final r = await webView.runJsReturning(js);
+    var out = r.toString();
+    if (out.length > 4000) out = '${out.substring(0, 4000)}…';
+    return _ok('[evaluate] $out');
+  }
+
+  /// B10：向输入框填文本（原生 setter 兼容 React/Vue 受控组件 + 事件触发）。
+  Future<Map<String, dynamic>> _type(Map<String, dynamic> args) async {
+    final selector = (args['selector'] ?? '').toString();
+    final text = (args['text'] ?? '').toString();
+    final clear = args['clear'] != false;
+    final v = await _post('/api/browser/action', <String, dynamic>{
+      'type': 'type',
+      'target': selector,
+    });
+    if (v['ok'] != true) {
+      return _fail('type 动作校验未通过：${v['error'] ?? '未知原因'}');
+    }
+    // 原生 value setter 绕过 React 的 value 拦截，保证受控组件感知变更。
+    // clear=false 时在原值后追加（JS 端 el.value + 新文本）。
+    final valueJs =
+        clear ? jsonEncode(text) : 'el.value + ${jsonEncode(text)}';
+    final js = '(() => {'
+        'const el = document.querySelector(${jsonEncode(selector)});'
+        'if (!el) return "not_found";'
+        'const proto = el instanceof HTMLTextAreaElement'
+        ' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;'
+        'const setter = Object.getOwnPropertyDescriptor(proto, "value").set;'
+        'setter.call(el, $valueJs);'
+        'el.dispatchEvent(new Event("input", {bubbles: true}));'
+        'el.dispatchEvent(new Event("change", {bubbles: true}));'
+        'return "typed:" + el.value; })()';
+    final r = await webView.runJsReturning(js);
+    final s = r.toString();
+    if (s.contains('not_found')) {
+      return _fail('WebView 中未找到输入元素 $selector（未输入）');
+    }
+    return _ok('已向 $selector 输入文本，当前值：$s');
+  }
+
+  /// B10：hover 悬停（mouseover/mouseenter/mousemove 事件序列）。
+  Future<Map<String, dynamic>> _hover(Map<String, dynamic> args) async {
+    final selector = (args['selector'] ?? '').toString();
+    final v = await _post('/api/browser/action', <String, dynamic>{
+      'type': 'hover',
+      'target': selector,
+    });
+    if (v['ok'] != true) {
+      return _fail('hover 动作校验未通过：${v['error'] ?? '未知原因'}');
+    }
+    final js = '(() => {'
+        'const el = document.querySelector(${jsonEncode(selector)});'
+        'if (!el) return "not_found";'
+        'const r = el.getBoundingClientRect();'
+        'const o = {bubbles: true, cancelable: true,'
+        ' clientX: r.x + r.width / 2, clientY: r.y + r.height / 2};'
+        'el.dispatchEvent(new MouseEvent("mouseover", o));'
+        'el.dispatchEvent(new MouseEvent("mouseenter", {...o, bubbles: false}));'
+        'el.dispatchEvent(new MouseEvent("mousemove", o));'
+        'return "hovered"; })()';
+    final r = await webView.runJsReturning(js);
+    if (!r.toString().contains('hovered')) {
+      return _fail('WebView 中未找到元素 $selector（未悬停）');
+    }
+    return _ok('已在 $selector 上触发 hover（mouseover/mouseenter/mousemove）');
+  }
+
+  /// B10：拖拽（按中心坐标模拟 pointer/mouse 完整 down→move→up 序列）。
+  Future<Map<String, dynamic>> _drag(Map<String, dynamic> args) async {
+    final from = (args['from_selector'] ?? '').toString();
+    final to = (args['to_selector'] ?? '').toString();
+    final v = await _post(
+        '/api/browser/action', <String, dynamic>{'type': 'drag', 'target': from});
+    if (v['ok'] != true) {
+      return _fail('drag 动作校验未通过：${v['error'] ?? '未知原因'}');
+    }
+    final js = '(() => {'
+        'const a = document.querySelector(${jsonEncode(from)});'
+        'const b = document.querySelector(${jsonEncode(to)});'
+        'if (!a || !b) return a ? "to_not_found" : "from_not_found";'
+        'const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();'
+        'const x1 = ra.x + ra.width / 2, y1 = ra.y + ra.height / 2;'
+        'const x2 = rb.x + rb.width / 2, y2 = rb.y + rb.height / 2;'
+        'const mk = (type, x, y) => new PointerEvent(type, {bubbles: true,'
+        ' cancelable: true, isPrimary: true, pointerId: 1, pointerType: "mouse",'
+        ' clientX: x, clientY: y});'
+        'a.dispatchEvent(mk("pointerdown", x1, y1));'
+        'a.dispatchEvent(new MouseEvent("mousedown",'
+        ' {bubbles: true, cancelable: true, clientX: x1, clientY: y1}));'
+        'const steps = 5;'
+        'for (let i = 1; i <= steps; i++) {'
+        ' const x = x1 + (x2 - x1) * i / steps, y = y1 + (y2 - y1) * i / steps;'
+        ' a.dispatchEvent(mk("pointermove", x, y));'
+        ' document.elementFromPoint(x, y)'
+        '  ?.dispatchEvent(new MouseEvent("mousemove",'
+        '   {bubbles: true, cancelable: true, clientX: x, clientY: y}));}'
+        'b.dispatchEvent(mk("pointerup", x2, y2));'
+        'b.dispatchEvent(new MouseEvent("mouseup",'
+        ' {bubbles: true, cancelable: true, clientX: x2, clientY: y2}));'
+        'return "dragged"; })()';
+    final r = await webView.runJsReturning(js);
+    final s = r.toString();
+    if (s.contains('from_not_found')) {
+      return _fail('WebView 中未找到起点元素 $from（未拖拽）');
+    }
+    if (s.contains('to_not_found')) {
+      return _fail('WebView 中未找到终点元素 $to（未拖拽）');
+    }
+    return _ok('已把 $from 拖拽到 $to（pointer down→move×5→up 完整序列）');
+  }
+
+  /// B10：读取 console 捕获（首次自动注入拦截器，最多 200 条）。
+  Future<Map<String, dynamic>> _console(Map<String, dynamic> args) async {
+    final clear = args['clear'] != false;
+    final v = await _post(
+        '/api/browser/action', <String, dynamic>{'type': 'console'});
+    if (v['ok'] != true) {
+      return _fail('console 动作校验未通过：${v['error'] ?? '未知原因'}');
+    }
+    const inject = '(() => {'
+        'if (window.__agnConsoleHooked) return "hooked";'
+        'const log = [];'
+        'for (const m of ["log", "warn", "error", "info"]) {'
+        ' const orig = console[m].bind(console);'
+        ' console[m] = (...a) => {'
+        '  if (log.length < 200) log.push(m + "|" + a.join(" ").substring(0, 300));'
+        '  orig(...a);};}'
+        'window.__agnConsoleLog = log;'
+        'window.__agnConsoleHooked = true;'
+        'return "hooked"; })()';
+    await webView.runJsReturning(inject);
+    final r = (await webView.runJsReturning(clear
+            ? 'JSON.stringify((window.__agnConsoleLog || []).splice(0))'
+            : 'JSON.stringify(window.__agnConsoleLog || [])'))
+        .toString();
+    return _ok('[console 捕获] 条数上限 200，clear=$clear\n$r');
+  }
+
+  /// B10：读取网络请求捕获（首次自动注入 fetch/XHR 拦截器，最多 100 条）。
+  Future<Map<String, dynamic>> _network(Map<String, dynamic> args) async {
+    final clear = args['clear'] != false;
+    final v = await _post(
+        '/api/browser/action', <String, dynamic>{'type': 'network'});
+    if (v['ok'] != true) {
+      return _fail('network 动作校验未通过：${v['error'] ?? '未知原因'}');
+    }
+    const inject = '(() => {'
+        'if (window.__agnNetHooked) return "hooked";'
+        'const log = [];'
+        'const of = window.fetch;'
+        'if (of) window.fetch = async (...a) => {'
+        ' try { const r = await of(...a);'
+        '  if (log.length < 100)'
+        '   log.push("fetch|" + (a[0] && a[0].toString() || "") + "|" + r.status);'
+        '  return r; }'
+        ' catch (e) { if (log.length < 100)'
+        '  log.push("fetch|" + a[0] + "|ERR"); throw e; }};'
+        'const oo = XMLHttpRequest.prototype.open;'
+        'XMLHttpRequest.prototype.open = function (m, u) {'
+        ' if ((window.__agnNetLog || []).length < 100)'
+        '  (window.__agnNetLog = window.__agnNetLog || [])'
+        '   .push("xhr|" + m + "|" + u);'
+        ' return oo.apply(this, arguments);};'
+        'window.__agnNetLog = log;'
+        'window.__agnNetHooked = true;'
+        'return "hooked"; })()';
+    await webView.runJsReturning(inject);
+    final r = (await webView.runJsReturning(clear
+            ? 'JSON.stringify((window.__agnNetLog || []).splice(0))'
+            : 'JSON.stringify(window.__agnNetLog || [])'))
+        .toString();
+    return _ok('[network 捕获] 条数上限 100，clear=$clear\\n$r');
+  }
+
+  /// B10：设置 JS 对话框（alert/confirm/prompt）自动处理策略。
+  ///
+  /// WebView 原生 onJavaScriptDialog 在页面创建时绑定，本工具把策略
+  /// 写入 window.__agnDialogStrategy 供页面级 JS confirm/prompt 重定向；
+  /// WebView 层处理需 B11（Userscript bootstrap）扩展，此处如实标注。
+  Future<Map<String, dynamic>> _dialog(Map<String, dynamic> args) async {
+    final strategy = (args['strategy'] ?? 'accept').toString().toLowerCase();
+    final promptText = (args['prompt_text'] ?? '').toString();
+    if (!const <String>['none', 'accept', 'dismiss'].contains(strategy)) {
+      return _fail('strategy 仅支持 none / accept / dismiss（当前：$strategy）');
+    }
+    final v = await _post('/api/browser/action', <String, dynamic>{
+      'type': 'dialog',
+      'target': strategy,
+    });
+    if (v['ok'] != true) {
+      return _fail('dialog 动作校验未通过：${v['error'] ?? '未知原因'}');
+    }
+    final js = '(() => {'
+        'window.__agnDialogStrategy = ${jsonEncode(strategy)};'
+        'window.__agnDialogPromptText = ${jsonEncode(promptText)};'
+        'return window.__agnDialogStrategy; })()';
+    await webView.runJsReturning(js);
+    return _ok('对话框自动处理策略已设为 $strategy'
+        '${promptText.isEmpty ? '' : '，prompt 回填文本已设'}。'
+        '（注：覆盖页面级 confirm/prompt 重定向；WebView 原生对话框'
+        '需在浏览器 Agent 页面设置中配置，后续 B11 扩展）');
   }
 
   Future<Map<String, dynamic>> _navigate(Map<String, dynamic> args) async {

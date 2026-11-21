@@ -3853,6 +3853,14 @@ String relevantMemories(String? query) {
         'browser_scroll': 'browser_scroll',
         'browser_extract': 'browser_extract',
         'browser_screenshot': 'browser_screenshot',
+        // v1.4.34 审计 B10：浏览器深度工具七件套。
+        'browser_evaluate': 'browser_evaluate',
+        'browser_type': 'browser_type',
+        'browser_hover': 'browser_hover',
+        'browser_drag': 'browser_drag',
+        'browser_console': 'browser_console',
+        'browser_network': 'browser_network',
+        'browser_dialog': 'browser_dialog',
         // v1.4.34 第十九批：Android 信息通道（通知/应用使用/日历/精确闹钟/
         // 安全存储），前端按工具名路由到 agn/android_info 通道执行。
         'read_notifications': 'read_notifications',

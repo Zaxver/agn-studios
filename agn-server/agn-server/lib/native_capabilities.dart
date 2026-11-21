@@ -94,6 +94,13 @@ const Map<String, List<String>> kCodeWiredMethods = <String, List<String>>{
     'browser_click',
     'browser_scroll',
     'browser_extract',
+    'browser_evaluate',
+    'browser_type',
+    'browser_hover',
+    'browser_drag',
+    'browser_console',
+    'browser_network',
+    'browser_dialog',
   ],
 };
 

@@ -37,6 +37,15 @@ const Set<String> kBrowserToolNames = <String>{
   'browser_scroll',
   'browser_extract',
   'browser_screenshot',
+  // v1.4.34 审计 B10：浏览器深度工具（evaluate/type/hover/drag/
+  // console/network/dialog）。
+  'browser_evaluate',
+  'browser_type',
+  'browser_hover',
+  'browser_drag',
+  'browser_console',
+  'browser_network',
+  'browser_dialog',
 };
 
 Map<String, dynamic> _fn(String name, String desc, Map<String, dynamic> props,
@@ -198,7 +207,8 @@ List<Map<String, dynamic>> deviceToolSchemas() => <Map<String, dynamic>>[
           req: <String>['key']),
     ];
 
-/// 5 个浏览器 Agent 工具声明。全部经 /api/browser/* 校验后由前端 WebView 执行。
+/// 12 个浏览器 Agent 工具声明。全部经 /api/browser/* 校验后由前端 WebView 执行。
+/// v1.4.34 审计 B10：新增 evaluate/type/hover/drag/console/network/dialog 深度工具。
 List<Map<String, dynamic>> browserToolSchemas() => <Map<String, dynamic>>[
       _fn('browser_navigate',
           '在当前浏览器 Agent 的 WebView 里打开 URL（先经服务端 URL 校验）。'
@@ -240,6 +250,90 @@ List<Map<String, dynamic>> browserToolSchemas() => <Map<String, dynamic>>[
           '截取浏览器 Agent 当前 WebView 的画面。'
           'WebView 截图能力受平台实现约束，不可用时如实失败。',
           <String, dynamic>{}),
+      _fn('browser_evaluate',
+          '在浏览器 Agent 当前页面里执行任意 JavaScript 并返回结果。'
+          '用于复杂页面逻辑（读取/计算/DOM 操作），结果截断 4000 字符。',
+          <String, dynamic>{
+            'js': <String, dynamic>{
+              'type': 'string',
+              'description': 'JavaScript 表达式或语句块（IIFE）'
+            },
+          },
+          req: <String>['js']),
+      _fn('browser_type',
+          '在匹配 CSS 选择器的输入框里填入文本（触发 input/change 事件，'
+          '兼容 React/Vue 受控组件），可先清空原值。',
+          <String, dynamic>{
+            'selector': <String, dynamic>{
+              'type': 'string',
+              'description': 'CSS 选择器（input/textarea）'
+            },
+            'text': <String, dynamic>{
+              'type': 'string',
+              'description': '要输入的文本'
+            },
+            'clear': <String, dynamic>{
+              'type': 'boolean',
+              'description': '是否先清空原值，默认 true'
+            },
+          },
+          req: <String>['selector', 'text']),
+      _fn('browser_hover',
+          '把鼠标悬停效果施加到匹配 CSS 选择器的元素上（触发 '
+          'mouseover/mouseenter/mousemove 事件序列）。',
+          <String, dynamic>{
+            'selector': <String, dynamic>{
+              'type': 'string',
+              'description': 'CSS 选择器'
+            },
+          },
+          req: <String>['selector']),
+      _fn('browser_drag',
+          '把一个元素拖拽到另一个元素上（按中心坐标模拟完整 '
+          'pointer/mouse 事件序列 down→move→up）。',
+          <String, dynamic>{
+            'from_selector': <String, dynamic>{
+              'type': 'string',
+              'description': '拖拽起点元素的 CSS 选择器'
+            },
+            'to_selector': <String, dynamic>{
+              'type': 'string',
+              'description': '拖拽终点元素的 CSS 选择器'
+            },
+          },
+          req: <String>['from_selector', 'to_selector']),
+      _fn('browser_console',
+          '读取浏览器 Agent 页面捕获的 console 输出（log/warn/error）。'
+          '首次调用自动注入拦截器开始捕获，clear 参数可清空缓冲。',
+          <String, dynamic>{
+            'clear': <String, dynamic>{
+              'type': 'boolean',
+              'description': '读取后清空缓冲，默认 true'
+            },
+          }),
+      _fn('browser_network',
+          '读取浏览器 Agent 页面捕获的网络请求（fetch/XHR 拦截）。'
+          '首次调用自动注入拦截器开始捕获，clear 参数可清空缓冲。',
+          <String, dynamic>{
+            'clear': <String, dynamic>{
+              'type': 'boolean',
+              'description': '读取后清空缓冲，默认 true'
+            },
+          }),
+      _fn('browser_dialog',
+          '设置浏览器 Agent 页面对 JS 对话框（alert/confirm/prompt）的自动'
+          '处理策略：none（不处理，默认）/ accept（自动确认）/ dismiss'
+          '（自动取消），prompt_text 为 accept 策略下 prompt 的回填文本。',
+          <String, dynamic>{
+            'strategy': <String, dynamic>{
+              'type': 'string',
+              'description': 'none / accept / dismiss，默认 accept'
+            },
+            'prompt_text': <String, dynamic>{
+              'type': 'string',
+              'description': 'accept 策略下 prompt 的回填文本，默认空串'
+            },
+          }),
     ];
 
 /// P0-2/3/5 新增工具全集（供接线回归测试断言，不含既有 tap/swipe/press_key）。
