@@ -978,3 +978,43 @@ class DeepSearchPlanner {
     );
   }
 }
+
+// ───────── v1.4.34 审计 L9：图表显示卡片（chart_display） ─────────
+/// 生成结构化图表卡片：fenced ```chart JSON 块（type/title/data/total），
+/// 前端 Markdown 管线解析后渲染为真图表（fl_chart 等）。
+/// 纯函数、零网络、零依赖；数据点带数值校验（非数字 value 拒绝，如实标注），
+/// 空数据返回标注说明而非伪造空图。
+/// 对标 RikkaHub ChartDisplayTool；与 render_chart（纯 Markdown 文本）
+/// 的分工：本工具生成结构化卡片，render_chart 生成文本表格/条形图。
+String chartDisplay(
+    String type, String title, List<Map<String, dynamic>> data) {
+  final t = type.trim().toLowerCase();
+  final known = t == 'bar' || t == 'pie' || t == 'line';
+  final chartType = known ? t : 'bar';
+  final note = known ? null : '未知图表类型「$type」，按 bar 渲染';
+  final points = <Map<String, dynamic>>[];
+  final issues = <String>[];
+  for (var i = 0; i < data.length; i++) {
+    final m = data[i];
+    final label = _s(m['label']).trim();
+    final v = _toDouble(m['value'], double.nan);
+    if (label.isEmpty) {
+      issues.add('第${i + 1}条缺 label');
+      continue;
+    }
+    if (v.isNaN) {
+      issues.add('第${i + 1}条「$label」的 value 非数字');
+      continue;
+    }
+    points.add(<String, dynamic>{'label': label, 'value': v});
+  }
+  final payload = <String, dynamic>{
+    'type': chartType,
+    'title': title.trim(),
+    'data': points,
+    if (points.isNotEmpty) 'total': points.length,
+    if (note != null) 'note': note,
+    if (issues.isNotEmpty) 'invalid_points': issues,
+  };
+  return '```chart\n${jsonEncode(payload)}\n```';
+}

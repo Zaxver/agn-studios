@@ -5,6 +5,7 @@
 /// 请求规格构造与 JSON 解析；HTML 路径（ddg/bing/custom）行为保持不变。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
 /// 支持的搜索 provider。
@@ -22,6 +23,10 @@ enum SearchProvider {
   linkup,
   zhipu,
   custom,
+  // v1.4.34 审计 O2：JS 自定义搜索源（QuickJS 沙箱两段式契约）。
+  // js 源由用户脚本驱动：buildRequest(query) 构造请求 → Dart 发 HTTP →
+  // parseResponse(body) 解析结果；网络留在 Dart，变换留在 QuickJS。
+  js,
 }
 
 /// 从配置值解析 provider，未知/空 → 默认 ddg。
@@ -52,6 +57,11 @@ SearchProvider resolveSearchProvider(dynamic raw) {
     case 'bigmodel':
     case 'glm':
       return SearchProvider.zhipu;
+    // v1.4.34 审计 O2：JS 自定义搜索源。
+    case 'js':
+    case 'javascript':
+    case 'script':
+      return SearchProvider.js;
     case 'ddg':
     default:
       return SearchProvider.ddg;
@@ -72,12 +82,15 @@ String searchProviderName(SearchProvider p) =>
       SearchProvider.linkup: 'linkup',
       SearchProvider.zhipu: 'zhipu',
       SearchProvider.custom: 'custom',
+      SearchProvider.js: 'js',
     }[p]!;
 
 /// 是否为走 [buildApiSearchSpec] 请求规格的 API 型 provider。
+/// v1.4.34 审计 O2：js 源走专用 [buildJsSearchSpec] 两段式契约，不走此路径。
 bool isApiSearchProvider(SearchProvider p) => p != SearchProvider.ddg &&
     p != SearchProvider.bing &&
-    p != SearchProvider.custom;
+    p != SearchProvider.custom &&
+    p != SearchProvider.js;
 
 /// 构造搜索请求 Uri。custom 用 [customEndpoint]（为空时退回 ddg 地址）；
 /// 支持 `{q}` 占位符，否则自动追加 `?q=` / `&q=`。
@@ -108,6 +121,7 @@ Uri buildSearchUri(SearchProvider p, String query,
     case SearchProvider.perplexity:
     case SearchProvider.linkup:
     case SearchProvider.zhipu:
+    case SearchProvider.js:
       return Uri.parse('https://html.duckduckgo.com/html/?q=$q');
   }
 }
@@ -314,8 +328,230 @@ ApiSearchSpec? buildApiSearchSpec(
     case SearchProvider.ddg:
     case SearchProvider.bing:
     case SearchProvider.custom:
+    case SearchProvider.js:
       return null;
   }
+}
+// ───────── v1.4.34 审计 O2：JS 自定义搜索源（两段式契约） ─────────
+/// js 源的用户脚本契约（RikkaHub CustomJsSearchService 对标，QuickJS 沙箱）：
+///   // 1) 构造请求（Dart 侧发 HTTP，脚本不联网）
+///   function buildRequest(query, opts) {
+///     return { url: 'https://...', method: 'GET',
+///              headers: {'Authorization': 'Bearer ...'}, body: '...' };
+///   }
+///   // 2) 解析响应（QuickJS eval，返回 [{title, snippet, url}]）
+///   function parseResponse(body, statusCode, query) {
+///     return [{ title: '...', snippet: '...', url: '...' }];
+///   }
+/// [jsEval] 由调用层（search_service / llm.dart）经 `_bridgeTool('js_eval')`
+/// 桥到设备端 QuickJS（agn/quickjs.evalOneShot）；返回脚本的字符串结果，
+/// null/空 = QuickJS 不可用或被拒绝（如实报错，绝不伪造）。
+/// 配置（search 段）：provider: 'js' + js_script（内联）/ js_script_path
+/// （工作区相对路径，由 search_service 读文件展开）+ js_timeout（秒，默认 10）。
+typedef JsEval = Future<String?> Function(String code);
+
+/// js 源构造阶段的载体：spec 为 null 时 error 说明原因。
+class JsSearchSpec {
+  final ApiSearchSpec? spec;
+  final String? error;
+  const JsSearchSpec({this.spec, this.error});
+}
+
+/// js 源解析阶段的载体：error 非 null = 失败原因。
+class JsSearchParse {
+  final List<SearchHit> hits;
+  final String? error;
+  const JsSearchParse({this.hits = const <SearchHit>[], this.error});
+}
+
+/// QuickJS eval 用户脚本的 `buildRequest(query, opts)` → [ApiSearchSpec]。
+/// 脚本缺失 / 桥不可用 / eval 异常 / 返回非法结构 → spec 为 null + error。
+Future<JsSearchSpec> buildJsSearchSpec(
+    String script, String query, Map<String, dynamic> cfg,
+    {JsEval? jsEval, int timeoutSec = 10}) async {
+  if (jsEval == null) {
+    return const JsSearchSpec(
+        error: 'QuickJS 不可用（未注入 jsEval；设备端需加载 libquickjs.so）');
+  }
+  final scriptCode = _jsScriptOf(script, cfg);
+  if (scriptCode.trim().isEmpty) {
+    return const JsSearchSpec(
+        error: 'js 源未配置脚本（js_script / js_script_path）');
+  }
+  final t = timeoutSec.clamp(1, 60);
+  final extra = _jsOpts(cfg);
+  final opts = extra == null
+      ? <String, dynamic>{'max_results': _maxResults(cfg['max_results'])}
+      : <String, dynamic>{
+          'max_results': _maxResults(cfg['max_results']),
+          ...extra,
+        };
+  final wrapper = '(function() {\n'
+      '  try {\n'
+      '    var __mod = ($scriptCode);\n'
+      "    if (typeof __mod.buildRequest !== 'function') {\n"
+      "      return JSON.stringify({error: '脚本未定义 buildRequest(query, opts) 函数'});\n"
+      '    }\n'
+      '    var __req = __mod.buildRequest('
+      "'${_jsJson(query)}', '${_jsJsonMap(opts)}');\n"
+      '    return JSON.stringify({request: __req});\n'
+      '  } catch (e) {\n'
+      '    return JSON.stringify({error: String(e)});\n'
+  '  }\n'
+      '})()';
+  // 超时竞速：本 SDK 的 Future.timeout 对 Future<T?> 泛型推导有 quirk
+  // （onTimeout 被推断为 FutureOr<String> 拒绝 null），改用 Future.any
+  // 与延迟 null 竞速，语义等价且桥异常也兜住。
+  String? result;
+  try {
+    result = await Future.any<String?>(<Future<String?>>[
+      jsEval(wrapper),
+      Future<String?>.delayed(Duration(seconds: t), () => null),
+    ]);
+  } catch (_) {
+    result = null;
+  }
+  if (result == null || result.isEmpty) {
+    return const JsSearchSpec(error: 'QuickJS eval 失败或被拒绝（返回空）');
+  }
+  try {
+    final decoded = jsonDecode(result);
+    if (decoded is! Map) {
+      return JsSearchSpec(error: 'QuickJS 返回非 JSON 对象: $result');
+    }
+    final d = Map<String, dynamic>.from(decoded);
+    final err = d['error'];
+    if (err is String && err.isNotEmpty) {
+      return JsSearchSpec(error: '脚本执行异常: $err');
+    }
+    final req = d['request'];
+    if (req is! Map) {
+      return JsSearchSpec(error: 'buildRequest 未返回对象: $req');
+    }
+    final url = (req['url'] ?? '').toString();
+    if (url.isEmpty) {
+      return const JsSearchSpec(error: 'buildRequest 未返回 url');
+    }
+    final Uri uri;
+    try {
+      uri = Uri.parse(url);
+    } catch (_) {
+      return JsSearchSpec(error: 'buildRequest 返回的 url 无法解析: $url');
+    }
+    if (!uri.hasScheme || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return JsSearchSpec(
+          error: 'buildRequest 返回的 url 必须是 http/https: $url');
+    }
+    final headers = <String, String>{};
+    final hs = req['headers'];
+    if (hs is Map) {
+      hs.forEach((k, v) => headers[k.toString()] = v.toString());
+    }
+    final method = (req['method'] ?? 'GET').toString().trim().toUpperCase();
+    return JsSearchSpec(
+      spec: ApiSearchSpec(
+        uri: uri,
+        method: method.isEmpty ? 'GET' : method,
+        headers: headers,
+        body: req['body'] == null ? null : req['body'].toString(),
+      ),
+    );
+  } catch (e) {
+    return JsSearchSpec(error: '解析 buildRequest 结果失败: $e');
+  }
+}
+
+/// QuickJS eval 用户脚本的 `parseResponse(body, statusCode, query)`
+/// → List<SearchHit>（title/url 双空条目剔除，超过 maxResults 截断）。
+Future<JsSearchParse> parseJsSearchResults(
+    String script, String body, int statusCode, String query,
+    {JsEval? jsEval, int timeoutSec = 10, int maxResults = 5}) async {
+  if (jsEval == null) {
+    return const JsSearchParse(
+        error: 'QuickJS 不可用（未注入 jsEval；设备端需加载 libquickjs.so）');
+  }
+  final scriptCode = _jsScriptOf(script, const <String, dynamic>{});
+  if (scriptCode.trim().isEmpty) {
+    return const JsSearchParse(error: 'js 源未配置脚本');
+  }
+  final t = timeoutSec.clamp(1, 60);
+  final wrapper = '(function() {\n'
+      '  try {\n'
+      '    var __mod = ($scriptCode);\n'
+      "    if (typeof __mod.parseResponse !== 'function') {\n"
+      "      return JSON.stringify({error: '脚本未定义 parseResponse(body, statusCode, query) 函数'});\n"
+      '    }\n'
+      '    var __hits = __mod.parseResponse('
+      "'${_jsJson(body)}', $statusCode, '${_jsJson(query)}');\n"
+      '    return JSON.stringify({hits: __hits});\n'
+      '  } catch (e) {\n'
+      "    return JSON.stringify({error: String(e)});\n"
+      '  }\n'
+      '})()';
+  // 超时竞速：本 SDK 的 Future.timeout 对 Future<T?> 泛型推导有 quirk
+  // （onTimeout 被推断为 FutureOr<String> 拒绝 null），改用 Future.any
+  // 与延迟 null 竞速，语义等价且桥异常也兜住。
+  String? result;
+  try {
+    result = await Future.any<String?>(<Future<String?>>[
+      jsEval(wrapper),
+      Future<String?>.delayed(Duration(seconds: t), () => null),
+    ]);
+  } catch (_) {
+    result = null;
+  }
+  if (result == null || result.isEmpty) {
+    return const JsSearchParse(error: 'QuickJS eval 失败或被拒绝（返回空）');
+  }
+  try {
+    final decoded = jsonDecode(result);
+    if (decoded is! Map) {
+      return JsSearchParse(error: 'QuickJS 返回非 JSON 对象: $result');
+    }
+    final d = Map<String, dynamic>.from(decoded);
+    final err = d['error'];
+    if (err is String && err.isNotEmpty) {
+      return JsSearchParse(error: '脚本执行异常: $err');
+    }
+    final out = <SearchHit>[];
+    final raw = d['hits'];
+    if (raw is List) {
+      for (final e in raw) {
+        if (e is! Map) continue;
+        final m = Map<String, dynamic>.from(e);
+        final title = (m['title'] ?? '').toString();
+        final snippet = (m['snippet'] ?? m['content'] ?? '').toString();
+        final url = (m['url'] ?? m['link'] ?? '').toString();
+        if (title.isEmpty && url.isEmpty) continue;
+        out.add(SearchHit(title: title, snippet: snippet, url: url));
+        if (out.length >= maxResults) break;
+      }
+    }
+    return JsSearchParse(hits: out);
+  } catch (e) {
+    return JsSearchParse(error: '解析 parseResponse 结果失败: $e');
+  }
+}
+
+/// JS 侧安全字面量：jsonEncode 再把 `'` 双写，包在 `'...'` 里传入 wrapper。
+String _jsJson(String s) => jsonEncode(s).replaceAll("'", "''");
+String _jsJsonMap(Map<String, dynamic> m) =>
+    jsonEncode(m).replaceAll("'", "''");
+
+/// 脚本来源解析：显式 script 参数优先，其次 cfg['js_script'] 内联；
+/// js_script_path（工作区文件路径）由 search_service 读文件展开后作为
+/// script 传入，本层不碰文件系统。
+String _jsScriptOf(String script, Map<String, dynamic> cfg) {
+  if (script.trim().isNotEmpty) return script;
+  final inline = cfg['js_script'];
+  if (inline is String && inline.trim().isNotEmpty) return inline;
+  return script;
+}
+
+Map<String, dynamic>? _jsOpts(Map<String, dynamic> cfg) {
+  final raw = cfg['js_opts'];
+  if (raw is Map) return Map<String, dynamic>.from(raw);
+  return null;
 }
 
 /// 解析 provider 返回的 HTML/JSON 为统一结果。
@@ -324,6 +560,10 @@ ApiSearchSpec? buildApiSearchSpec(
 List<SearchHit> parseSearchResults(SearchProvider p, String body,
     {int maxResults = 5}) {
   switch (p) {
+    // v1.4.34 审计 O2：js 源不走 parseSearchResults（由
+    // parseJsSearchResults 经 QuickJS eval 用户脚本解析）。
+    case SearchProvider.js:
+      return const <SearchHit>[];
     case SearchProvider.bing:
       return _parseBing(body);
     case SearchProvider.custom:

@@ -54,7 +54,10 @@ import 'research_kit.dart'
         mergeSearchRounds,
         providerConfigShareText;
 // v1.4.33 P1-12：SearchOutcome 类型供可注入搜索执行器字段使用。
-import 'search_providers.dart' show SearchOutcome;
+// v1.4.34 审计 O2：SearchProvider/resolveSearchProvider/JsEval 供 js 源
+// 判定与 QuickJS 桥注入（js 源搜索走专用两段式路径）。
+import 'search_providers.dart'
+    show SearchOutcome, SearchProvider, resolveSearchProvider, JsEval;
 import 'search_service.dart';
 import 'skill_repo.dart';
 // v1.4.33 P1-10：SKILL.md frontmatter 真消费（allowed-tools / 角色 / scripts）
@@ -190,6 +193,9 @@ class LlmService {
 
   /// v1.4.33 P1-12：仅供离线回归测试注入的搜索执行器 / LLM 规划器。
   /// 默认 null → 逐字走 performSearch / _callUpstreamOnce，生产行为零变化。
+  /// v1.4.34 审计 O2：签名保持旧版（不带 jsEval/workspaceDir）——
+  /// provider=js 时 webSearch 完全绕过 executor 直连 performSearchWithFallback
+  /// （QuickJS 桥不经过注入点），既有注入闭包零影响。
   Future<SearchOutcome> Function({
     required String query,
     required Map<String, dynamic> searchCfg,
@@ -980,12 +986,32 @@ String relevantMemories(String? query) {
             .clamp(1, 20)
             .toInt();
     // v1.4.33 P1-12：可注入执行器（离线测试用）；未注入时走 fallback 链。
-    final executor = searchExecutor ?? performSearchWithFallback;
-    final outcome = await executor(
-      query: query,
-      searchCfg: sc,
-      maxResults: maxResults,
-    );
+    // v1.4.34 审计 O2：provider=js 时把 QuickJS 桥注入执行器（经
+    // `_bridgeTool('js_eval')` → 前端 agn/quickjs.evalOneShot）。jsEval
+    // 桥不可用时如实失败，绝不回落到其他 provider 伪造结果。
+    // 兼容性：既有测试注入的 searchExecutor 闭包不带 jsEval/workspaceDir
+    // 可选参（旧签名），因此 js 源时完全绕过 executor 直连 fallback 链，
+    // 非 js 源时调用保持旧签名逐字零回归。
+    final isJs =
+        resolveSearchProvider(sc['provider']) == SearchProvider.js;
+    final SearchOutcome outcome;
+    if (isJs) {
+      final jsEval = _jsEvalBridge();
+      outcome = await performSearchWithFallback(
+        query: query,
+        searchCfg: sc,
+        maxResults: maxResults,
+        jsEval: jsEval,
+        workspaceDir: workspaceDir,
+      );
+    } else {
+      final executor = searchExecutor ?? performSearchWithFallback;
+      outcome = await executor(
+        query: query,
+        searchCfg: sc,
+        maxResults: maxResults,
+      );
+    }
     if (outcome.ok) {
       store.log('info', 'search',
           '搜索「$query」→ ${outcome.hits.length} 条结果');
@@ -1002,6 +1028,35 @@ String relevantMemories(String? query) {
       });
     }
     return visible;
+  }
+  /// v1.4.34 审计 O2：QuickJS eval 桥——`_bridgeTool('js_eval')` → 前端
+  /// agn/quickjs.evalOneShot → `{'ok': true, 'result': '...'}`。
+  /// 非 js provider 时本桥不会被调用（performSearch 只在 js 分支消费）；
+  /// 桥不可用（前端未连 WS）时返回 null → js 源如实报错。
+  JsEval? _jsEvalBridge() {
+    final zoned = Zone.current[kBridgeZoneKey];
+    final b = zoned is Future<Map<String, dynamic>> Function(
+            String, Map<String, dynamic>)
+        ? zoned
+        : bridge;
+    if (b == null) return null;
+    return (String code) async {
+      final r = await _bridgeTool('js_eval', <String, dynamic>{'code': code});
+      final ok = r['success'] == true;
+      if (!ok) return null;
+      final out = r['output'];
+      if (out is String && out.isNotEmpty) {
+        // 前端桥返回 jsonEncode({ok:true, result:'...'})，解开取 result。
+        try {
+          final decoded = jsonDecode(out);
+          if (decoded is Map && decoded['ok'] == true) {
+            return decoded['result']?.toString();
+          }
+        } catch (_) {}
+        return out;
+      }
+      return null;
+    };
   }
 
   /// 流式对话：优先真实 LLM，失败按 config.gateway.max_retry 换 Key 重试，
@@ -2564,6 +2619,8 @@ String relevantMemories(String? query) {
     'consolidate_memories',
     'chunk_document',
     'render_chart',
+    // v1.4.34 审计 L9：图表显示卡片工具（chart_display）。
+    'chart_display',
     'calendar_info',
     'ask_user_card',
     'share_provider_config',

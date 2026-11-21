@@ -26,6 +26,9 @@ Future<SearchOutcome> performSearchWithFallback({
   required Map<String, dynamic> searchCfg,
   int maxResults = 5,
   void Function(String level, String msg)? log,
+  // v1.4.34 审计 O2：QuickJS 桥与工作区目录透传（仅 provider=js 分支消费）。
+  JsEval? jsEval,
+  String? workspaceDir,
 }) async {
   final chain = <SearchProvider>[
     resolveSearchProvider(searchCfg['provider']),
@@ -39,7 +42,8 @@ Future<SearchOutcome> performSearchWithFallback({
   if (chain.length == 1) {
     // 无 fallback 配置：行为与原 performSearch 完全一致（零回归）。
     return performSearch(
-        query: query, searchCfg: searchCfg, maxResults: maxResults, log: log);
+        query: query, searchCfg: searchCfg, maxResults: maxResults, log: log,
+        jsEval: jsEval, workspaceDir: workspaceDir);
   }
   final aggregate = (searchCfg['aggregate'] ?? false) == true;
   final errors = <String>[];
@@ -49,7 +53,8 @@ Future<SearchOutcome> performSearchWithFallback({
   for (var i = 0; i < chain.length; i++) {
     final cfg = <String, dynamic>{...searchCfg, 'provider': searchProviderName(chain[i])};
     final outcome = await performSearch(
-        query: query, searchCfg: cfg, maxResults: maxResults, log: log);
+        query: query, searchCfg: cfg, maxResults: maxResults, log: log,
+        jsEval: jsEval, workspaceDir: workspaceDir);
     if (outcome.ok && outcome.hits.isNotEmpty) {
       anyOk = true;
       if (!aggregate) {
@@ -91,14 +96,29 @@ Future<SearchOutcome> performSearchWithFallback({
 ///   max_results / fail_visible 等）。
 /// - [maxResults]：解析结果上限，透传给 [makeSearchOutcome]。
 /// - [log]：可选日志回调 `(level, msg)`。
+/// v1.4.34 审计 O2：provider=js 时走 QuickJS 两段式契约——
+/// jsEval 桥（由 llm.dart 经 `_bridgeTool('js_eval')` 注入）→ buildRequest
+/// 构造请求 → Dart 发 HTTP → parseResponse 解析结果。jsEval 未注入时
+/// 如实报错，绝不回落到其他 provider 伪造成功。
 Future<SearchOutcome> performSearch({
   required String query,
   required Map<String, dynamic> searchCfg,
   int maxResults = 5,
   void Function(String level, String msg)? log,
+  JsEval? jsEval,
+  String? workspaceDir,
 }) async {
   final provider = resolveSearchProvider(searchCfg['provider']);
   final failVisible = (searchCfg['fail_visible'] ?? true) == true;
+  // v1.4.34 审计 O2：js 源专用路径。
+  if (provider == SearchProvider.js) {
+    return _performJsSearch(query, searchCfg,
+        jsEval: jsEval,
+        maxResults: maxResults,
+        failVisible: failVisible,
+        workspaceDir: workspaceDir,
+        log: log);
+  }
   final client = HttpClient();
   String body = '';
   var statusCode = 0;
@@ -134,4 +154,94 @@ Future<SearchOutcome> performSearch({
       failVisible: failVisible,
       networkError: err,
       maxResults: maxResults);
+}
+
+// ───────── v1.4.34 审计 O2：js 源专用执行路径 ─────────
+/// js 源两段式执行：QuickJS eval buildRequest → Dart HttpClient 发请求 →
+/// QuickJS eval parseResponse → SearchOutcome。每一步失败如实返回 error，
+/// 绝不伪造结果、绝不静默回落到其他 provider。
+/// 脚本来源：searchCfg['js_script']（内联）优先；否则 js_script_path（相对
+/// [workspaceDir] 的路径，读文件展开；文件不存在 → 如实报错）。
+Future<SearchOutcome> _performJsSearch(
+    String query, Map<String, dynamic> searchCfg,
+    {JsEval? jsEval,
+    int maxResults = 5,
+    bool failVisible = true,
+    String? workspaceDir,
+    void Function(String level, String msg)? log}) async {
+  // 1) 脚本来源解析（内联优先，文件其次）。
+  var script = (searchCfg['js_script'] ?? '').toString();
+  if (script.trim().isEmpty) {
+    final scriptPath = (searchCfg['js_script_path'] ?? '').toString().trim();
+    if (scriptPath.isEmpty) {
+      return SearchOutcome(
+          error: 'js 源未配置脚本（js_script / js_script_path）',
+          failVisible: failVisible);
+    }
+    if (workspaceDir == null || workspaceDir.isEmpty) {
+      return SearchOutcome(
+          error: 'js_script_path 需要工作区目录（workspaceDir 未提供）',
+          failVisible: failVisible);
+    }
+    final f = File('$workspaceDir/$scriptPath');
+    if (!f.existsSync()) {
+      return SearchOutcome(
+          error: 'js_script_path 文件不存在：$scriptPath', failVisible: failVisible);
+    }
+    try {
+      script = f.readAsStringSync();
+    } catch (e) {
+      return SearchOutcome(
+          error: '读取 js_script_path 失败：$e', failVisible: failVisible);
+    }
+  }
+  final timeoutSec =
+      int.tryParse((searchCfg['js_timeout'] ?? 10).toString()) ?? 10;
+  // 2) QuickJS eval buildRequest → ApiSearchSpec。
+  final specResult = await buildJsSearchSpec(script, query, searchCfg,
+      jsEval: jsEval, timeoutSec: timeoutSec);
+  if (specResult.error != null || specResult.spec == null) {
+    log?.call('warn', 'js 搜索源构造失败：${specResult.error}');
+    return SearchOutcome(
+        error: 'js 搜索源 buildRequest 失败：${specResult.error}',
+        failVisible: failVisible);
+  }
+  final spec = specResult.spec!;
+  log?.call('info', 'js 搜索源请求就绪：${spec.method} ${spec.uri}');
+  // 3) Dart 侧发 HTTP（网络留在 Dart，脚本不联网）。
+  final client = HttpClient();
+  String body = '';
+  var statusCode = 0;
+  String? err;
+  try {
+    final req = await client.openUrl(spec.method, spec.uri);
+    if (spec.headers.isNotEmpty) {
+      spec.headers.forEach((k, v) => req.headers.set(k, v));
+    }
+    if (spec.body != null && spec.body!.isNotEmpty) {
+      req.add(utf8.encode(spec.body!));
+    }
+    final res = await req.close().timeout(_timeout);
+    statusCode = res.statusCode;
+    body = await res.transform(utf8.decoder).join().timeout(_timeout);
+    log?.call('info', 'js 搜索源请求完成: HTTP $statusCode');
+  } catch (e) {
+    err = 'js 搜索源网络请求失败: $e';
+    log?.call('warn', err);
+  } finally {
+    client.close();
+  }
+  if (err != null) {
+    return SearchOutcome(error: err, failVisible: failVisible);
+  }
+  // 4) QuickJS eval parseResponse → List<SearchHit>。
+  final parseResult = await parseJsSearchResults(script, body, statusCode, query,
+      jsEval: jsEval, timeoutSec: timeoutSec, maxResults: maxResults);
+  if (parseResult.error != null) {
+    log?.call('warn', 'js 搜索源解析失败：${parseResult.error}');
+    return SearchOutcome(
+        error: 'js 搜索源 parseResponse 失败：${parseResult.error}',
+        failVisible: failVisible);
+  }
+  return SearchOutcome(hits: parseResult.hits, failVisible: failVisible);
 }

@@ -8,12 +8,11 @@
 // 依赖全部通过闭包注入，便于测试；无对应闭包的 5 个工具直接复用同层纯函数
 // research_kit.dart（零业务依赖），保证结果真实、绝不伪造。
 library;
-
 import 'dart:convert';
-
 import 'research_kit.dart'
     show
         calendarInfo,
+        chartDisplay,
         gitStatusHint,
         modeInjection,
         projectTemplate,
@@ -75,6 +74,8 @@ const Map<String, List<String>> _kToolRequiredArgs = <String, List<String>>{
   'consolidate_memories': <String>['items'],
   'chunk_document': <String>['text'],
   'render_chart': <String>['data'],
+  // v1.4.34 审计 L9：图表显示工具（chart_display：生成结构化图表卡片块）。
+  'chart_display': <String>['type', 'data'],
   'calendar_info': <String>[],
   'ask_user_card': <String>['question'],
   'share_provider_config': <String>['config'],
@@ -172,6 +173,19 @@ List<Map<String, dynamic>> advancedToolSchemas() {
               items: 'object'),
         },
         req: _required('render_chart')),
+    // v1.4.34 审计 L9：图表显示工具——AI 生成结构化图表卡片（对标
+    // RikkaHub ChartDisplayTool）。输出 fenced ```chart JSON 块，前端
+    // Markdown 管线解析后可用 fl_chart 等渲染成真图表卡片。
+    fn('chart_display',
+        '生成一张交互式图表卡片（结构化 JSON 块，前端渲染为真图表）。'
+        '适合数据对比、占比、趋势等可视化场景；纯文本场景用 render_chart。',
+        <String, dynamic>{
+          'type': str('图表类型：bar（条形）/ pie（占比）/ line（折线趋势）'),
+          'title': str('图表标题（显示在卡片顶部）'),
+          'data': arr('数据点列表，每项 {label, value}（value 需为数字）',
+              items: 'object'),
+        },
+        req: _required('chart_display')),
     fn('calendar_info', '返回当前日期、星期、周数、季度、月天数与是否周末',
         <String, dynamic>{}),
     fn('ask_user_card', '生成让用户选择的选择题卡片文本（纯文本，不自动发给模型）',
@@ -290,7 +304,10 @@ String runAdvancedTool(
       case 'render_chart':
         final type = _s(args['type']).isEmpty ? 'table' : _s(args['type']);
         return chart(type, _asMapList(args['data']));
-
+      // v1.4.34 审计 L9：图表显示卡片（结构化 fenced chart 块）。
+      case 'chart_display':
+        return chartDisplay(
+            _s(args['type']), _s(args['title']), _asMapList(args['data']));
       case 'calendar_info':
         return jsonEncode(calendarInfo(DateTime.now()));
 
