@@ -2206,7 +2206,8 @@ String relevantMemories(String? query) {
       temperature: temperature,
       maxTokens: maxTokens,
     );
-    final client = HttpClient();
+    // v1.4.34 审计 M5：子 Agent 路径同走全局代理（与主路径 _http 一致）。
+    final client = _http;
     try {
       final rq = await client
           .openUrl(spec.method, spec.uri)
@@ -2228,9 +2229,8 @@ String relevantMemories(String? query) {
     } catch (e) {
       store.log('warn', 'llm', '后台上游任务失败: $e');
       return null;
-    } finally {
-      client.close();
     }
+    // v1.4.34 M5：client 复用 _http 单例——不再逐次 close（连接池由单例管理）。
   }
 
   /// 该提供商下的 Key 总数（重试提示「已试 x/y」用）
@@ -2832,7 +2832,8 @@ String relevantMemories(String? query) {
       maxTokens: maxTokens,
       tools: tools,
     );
-    final client = HttpClient();
+    // v1.4.34 审计 M5：工具补全路径同走全局代理（与主路径 _http 一致）。
+    final client = _http;
     try {
       final rq = await client
           .openUrl(spec.method, spec.uri)
@@ -2864,9 +2865,8 @@ String relevantMemories(String? query) {
       };
     } catch (e) {
       return <String, dynamic>{'ok': false, 'error': '子 Agent 上游异常：$e'};
-    } finally {
-      client.close(force: true);
     }
+    // v1.4.34 M5：client 复用 _http 单例——不再逐次 close（连接池由单例管理）。
   }
 
   /// v1.4.28 P2-3 / v1.4.33 P1-8：真实子 Agent 委派「多轮工具循环」。

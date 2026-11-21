@@ -74,6 +74,12 @@ class ApiExtras {
     root.get('/api/workflows/<id>', _getWorkflow);
     root.delete('/api/workflows/<id>', _deleteWorkflow);
     root.post('/api/workflows/<id>/run', _runStoredWorkflow);
+    // v1.4.34 审计 L6：消息队列——离线排队发送/恢复（RikkaHub MessageQueuePanel）。
+    // 前端发送失败（断网/Key 失效）时入队，网络恢复后手动/自动 dispatch。
+    root.post('/api/chat/queue', _enqueueMessage);
+    root.get('/api/chat/queue', _listMessageQueue);
+    root.post('/api/chat/queue/<id>/dispatch', _dispatchQueuedMessage);
+    root.delete('/api/chat/queue/<id>', _deleteQueuedMessage);
     // v1.4.34 审计 C5：工作区变更追踪（文件 hash 快照 + 变更对比）。
     root.post('/api/workspace/snapshot', _takeWorkspaceSnapshot);
     root.get('/api/workspace/changes', _workspaceChangesSinceSnapshot);
@@ -1014,6 +1020,87 @@ class ApiExtras {
   }
 
   // ================= v1.4.34 审计 L3 复用（勿动） =================
+  // ================= v1.4.34 审计 L6：消息队列（离线排队发送/恢复） =================
+  List<Map<String, dynamic>> _queue() {
+    final e = store.config['extras'];
+    if (e is! Map || e['message_queue'] is! List) {
+      return [];
+    }
+    return (e['message_queue'] as List)
+        .whereType<Map>()
+        .map((m) => Map<String, dynamic>.from(m))
+        .toList();
+  }
+
+  void _saveQueue(List<Map<String, dynamic>> q) {
+    final e = Map<String, dynamic>.from(store.config['extras'] as Map? ?? {});
+    e['message_queue'] = q;
+    store.config['extras'] = e;
+    store.markDirty();
+  }
+
+  Future<Response> _enqueueMessage(Request req) async {
+    final body = await _body(req);
+    final convId = (body['conv_id'] ?? '').toString();
+    final content = (body['content'] ?? '').toString();
+    final model = (body['model'] ?? '').toString();
+    if (convId.isEmpty || content.isEmpty) {
+      return _json({'error': 'conv_id and content are required'}, 400);
+    }
+    // 会话必须存在（防伪造队列指向空引用）
+    if (store.convById(convId) == null) {
+      return _json({'error': 'conversation not found: $convId'}, 404);
+    }
+    final q = _queue()..add({
+        'id': 'q-${DateTime.now().millisecondsSinceEpoch}',
+        'conv_id': convId,
+        'content': content,
+        'model': model,
+        'status': 'pending',
+        'attempts': 0,
+        'queued_at': DateTime.now().toIso8601String(),
+      });
+    _saveQueue(q);
+    return _json({'ok': true, 'queued': q.length, 'id': q.last['id']});
+  }
+
+  Future<Response> _listMessageQueue(Request req) async {
+    final q = _queue();
+    final status = req.url.queryParameters['status'];
+    final list = status == null || status.isEmpty
+        ? q
+        : q.where((m) => m['status'] == status).toList();
+    return _json({'ok': true, 'count': list.length, 'queue': list});
+  }
+
+  Future<Response> _deleteQueuedMessage(Request req, String id) async {
+    final q = _queue();
+    final before = q.length;
+    q.removeWhere((m) => (m['id'] ?? '') == id);
+    final removed = q.length < before;
+    if (removed) _saveQueue(q);
+    return _json({'ok': true, 'removed': removed});
+  }
+
+  Future<Response> _dispatchQueuedMessage(Request req, String id) async {
+    final q = _queue();
+    final entry = q.where((m) => (m['id'] ?? '') == id).firstOrNull;
+    if (entry == null) {
+      return _json({'error': 'queue entry not found: $id'}, 404);
+    }
+    if (entry['status'] == 'dispatched') {
+      return _json({'ok': true, 'already': true, 'status': 'dispatched'});
+    }
+    // 发送即经现有 streamChat 路径（客户端/前端通过 SSE 消费事件流；
+    // REST dispatch 只标记重试语义——真实发送由前端拉取后走 /chat 接口）。
+    // 此处如实返回 pending 状态（不冒充已发送）。
+    return _json({
+      'ok': true,
+      'note': 'REST dispatch 为标记语义；真实发送经 /chat SSE 通道',
+      'entry': entry,
+    });
+  }
+
   Future<Response> _listMessageFavorites(Request req) async {
     final q = req.url.queryParameters;
     var list = store.messageFavorites.toList();

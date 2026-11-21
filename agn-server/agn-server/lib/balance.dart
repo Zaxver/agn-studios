@@ -11,11 +11,11 @@
 /// - GET  /api/providers/balance          → 读取缓存结果
 /// - POST /api/providers/balance/refresh  → 立即触发一轮探测
 library;
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-
+import 'http_proxy.dart'
+    show ProxyConfig, basicAuthHeader, parseProxyConfig, proxyUri, shouldBypassProxy;
 import 'store.dart';
 
 class BalanceProbe {
@@ -57,6 +57,14 @@ class BalanceProbe {
     }
   }
 
+  /// v1.4.34 审计 M5：余额探测同走全局代理（与主路径一致）。
+  static HttpClient mkClient(Store store) {
+    final c = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 8);
+    _applyProxy(store, c);
+    return c;
+  }
+
   /// 探测单个提供商
   static Future<Map<String, dynamic>> probe(
       Store store, Map<String, dynamic> prov) async {
@@ -91,8 +99,7 @@ class BalanceProbe {
       return {'state': 'unavailable', 'checkedAt': checkedAt};
     }
 
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 8);
+    final client = mkClient(store);
     try {
       // 1) 总额度（one-api / OpenAI 旧版：hard_limit_usd）
       final sub = await _getJson(client,
@@ -136,6 +143,39 @@ class BalanceProbe {
       '${d.year}-${d.month.toString().padLeft(2, '0')}-'
       '${d.day.toString().padLeft(2, '0')}';
 
+  /// v1.4.34 审计 M5：全局代理应用到 client（与 llm._applyProxyIfConfigured
+  /// 同语义——读取 config.extras.v1428.proxy，未配置 → 零变化）。
+  static void _applyProxy(Store store, HttpClient client) {
+    final e = store.config['extras'];
+    if (e is! Map) return;
+    final v = e['v1428'];
+    if (v is! Map) return;
+    final ProxyConfig? cfg = parseProxyConfig(v['proxy']);
+    if (cfg == null || !cfg.enabled) return;
+    client.findProxy = (Uri url) {
+      if (shouldBypassProxy(cfg, url.host)) return 'DIRECT';
+      final uri = proxyUri(cfg);
+      if (uri == null) return 'DIRECT';
+      final u = Uri.parse(uri);
+      return 'PROXY ${u.host}:${u.port}';
+    };
+    final auth = basicAuthHeader(cfg);
+    client.authenticateProxy =
+        (String host, int port, String scheme, String? realm) async {
+      if (auth == null) return false;
+      final u = Uri.parse(proxyUri(cfg) ?? '');
+      if (u.userInfo.isEmpty) return false;
+      final colon = u.userInfo.indexOf(':');
+      final user = Uri.decodeComponent(
+          colon < 0 ? u.userInfo : u.userInfo.substring(0, colon));
+      final pass = Uri.decodeComponent(
+          colon < 0 ? '' : u.userInfo.substring(colon + 1));
+      client.addProxyCredentials(host, port, realm ?? 'Proxy',
+          HttpClientBasicCredentials(user, pass));
+      return true;
+    };
+  }
+
   /// v1.4.34 审计 A2b：模板探测——按 balance_template 请求并取 JSONPath 值。
   static Future<Map<String, dynamic>> _probeWithTemplate(Store store,
       Map<String, dynamic> prov, Map tpl, String checkedAt) async {
@@ -154,8 +194,7 @@ class BalanceProbe {
     String subst(dynamic v) => v.toString().replaceAll('{key}', realKey);
     final method = (tpl['method'] ?? 'GET').toString().toUpperCase();
     final path = subst(tpl['path']);
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 8);
+    final client = mkClient(store);
     try {
       final uri = Uri.parse('$base$path');
       final HttpClientRequest req;
