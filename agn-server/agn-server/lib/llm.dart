@@ -98,6 +98,15 @@ import 'phone_agent.dart'
         shouldContinuePhoneLoop,
         phoneAgentStopReason,
         phoneAgentLogLine;
+// v1.4.34 审计 D2：记忆自动巩固调度 + 实体/关系自动抽取建图（纯逻辑层）。
+import 'memory_consolidator.dart'
+    show
+        consolidationConfig,
+        shouldRunConsolidation,
+        buildConsolidationTargets,
+        consolidatorPrompt,
+        parseConsolidatorResult,
+        mergeIntoGraph;
 import 'tool_pkg.dart' show validateToolPkg;
 import 'token_estimator.dart';
 import 'tool_permissions.dart';
@@ -3297,6 +3306,123 @@ String relevantMemories(String? query) {
             : 'Phone Agent 未在 $rounds 轮内完成任务'
               '（stop_reason=$stopReason，轨迹见 trace，未伪造完成）',
     };
+  }
+  // ==================== v1.4.34 审计 D2：记忆自动巩固调度 ====================
+  /// D2：跑一轮记忆巩固（定时器或 REST 手动触发共用）。
+  ///
+  /// 流程：读配置（extras.v1428.memory_consolidation）→ 调度判定 →
+  /// 选定活跃会话 → 切待巩固片段 → LLM 抽取实体/关系 → 容错解析 →
+  /// 增量合并进 memory_graph → 更新 last_run/last_count → 落库。
+  /// 每一步失败如实返回，绝不伪造「已巩固」。
+  Future<Map<String, dynamic>> runMemoryConsolidation() async {
+    final cfg = consolidationConfig(_v1428Extras());
+    // 选巩固目标会话：配置指定 conversation_id 优先；否则取消息最多的会话
+    final convId = (cfg['conversation_id'] ?? '').toString();
+    Map<String, dynamic>? conv;
+    if (convId.isNotEmpty) {
+      conv = store.convById(convId);
+    } else {
+      for (final c in store.conversations) {
+        final m = c['messages'];
+        final n = m is List ? m.length : 0;
+        final best = conv == null
+            ? 0
+            : ((conv['messages'] as List?) ?? const []).length;
+        if (n > best) conv = c;
+      }
+    }
+    if (conv == null) {
+      return <String, dynamic>{
+        'ok': false,
+        'error': '无可巩固会话（库为空）',
+      };
+    }
+    final messages = (conv['messages'] as List?) ?? const [];
+    if (!shouldRunConsolidation(
+        config: cfg, now: DateTime.now(), messageCount: messages.length)) {
+      return <String, dynamic>{
+        'ok': false,
+        'error': '调度判定未通过（未启用 / 未到期 / 无新消息）',
+        'config': cfg,
+      };
+    }
+    // 切片段 + 拼对话文本
+    final targets = buildConsolidationTargets(messages: messages, config: cfg);
+    final sb = StringBuffer();
+    for (final m in targets) {
+      final role = (m['role'] ?? '').toString();
+      final content = (m['content'] ?? m['thinking'] ?? '').toString();
+      if (content.isEmpty) continue;
+      sb.writeln('$role: $content');
+    }
+    final text = sb.toString();
+    if (text.trim().isEmpty) {
+      return <String, dynamic>{
+        'ok': false,
+        'error': '待巩固片段为空（无可抽取内容）',
+      };
+    }
+    // LLM 抽取（复用真实上游链路）
+    final out = await _callUpstreamOnce(
+      [
+        {'role': 'system', 'content': '你是严谨的信息抽取器，只输出 JSON。'},
+        {
+          'role': 'user',
+          'content': consolidatorPrompt(
+              text.length > 12000 ? '${text.substring(0, 12000)}…' : text),
+        },
+      ],
+      2048,
+      temperature: 0.1,
+    );
+    if (out == null || out.trim().isEmpty) {
+      return <String, dynamic>{
+        'ok': false,
+        'error': '巩固上游调用失败（无可用模型/Key 或上游异常）',
+      };
+    }
+    // 容错解析 + 增量合并
+    final extraction = parseConsolidatorResult(out);
+    if ((extraction['parse_error'] ?? '') != '') {
+      return <String, dynamic>{
+        'ok': false,
+        'error': 'LLM 输出解析失败：${extraction['parse_error']}',
+        'raw': out.length > 200 ? '${out.substring(0, 200)}…' : out,
+      };
+    }
+    final e = _v1428Extras();
+    final graph = (e['memory_graph'] is Map)
+        ? Map<String, dynamic>.from(e['memory_graph'] as Map)
+        : <String, dynamic>{'nodes': <dynamic>[], 'edges': <dynamic>[]};
+    final stats = mergeIntoGraph(graph, extraction);
+    // 更新配置：last_run / last_count
+    final newCfg = Map<String, dynamic>.from(cfg);
+    newCfg['last_run'] = DateTime.now().toIso8601String();
+    newCfg['last_count'] = messages.length;
+    newCfg['last_result'] = stats;
+    e['memory_consolidation'] = newCfg;
+    e['memory_graph'] = graph;
+    store.config['extras'] = _mergeExtrasBack(e);
+    store.markDirty();
+    return <String, dynamic>{
+      'ok': true,
+      'conversation': (conv['id'] ?? '').toString(),
+      'messages_seen': targets.length,
+      'entities': (extraction['entities'] as List).length,
+      'relations': (extraction['relations'] as List).length,
+      'skipped': extraction['skipped'],
+      'graph': stats,
+    };
+  }
+  /// _v1428Extras 返回的是顶层 Map 的 live view；此辅助保证 extras 写回结构正确。
+  Map<String, dynamic> _mergeExtrasBack(Map<String, dynamic> v1428) {
+    final extras = store.config['extras'];
+    if (extras is Map) {
+      final m = Map<String, dynamic>.from(extras);
+      m['v1428'] = v1428;
+      return m;
+    }
+    return <String, dynamic>{'v1428': v1428};
   }
   /// v1.4.28 P2-3 / v1.4.33 P1-8：真实子 Agent 委派「多轮工具循环」。
   ///

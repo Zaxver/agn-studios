@@ -45,6 +45,9 @@ class AgnServer {
   static McpRegistry? _lastMcp;
   // v1.4.25：定时触发检查（每分钟扫描 config.extras.triggers，命中写收件箱）
   static Timer? _triggerTimer;
+  // v1.4.34 审计 D2：记忆自动巩固调度（每分钟检查 extras.v1428.
+  // memory_consolidation 到期，真实执行 chat.llm.runMemoryConsolidation）。
+  static Timer? _consolidationTimer;
   // v1.4.27：局域网状态（供 /api/lan/status 与 /agn.json 供局域网设备发现）
   static String _boundHost = '';
   static bool _boundLoopback = false;
@@ -152,6 +155,61 @@ class AgnServer {
     _triggerTimer?.cancel();
     _triggerTimer = Timer.periodic(
         const Duration(minutes: 1), (_) => _runTriggers(store));
+    // v1.4.34 审计 D2：记忆自动巩固调度（默认关；用户在
+    // /api/memory/consolidation/config 开启后每分钟检查到期）。
+    // 实际执行复用 chat.llm.runMemoryConsolidation（真实上游抽取 + 图谱落库）。
+    _consolidationTimer?.cancel();
+    _consolidationTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      try {
+        unawaited(chat.llm.runMemoryConsolidation().then((r) {
+          // 只在出错时记日志（正常「调度判定未通过」每分钟都会发生，不刷屏）
+          if (r['ok'] != true) {
+            final err = (r['error'] ?? '').toString();
+            if (!err.contains('调度判定未通过') && !err.contains('无可巩固')) {
+              store.log('warn', 'consolidation', '记忆巩固失败: $err');
+            }
+          } else {
+            store.log('info', 'consolidation',
+                '记忆巩固完成：${r['entities']} 实体 / ${r['relations']} 关系');
+          }
+        }).catchError((e) {
+          store.log('warn', 'consolidation', '记忆巩固异常: $e');
+        }));
+      } catch (e) {
+        store.log('warn', 'consolidation', '记忆巩固启动异常: $e');
+      }
+    });
+    // v1.4.34 审计 D2：记忆巩固 REST 端点（配置读写 + 手动触发）。
+    shelf.Response _cJson(Map<String, dynamic> m) =>
+        shelf.Response.ok(jsonEncode(m),
+            headers: {'content-type': 'application/json; charset=utf-8'});
+    root.get('/api/memory/consolidation/config',
+        (Request req) => _cJson(consolidationConfigOf(store)));
+    root.post('/api/memory/consolidation/config',
+        (Request req) async {
+      final body = await _readJsonBody(req);
+      final cfg = body['config'] is Map
+          ? Map<String, dynamic>.from(body['config'] as Map)
+          : body;
+      // 白名单字段合并（不放大权限：只接受已定义的调度字段）
+      final cur = consolidationConfigOf(store);
+      final merged = Map<String, dynamic>.from(cur);
+      for (final k in [
+        'enabled',
+        'interval_minutes',
+        'conversation_id',
+        'last_run',
+        'last_count',
+      ]) {
+        if (cfg.containsKey(k)) merged[k] = cfg[k];
+      }
+      setConsolidationConfig(store, merged);
+      return _cJson(<String, dynamic>{'ok': true, 'config': merged});
+    });
+    root.post('/api/memory/consolidation/run', (Request req) async {
+      final r = await chat.llm.runMemoryConsolidation();
+      return _cJson(Map<String, dynamic>.from(r));
+    });
     // MCP 管理端点注册在 /api/ 通配 mount 之前，确保精确匹配（受鉴权/CORS 统一覆盖）
     root.get('/api/mcp/servers', mcp.listServers);
     root.post('/api/mcp/servers', mcp.addServer);
@@ -679,4 +737,27 @@ Future<Map<String, dynamic>> _readJsonBody(Request req) async {
   } catch (_) {
     return <String, dynamic>{};
   }
+}
+/// v1.4.34 审计 D2：读记忆巩固配置（extras.v1428.memory_consolidation）。
+Map<String, dynamic> consolidationConfigOf(Store store) {
+  final e = store.config['extras'];
+  if (e is! Map) return <String, dynamic>{};
+  final v = e['v1428'];
+  if (v is! Map) return <String, dynamic>{};
+  final c = v['memory_consolidation'];
+  return c is Map<String, dynamic>
+      ? Map<String, dynamic>.from(c)
+      : <String, dynamic>{};
+}
+/// v1.4.34 审计 D2：写记忆巩固配置（就地更新 + markDirty 落库）。
+void setConsolidationConfig(Store store, Map<String, dynamic> cfg) {
+  final extras = store.config['extras'];
+  final e = extras is Map ? Map<String, dynamic>.from(extras) : <String, dynamic>{};
+  final v1428 = e['v1428'] is Map
+      ? Map<String, dynamic>.from(e['v1428'] as Map)
+      : <String, dynamic>{};
+  v1428['memory_consolidation'] = cfg;
+  e['v1428'] = v1428;
+  store.config['extras'] = e;
+  store.markDirty();
 }
