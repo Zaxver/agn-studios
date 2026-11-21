@@ -25,6 +25,10 @@ import '../services/browser_bridge.dart' show browserBridgeRegistry;
 import '../services/brand.dart';
 import '../services/agn_theme.dart';
 import '../widgets/top_toast.dart';
+// v1.4.34 审计 B9：WebView 截图（RepaintBoundary → PNG）。
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:path_provider/path_provider.dart';
+import '../services/browser_screenshot.dart';
 
 // ================================================================
 // DEV-03 · OAuth 授权页
@@ -252,6 +256,7 @@ class _BrowserAgentScreenState extends State<BrowserAgentScreen> {
   final _extractCtrl = TextEditingController();
   late final WebViewController _wvc;
   late final BrowserActionExecutor _executor;
+  final GlobalKey _boundaryKey = GlobalKey();
   String _pageTitle = '';
   String _extractedText = '';
   bool _loaded = false;
@@ -279,6 +284,18 @@ class _BrowserAgentScreenState extends State<BrowserAgentScreen> {
     _executor = BrowserActionExecutor(
       apiPost: (path, body) => widget.api.httpPost(path, body: body),
       webView: _WebViewOps(_wvc),
+      // v1.4.34 审计 B9：注入 WebView 截图能力（RepaintBoundary 真截）。
+      screenshot: () async {
+        final ctx = _boundaryKey.currentContext;
+        if (ctx == null) {
+          throw StateError('WebView 尚未渲染完成，boundary 上下文不存在');
+        }
+        final rb = ctx.findRenderObject();
+        if (rb is! RenderRepaintBoundary || !rb.attached) {
+          throw StateError('WebView 尚未渲染完成，截图边界不可用');
+        }
+        return captureRepaintBoundary(rb);
+      },
     );
     browserBridgeRegistry.register(_executor.execute);
   }
@@ -333,6 +350,29 @@ class _BrowserAgentScreenState extends State<BrowserAgentScreen> {
 
   Future<void> _scrollDown() async {
     await _run('browser_scroll', <String, dynamic>{'direction': 'down'});
+  }
+
+  /// v1.4.34 审计 B9：截图按钮——经 executor 走 screenshot 注入，
+  /// 成功后落盘到应用文档目录（browser-时间戳.png）。
+  Future<void> _screenshot() async {
+    try {
+      final shot = await executeBrowserScreenshot(capture: _executor.screenshot);
+      if (shot['success'] != true) {
+        if (!mounted) return;
+        TopToast.show(context, shot['output'].toString(), error: true);
+        return;
+      }
+      final stamp = DateTime.now();
+      final name =
+          'browser-${stamp.month}${stamp.day}-${stamp.hour}${stamp.minute}${stamp.second}.png';
+      final dir = await getApplicationDocumentsDirectory();
+      final path = await saveBrowserScreenshotFile(shot, '${dir.path}/$name');
+      if (!mounted) return;
+      TopToast.show(context, '已保存：$path');
+    } catch (e) {
+      if (!mounted) return;
+      TopToast.show(context, '截图失败: $e', error: true);
+    }
   }
 
   Future<void> _clickElement() async {
@@ -407,11 +447,19 @@ class _BrowserAgentScreenState extends State<BrowserAgentScreen> {
             ElevatedButton(onPressed: _extractText, child: const Text('抽取')),
             const SizedBox(width: 4),
             ElevatedButton(onPressed: _scrollDown, child: const Text('滚动')),
+            const SizedBox(width: 4),
+            // v1.4.34 审计 B9：页面按钮截图，真截真存（RepaintBoundary）。
+            ElevatedButton(onPressed: _screenshot, child: const Text('截图')),
           ]),
         ),
         Expanded(
           flex: 3,
-          child: WebViewWidget(controller: _wvc),
+          // v1.4.34 审计 B9：RepaintBoundary 包住 WebView，
+          // browser_screenshot 工具经此 boundary 真截图。
+          child: RepaintBoundary(
+            key: _boundaryKey,
+            child: WebViewWidget(controller: _wvc),
+          ),
         ),
         if (_extractedText.isNotEmpty)
           Container(

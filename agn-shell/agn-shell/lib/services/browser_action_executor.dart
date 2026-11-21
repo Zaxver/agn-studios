@@ -13,8 +13,8 @@
 //
 // WebView 与 HTTP 均通过接口注入，因而可在离线环境完整单测。
 library;
-
 import 'dart:convert';
+import 'browser_screenshot.dart' show BrowserCapture, executeBrowserScreenshot;
 
 typedef BrowserApiPost = Future<Map<String, dynamic>> Function(
     String path, Map<String, dynamic> body);
@@ -26,10 +26,15 @@ abstract class BrowserWebViewOps {
 }
 
 class BrowserActionExecutor {
-  BrowserActionExecutor({required this.apiPost, required this.webView});
+  BrowserActionExecutor(
+      {required this.apiPost, required this.webView, this.screenshot});
 
   final BrowserApiPost apiPost;
   final BrowserWebViewOps webView;
+
+  /// v1.4.34 审计 B9：可选截图能力注入（BrowserAgentScreen 注册
+  /// RepaintBoundary 后传入）。未注入时 browser_screenshot 如实失败。
+  final BrowserCapture? screenshot;
 
   /// 记录所有服务端校验调用，供测试/诊断断言「页面动作真的过了 /api/browser/*」。
   final List<String> apiCalls = <String>[];
@@ -59,10 +64,24 @@ class BrowserActionExecutor {
         case 'browser_extract':
           return await _extract(args);
         case 'browser_screenshot':
-          // 诚实边界：webview_flutter 当前没有稳定可靠的离屏截图 API，
-          // 绝不返回伪造图片或假装已截图。
-          return _fail('当前 WebView 平台未提供可靠的截图通道；'
-              '请在设备上使用系统截图。此工具未执行，不伪造结果。');
+          // v1.4.34 审计 B9：WebView 截图真实现（RepaintBoundary + dart:ui）。
+          // 未注入截图能力（老 WebView 页面/离线测试）时如实失败，不伪造图片。
+          {
+            final cap = screenshot;
+            if (cap == null) {
+              return _fail('当前 WebView 页面未接入截图通道；'
+                  '请在「设置 → 浏览器 Agent」页面重试。此工具未执行，不伪造结果。');
+            }
+            final shot = await executeBrowserScreenshot(capture: cap);
+            if (shot['success'] == true) {
+              return <String, dynamic>{
+                'output': shot['output'],
+                'success': true,
+                if (shot['bytes'] is List<int>) 'bytes': shot['bytes'],
+              };
+            }
+            return _fail(shot['output'].toString());
+          }
         default:
           return _fail('浏览器工具 $tool 未实现（不执行任何动作）');
       }

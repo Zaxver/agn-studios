@@ -181,10 +181,10 @@ void main() {
   });
 
   group('X. 边界与如实降级', () {
-    test('X1 截图能力如实不可用，不伪造', () async {
+    test('X1 未注入截图能力时如实失败，不伪造', () async {
       final r = await ex.execute('browser_screenshot', <String, dynamic>{});
       expect(r['success'], false);
-      expect(r['output'].toString(), contains('未提供'));
+      expect(r['output'].toString(), contains('未接入截图通道'));
       expect(ex.apiCalls, isEmpty);
       expect(web.loaded, isEmpty);
     });
