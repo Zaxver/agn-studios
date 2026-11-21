@@ -28,6 +28,17 @@ const Set<String> kDeviceToolNames = <String>{
   'exact_alarm',
   'secure_put',
   'secure_get',
+  // v1.4.34 审计 B5（第三十五批）：蓝牙 BLE 工具族。
+  'ble_scan',
+  'ble_status',
+  'ble_connect',
+  'ble_disconnect',
+  'ble_discover',
+  'ble_read',
+  'ble_write',
+  'ble_subscribe',
+  'ble_unsubscribe',
+  'ble_notifications',
 };
 
 /// 浏览器 Agent 工具（需前端有活跃的 WebView 页面，否则如实不可用）。
@@ -205,6 +216,66 @@ List<Map<String, dynamic>> deviceToolSchemas() => <Map<String, dynamic>>[
             'key': <String, dynamic>{'type': 'string', 'description': '键名'},
           },
           req: <String>['key']),
+      // ── v1.4.34 审计 B5（第三十五批）：蓝牙 BLE 工具族 ──
+      _fn('ble_scan',
+          '扫描 BLE 低功耗蓝牙设备（按名称子串/地址过滤，默认 8 秒）。'
+          '返回设备列表（address/name/rssi/广播服务 UUID）。'
+          '需要系统蓝牙已开启且已授予附近设备权限。', <String, dynamic>{
+        'name': <String, dynamic>{'type': 'string', 'description': '名称过滤（子串，不区分大小写，可选）'},
+        'address': <String, dynamic>{'type': 'string', 'description': 'MAC 地址过滤（可选）'},
+        'duration_ms': <String, dynamic>{'type': 'integer', 'description': '扫描时长毫秒（1000-30000，默认 8000）'},
+      }),
+      _fn('ble_status',
+          '查询蓝牙适配器与连接状态（enabled/disabled/no_adapter、'
+          '正在扫描的设备数、当前 GATT 连接列表）。', <String, dynamic>{}),
+      _fn('ble_connect',
+          '与 BLE 设备建立 GATT 连接（device_id = 扫描结果的 address）。'
+          '连接异步建立，15 秒超时如实报错。', <String, dynamic>{
+        'device_id': <String, dynamic>{'type': 'string', 'description': '设备地址（如 AA:BB:CC:DD:EE:FF）'},
+      }, req: <String>['device_id']),
+      _fn('ble_disconnect',
+          '断开 BLE 设备的 GATT 连接（未连接时幂等成功）。', <String, dynamic>{
+        'device_id': <String, dynamic>{'type': 'string', 'description': '设备地址'},
+      }, req: <String>['device_id']),
+      _fn('ble_discover',
+          '发现已连接 BLE 设备的 GATT 服务/特征树'
+          '（服务 UUID → 特征 UUID → 属性 read/write/notify）。'
+          '读/写/订阅前必须先发现。', <String, dynamic>{
+        'device_id': <String, dynamic>{'type': 'string', 'description': '设备地址'},
+      }, req: <String>['device_id']),
+      _fn('ble_read',
+          '读取 BLE 特征值（返回 hex 与文本）。需要先 connect + discover，'
+          '且特征具备 read 属性。', <String, dynamic>{
+        'device_id': <String, dynamic>{'type': 'string', 'description': '设备地址'},
+        'service_uuid': <String, dynamic>{'type': 'string', 'description': '服务 UUID'},
+        'characteristic_uuid': <String, dynamic>{'type': 'string', 'description': '特征 UUID'},
+      }, req: <String>['device_id', 'service_uuid', 'characteristic_uuid']),
+      _fn('ble_write',
+          '向 BLE 特征写入 hex 值（如 "0100"）。需要先 connect + discover，'
+          '且特征具备 write 属性。', <String, dynamic>{
+        'device_id': <String, dynamic>{'type': 'string', 'description': '设备地址'},
+        'service_uuid': <String, dynamic>{'type': 'string', 'description': '服务 UUID'},
+        'characteristic_uuid': <String, dynamic>{'type': 'string', 'description': '特征 UUID'},
+        'value_hex': <String, dynamic>{'type': 'string', 'description': '要写入的 hex 值（偶数长度）'},
+      }, req: <String>['device_id', 'service_uuid', 'characteristic_uuid', 'value_hex']),
+      _fn('ble_subscribe',
+          '订阅 BLE 特征通知（notify/indicate，自动写 CCCD 0x2902）。'
+          '通知值进入缓冲（上限 100 条），用 ble_notifications 取回。', <String, dynamic>{
+        'device_id': <String, dynamic>{'type': 'string', 'description': '设备地址'},
+        'service_uuid': <String, dynamic>{'type': 'string', 'description': '服务 UUID'},
+        'characteristic_uuid': <String, dynamic>{'type': 'string', 'description': '特征 UUID'},
+      }, req: <String>['device_id', 'service_uuid', 'characteristic_uuid']),
+      _fn('ble_unsubscribe',
+          '取消 BLE 特征通知订阅。', <String, dynamic>{
+        'device_id': <String, dynamic>{'type': 'string', 'description': '设备地址'},
+        'service_uuid': <String, dynamic>{'type': 'string', 'description': '服务 UUID'},
+        'characteristic_uuid': <String, dynamic>{'type': 'string', 'description': '特征 UUID'},
+      }, req: <String>['device_id', 'service_uuid', 'characteristic_uuid']),
+      _fn('ble_notifications',
+          '取回 BLE 订阅特征的通知缓冲（不消费，重复读同值；'
+          '断开时清空）。用 ble_subscribe 开始订阅。', <String, dynamic>{
+        'device_id': <String, dynamic>{'type': 'string', 'description': '设备地址'},
+      }, req: <String>['device_id']),
     ];
 
 /// 12 个浏览器 Agent 工具声明。全部经 /api/browser/* 校验后由前端 WebView 执行。

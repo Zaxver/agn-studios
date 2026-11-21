@@ -25,7 +25,7 @@ import 'package:flutter/services.dart';
 
 /// 设备类工具应优先使用的原生通道；[system] 表示沿用既有
 /// `agn/system.bridgeTool`（su input 回退链路），不改动既有行为。
-enum DeviceChannel { a11y, screenCapture, overlay, quickjs, androidInfo, system }
+enum DeviceChannel { a11y, screenCapture, overlay, quickjs, androidInfo, ble, system }
 /// 纯函数：工具名 → 目标通道。未知工具一律回落 [DeviceChannel.system]，
 /// 保证「别修坏」——所有既有工具（device_info / clipboard / termux / ...）
 /// 仍走原来的 SystemChannel.bridge 路径，逐字不变。
@@ -55,6 +55,18 @@ DeviceChannel routeDeviceTool(String tool) {
     case 'secure_get':
     case 'secure_put':
       return DeviceChannel.androidInfo;
+    // v1.4.34 审计 B5（第三十五批）：蓝牙 BLE 工具族。
+    case 'ble_scan':
+    case 'ble_status':
+    case 'ble_connect':
+    case 'ble_disconnect':
+    case 'ble_discover':
+    case 'ble_read':
+    case 'ble_write':
+    case 'ble_subscribe':
+    case 'ble_unsubscribe':
+    case 'ble_notifications':
+      return DeviceChannel.ble;
     default:
       return DeviceChannel.system;
   }
@@ -106,6 +118,7 @@ class DeviceToolExecutor {
     DeviceChannel.overlay: 'agn/overlay',
     DeviceChannel.quickjs: 'agn/quickjs',
     DeviceChannel.androidInfo: 'agn/android_info',
+    DeviceChannel.ble: 'agn/ble',
   };
 
   static final Map<String, MethodChannel> _channels =
@@ -298,6 +311,78 @@ class DeviceToolExecutor {
         method = 'secureGet';
         callArgs = <String, dynamic>{
           'key': (args['key'] ?? '').toString(),
+        };
+        break;
+      // v1.4.34 审计 B5（第三十五批）：蓝牙 BLE 工具族 → agn/ble 通道。
+      case 'ble_scan':
+        method = 'scan';
+        callArgs = <String, dynamic>{
+          'name': (args['name'] ?? '').toString(),
+          'address': (args['address'] ?? '').toString(),
+          'duration_ms': (args['duration_ms'] is num)
+              ? (args['duration_ms'] as num).toInt()
+              : 8000,
+        };
+        break;
+      case 'ble_status':
+        method = 'status';
+        callArgs = const <String, dynamic>{};
+        break;
+      case 'ble_connect':
+        method = 'connect';
+        callArgs = <String, dynamic>{
+          'device_id': (args['device_id'] ?? '').toString(),
+        };
+        break;
+      case 'ble_disconnect':
+        method = 'disconnect';
+        callArgs = <String, dynamic>{
+          'device_id': (args['device_id'] ?? '').toString(),
+        };
+        break;
+      case 'ble_discover':
+        method = 'discover';
+        callArgs = <String, dynamic>{
+          'device_id': (args['device_id'] ?? '').toString(),
+        };
+        break;
+      case 'ble_read':
+        method = 'read';
+        callArgs = <String, dynamic>{
+          'device_id': (args['device_id'] ?? '').toString(),
+          'service_uuid': (args['service_uuid'] ?? '').toString(),
+          'characteristic_uuid': (args['characteristic_uuid'] ?? '').toString(),
+        };
+        break;
+      case 'ble_write':
+        method = 'write';
+        callArgs = <String, dynamic>{
+          'device_id': (args['device_id'] ?? '').toString(),
+          'service_uuid': (args['service_uuid'] ?? '').toString(),
+          'characteristic_uuid': (args['characteristic_uuid'] ?? '').toString(),
+          'value_hex': (args['value_hex'] ?? '').toString(),
+        };
+        break;
+      case 'ble_subscribe':
+        method = 'subscribe';
+        callArgs = <String, dynamic>{
+          'device_id': (args['device_id'] ?? '').toString(),
+          'service_uuid': (args['service_uuid'] ?? '').toString(),
+          'characteristic_uuid': (args['characteristic_uuid'] ?? '').toString(),
+        };
+        break;
+      case 'ble_unsubscribe':
+        method = 'unsubscribe';
+        callArgs = <String, dynamic>{
+          'device_id': (args['device_id'] ?? '').toString(),
+          'service_uuid': (args['service_uuid'] ?? '').toString(),
+          'characteristic_uuid': (args['characteristic_uuid'] ?? '').toString(),
+        };
+        break;
+      case 'ble_notifications':
+        method = 'notifications';
+        callArgs = <String, dynamic>{
+          'device_id': (args['device_id'] ?? '').toString(),
         };
         break;
       default:

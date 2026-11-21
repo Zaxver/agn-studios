@@ -3913,6 +3913,18 @@ String relevantMemories(String? query) {
         'exact_alarm': 'exact_alarm',
         'secure_put': 'secure_put',
         'secure_get': 'secure_get',
+        // v1.4.34 审计 B5（第三十五批）：蓝牙 BLE 工具族，前端路由到
+        // agn/ble 通道执行（Kotlin BleChannel）。
+        'ble_scan': 'ble_scan',
+        'ble_status': 'ble_status',
+        'ble_connect': 'ble_connect',
+        'ble_disconnect': 'ble_disconnect',
+        'ble_discover': 'ble_discover',
+        'ble_read': 'ble_read',
+        'ble_write': 'ble_write',
+        'ble_subscribe': 'ble_subscribe',
+        'ble_unsubscribe': 'ble_unsubscribe',
+        'ble_notifications': 'ble_notifications',
       };
       if (bridged.containsKey(name)) {
         return _clipResult(await _bridgeTool(bridged[name]!, args));

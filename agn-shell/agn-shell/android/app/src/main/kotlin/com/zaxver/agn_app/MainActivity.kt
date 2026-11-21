@@ -50,6 +50,8 @@ class MainActivity : FlutterActivity() {
         try { AndroidInfoChannel(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         // v1.4.34 审计 I1：外部触发通道（Tasker/Intent/开机广播 → Dart 补交）
         try { ExternalTriggerChannel.attach(flutterEngine) } catch (e: Exception) { /* no-op */ }
+        // v1.4.34 审计 B5（第三十五批）：蓝牙 BLE 工具族通道
+        try { BleChannel(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "agn/system")
         channel?.setMethodCallHandler { call, result ->
             try {
