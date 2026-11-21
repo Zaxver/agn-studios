@@ -333,7 +333,7 @@ ApiSearchSpec? buildApiSearchSpec(
   }
 }
 // ───────── v1.4.34 审计 O2：JS 自定义搜索源（两段式契约） ─────────
-/// js 源的用户脚本契约（RikkaHub CustomJsSearchService 对标，QuickJS 沙箱）：
+/// js 源的用户脚本契约（上游同款自定义 JS 搜索源，QuickJS 沙箱）：
 ///   // 1) 构造请求（Dart 侧发 HTTP，脚本不联网）
 ///   function buildRequest(query, opts) {
 ///     return { url: 'https://...', method: 'GET',

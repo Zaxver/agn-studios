@@ -2,7 +2,7 @@
 ///
 /// 断点（深度功能审计报告 §三.9）：AGN 仅有 Rust `workflow.dag.topo/validate`
 /// 原语，无执行引擎、无存储——工作流只是一次性调用的拓扑校验。
-/// 参照实现：Operit `WorkflowExecutor.kt`（1,320 行 DAG 执行）。
+/// 参照实现：上游工作流 DAG 执行器（1,320 行参考）。
 ///
 /// 本模块实现**可复用的最小工作流引擎**（纯 Dart，可离线完整验证）：
 ///   1) 工作流定义：`{id, name, steps: [{id, tool, args, when}]}`；

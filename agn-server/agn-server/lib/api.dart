@@ -71,7 +71,7 @@ class Api {
     // 此前缺后端 REST 面：其他客户端（WebUI/脚本）无法查看或切换分支。
     // GET /branches：返回该消息全部快照（id/content/时间/来源标签）。
     // POST /branches/select：切换到指定快照（原内容入快照列表，可切回）。
-    // v1.4.34 审计 L2（RikkaHub ConversationFork）：会话分叉——从指定消息
+    // v1.4.34 审计 L2（上游同款实现）：会话分叉——从指定消息
     // （含该消息）fork 出新会话，只保留截断后的消息前缀，原会话不动。
     // 附件引用一并复制（文件本体共享，不重复占空间）。
     r.post('/conversations/<id>/fork', (req, id) async {
@@ -439,7 +439,7 @@ class Api {
     // v1.4.23 能力边界：本端点仅下载并解压 ubuntu-base 到工作区，不实现
     // proot/chroot 执行，也不提供可交互的 Ubuntu 终端；解压文件仅供参考，
     // 终端命令仍由内置 shell / Termux 处理（GET/POST 均返回 capability 说明）。
-    // v1.4.0：换用 rikkahub 同款 ubuntu-base 24.04.3 链接（24.04.2 已被官方
+    // v1.4.0：换用 上游同款 ubuntu-base 24.04.3 链接（24.04.2 已被官方
     // 下架 404），并带多候选回退（安装器按序重试）
     r.get('/tools/install-rootfs', (_) => _json(RootfsInstaller.snapshot()));
     r.post('/tools/install-rootfs', (req) async {

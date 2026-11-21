@@ -1,4 +1,4 @@
-/// v1.4.34 审计 M4：三方迁移导入器（RikkaHub sync/importer 对标）。
+/// v1.4.34 审计 M4：三方迁移导入器（上游同款迁移导入）。
 ///
 /// 断点：AGN 无任何外部数据导入能力——Chatbox / CherryStudio /
 /// DeepSeek 官方 App 导出的会话 JSON 无法迁移进 AGN。

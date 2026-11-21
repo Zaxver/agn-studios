@@ -1,4 +1,4 @@
-/// v1.4.34 审计 O1：Skills 三路导入（RikkaHub SkillsVM 对标）。
+/// v1.4.34 审计 O1：Skills 三路导入（上游同款技能导入）。
 ///
 /// 三路来源：
 ///  - [importSkillFromZipBytes]：本地 ZIP 文件字节（archive 库解包）→
@@ -368,7 +368,7 @@ Map<String, String> _parsePax(Uint8List data) {
   return out;
 }
 
-/// ─── 内置技能：skill-creator（RikkaHub SkillsVM 同名内置技能对标）───
+/// ─── 内置技能：skill-creator（上游同款技能生成器）───
 /// 引导模型按 SKILL.md 约定生成新技能文档（用户保存到 skills/ 目录即生效）。
 const Map<String, String> kSkillCreator = {
   'name': 'skill-creator',

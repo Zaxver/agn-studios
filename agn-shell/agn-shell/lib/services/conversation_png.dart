@@ -1,4 +1,4 @@
-// v1.4.34 审计 L4：会话导出 PNG 长图（对标 RikkaHub ConversationExport）。
+// v1.4.34 审计 L4：会话导出 PNG 长图（对标上游同款导出实现）。
 // 纯 dart:ui PictureRecorder 手绘（与 chart_view 同思路，无 widget 树依赖，
 // 可在任何环境执行——含 widget 测试）；超宽文本折行、thinking 折叠标注。
 // dart:ui Image 高度上限（~32k）超高时如实返回截断 note，不伪造完整图。

@@ -2,7 +2,7 @@
 ///
 /// 断点（深度功能审计报告 §三.13）：AGN 有子 Agent 委派（内部 delegate），
 /// 但无标准 A2A HTTP 协议——其他 Agent 无法发现与调用 AGN 的能力。
-/// 参照实现：Operit `A2aHttpHandler.kt`（`/.well-known/agent-card.json`
+/// 参照实现：上游 A2A HTTP 处理器（`/.well-known/agent-card.json`
 /// + `/a2a` JSON-RPC）。
 ///
 /// 本模块以最小协议面实现 A2A 互操作核心：

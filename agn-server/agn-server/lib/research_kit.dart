@@ -984,7 +984,7 @@ class DeepSearchPlanner {
 /// 前端 Markdown 管线解析后渲染为真图表（fl_chart 等）。
 /// 纯函数、零网络、零依赖；数据点带数值校验（非数字 value 拒绝，如实标注），
 /// 空数据返回标注说明而非伪造空图。
-/// 对标 RikkaHub ChartDisplayTool；与 render_chart（纯 Markdown 文本）
+/// 对标 上游同款图表工具；与 render_chart（纯 Markdown 文本）
 /// 的分工：本工具生成结构化卡片，render_chart 生成文本表格/条形图。
 String chartDisplay(
     String type, String title, List<Map<String, dynamic>> data) {

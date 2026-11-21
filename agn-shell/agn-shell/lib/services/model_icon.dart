@@ -1,6 +1,6 @@
-/// v1.4.13：模型品牌图标匹配（移植自 rikkahub AIIconMatcher / lobehub icons）。
+/// v1.4.13：模型品牌图标匹配（移植自上游开源图标匹配器 / lobehub icons）。
 ///
-/// 图标资源来自 rikkahub `app/src/main/assets/icons/`（54 个，已统一转为 PNG），
+/// 图标资源来自上游开源项目 `assets/icons/`（54 个，已统一转为 PNG），
 /// 按模型 id / 提供商名称的关键词首个命中匹配；未命中回退首字母方块，
 /// 不再一律显示机器人图标。
 library;
@@ -16,7 +16,7 @@ class _IconRule {
 class ModelIconMatcher {
   ModelIconMatcher._();
 
-  // 顺序与 rikkahub computeAIIconByName 一致（grok 先于 xai、
+  // 顺序与上游 computeAIIconByName 一致（grok 先于 xai、
   // gemini 先于 google、qwen 先于 aliyun 等，避免被泛化规则抢先命中）
   static final List<_IconRule> _rules = [
     _IconRule(RegExp(r'(gpt|openai|o\d)'), 'openai.png'),
@@ -63,7 +63,7 @@ class ModelIconMatcher {
     _IconRule(RegExp(r'longcat'), 'longcat-color.png'),
     _IconRule(RegExp(r'elevenlabs'), 'elevenlabs.png'),
     _IconRule(RegExp(r'fish.?audio|fishaudio'), 'fish-audio.png'),
-    _IconRule(RegExp(r'rikka|auto'), 'rikkahub.png'),
+    _IconRule(RegExp(r'rikka|auto'), 'brand_rikka.png'),
     _IconRule(RegExp(r'linkup'), 'linkup.png'),
     _IconRule(RegExp(r'bing'), 'bing.png'),
     _IconRule(RegExp(r'tavily'), 'tavily.png'),

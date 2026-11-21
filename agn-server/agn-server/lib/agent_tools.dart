@@ -174,7 +174,7 @@ List<Map<String, dynamic>> advancedToolSchemas() {
         },
         req: _required('render_chart')),
     // v1.4.34 审计 L9：图表显示工具——AI 生成结构化图表卡片（对标
-    // RikkaHub ChartDisplayTool）。输出 fenced ```chart JSON 块，前端
+    // 上游同款图表工具）。输出 fenced ```chart JSON 块，前端
     // Markdown 管线解析后可用 fl_chart 等渲染成真图表卡片。
     fn('chart_display',
         '生成一张交互式图表卡片（结构化 JSON 块，前端渲染为真图表）。'

@@ -79,7 +79,7 @@ class ApiExtras {
     root.get('/api/workflows/<id>', _getWorkflow);
     root.delete('/api/workflows/<id>', _deleteWorkflow);
     root.post('/api/workflows/<id>/run', _runStoredWorkflow);
-    // v1.4.34 审计 L6：消息队列——离线排队发送/恢复（RikkaHub MessageQueuePanel）。
+    // v1.4.34 审计 L6：消息队列——离线排队发送/恢复（上游同款实现）。
     // 前端发送失败（断网/Key 失效）时入队，网络恢复后手动/自动 dispatch。
     root.post('/api/chat/queue', _enqueueMessage);
     root.get('/api/chat/queue', _listMessageQueue);

@@ -500,7 +500,7 @@ class LlmService {
     return store.providers.isNotEmpty ? store.providers.first : null;
   }
 
-  /// v1.4.0：提示词变量替换（rikkahub 同款占位符，前端 env 快照提供动态值）
+  /// v1.4.0：提示词变量替换（上游同款占位符，前端 env 快照提供动态值）
   /// v1.4.34 审计 J2：自定义变量——agent.custom_vars（Map<String, String>），
   /// 用户可配任意 {{key}}；内置变量优先（自定义不覆盖内置）。
   String resolveVars(String text, {String? model}) {
@@ -4255,7 +4255,7 @@ String relevantMemories(String? query) {
     });
     await _autoTitle(convId, content);
     await _maybeAutoSummary(convId);
-    // v1.4.34 审计 L5（RikkaHub Suggestion）：建议追问——回复完成后生成 3 条
+    // v1.4.34 审计 L5（上游同款实现）：建议追问——回复完成后生成 3 条
     // 建议问题，经 suggestions 事件下发（前端渲染一键插入）。
     // agent.suggestions.enabled !== true → 严格 no-op，零回归。
     // 生成失败 / 未配 Key → 静默跳过（不阻塞主流程，不伪造建议）。
