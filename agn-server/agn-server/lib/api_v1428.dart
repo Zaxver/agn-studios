@@ -23,6 +23,8 @@ import 'http_proxy.dart'
         proxyUri,
         shouldBypassProxy;
 import 'llm.dart' show LlmService;
+// v1.4.34 审计 G1/G2：媒体生成服务（图像/视频生成 provider）。
+import 'media_generation.dart' show MediaGenService;
 import 'memory_graph.dart' show MemoryGraph;
 import 'models_dev_catalog.dart'
     show
@@ -52,7 +54,9 @@ class ApiV1428 {
   final String workspaceDir;
   /// v1.4.34: ToolPkg 运行时实例（进程内存态）。
   final ToolPkgRuntime toolPkgRuntime = ToolPkgRuntime();
-
+  /// v1.4.34 审计 G1/G2：媒体生成服务（惰性初始化，进程内存态）。
+  MediaGenService? _mediaGen;
+  MediaGenService get mediaGen => _mediaGen ??= MediaGenService(store);
   void register(Router root) {
     // —— Rust QR 真二维码（P2-10）——
     root.get('/api/qr/matrix', _qrMatrix);
@@ -92,10 +96,13 @@ class ApiV1428 {
     root.post('/api/render/config', _setRenderConfig);
     // —— 工具测试器真实试跑（P2-12 收口）——
     root.post('/api/tools/run', _runTool);
+
+    // —— v1.4.34 审计 G1/G2：媒体生成（图像/视频 provider）——
+    root.post('/api/mediagen/image', _mediagenImage);
+    root.post('/api/mediagen/video', _mediagenVideo);
   }
 
   // ---------------- 工具测试器真实试跑（P2-12）----------------
-
   /// POST /api/tools/run —— 工具测试器的真实后端。
   /// 未注入 llm 时如实 503，不本地伪造；只跑纯函数/只读工具。
   Future<Response> _runTool(Request req) async {
@@ -123,6 +130,39 @@ class ApiV1428 {
     });
   }
 
+  // ---------------- v1.4.34 审计 G1/G2：媒体生成 ----------------
+
+  /// POST /api/mediagen/image —— G1 图像生成（真上游，绝不本地伪造）。
+  Future<Response> _mediagenImage(Request req) async {
+    final body = await _body(req);
+    final prompt = (body['prompt'] ?? '').toString().trim();
+    if (prompt.isEmpty) {
+      return _json(<String, dynamic>{'ok': false, 'error': 'prompt is required'}, 400);
+    }
+    final r = await mediaGen.generateImage(
+      prompt: prompt,
+      model: body['model']?.toString(),
+      size: body['size']?.toString(),
+      n: body['n'] is int ? body['n'] as int : null,
+      providerName: body['provider']?.toString(),
+    );
+    return _json(r);
+  }
+
+  /// POST /api/mediagen/video —— G2 视频生成（异步任务轮询，内置超限）。
+  Future<Response> _mediagenVideo(Request req) async {
+    final body = await _body(req);
+    final prompt = (body['prompt'] ?? '').toString().trim();
+    if (prompt.isEmpty) {
+      return _json(<String, dynamic>{'ok': false, 'error': 'prompt is required'}, 400);
+    }
+    final r = await mediaGen.generateVideo(
+      prompt: prompt,
+      model: body['model']?.toString(),
+      providerName: body['provider']?.toString(),
+    );
+    return _json(r);
+  }
   // ---------------- 通用辅助 ----------------
 
   Response _json(Object? obj, [int status = 200]) => Response(

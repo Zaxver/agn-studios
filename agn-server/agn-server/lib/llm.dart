@@ -33,6 +33,8 @@ import 'http_proxy.dart'
         basicAuthHeader;
 import 'ids.dart';
 import 'memory_graph.dart' show MemoryGraph;
+// v1.4.34 审计 G1/G2：媒体生成服务（图像/视频 provider）。
+import 'media_generation.dart' show MediaGenService;
 import 'memory_rank.dart';
 import 'message_index.dart';
 import 'model_registry.dart';
@@ -2666,6 +2668,22 @@ String relevantMemories(String? query) {
         'task': {'type': 'string', 'description': '要完成的设备操作任务，如「打开设置→关于手机」'},
         'max_rounds': {'type': 'integer', 'description': '最大循环轮数（默认 10，上限 20）'},
       }, req: ['task']),
+      // v1.4.34 审计 G1/G2：图像/视频生成（mediagen provider 真上游）。
+      fn('generate_image', '生成图像：调用媒体生成供应商（OpenAI 兼容 '
+          '/v1/images/generations）按提示词出图，返回 b64 图像或 URL。'
+          '需配置 mediagen 供应商（base/mediagen_model/Key），未配置时如实失败。', {
+        'prompt': {'type': 'string', 'description': '图像内容描述'},
+        'model': {'type': 'string', 'description': '覆盖 provider 配置的模型 id（可选）'},
+        'size': {'type': 'string', 'description': '如 1024x1024（可选）'},
+        'n': {'type': 'integer', 'description': '出图数量（可选，默认 1）'},
+      }, req: ['prompt']),
+      fn('generate_video', '生成视频：向媒体生成供应商提交异步视频任务'
+          '（提交 → task_id → 轮询状态 → 完成取 URL），MiniMax/Volcengine 风格。'
+          '需配置 mediagen 供应商（video_endpoint/poll_endpoint/mediagen_model）。'
+          '内置 60 次轮询上限（10 秒间隔），超限如实报失败。', {
+        'prompt': {'type': 'string', 'description': '视频内容描述'},
+        'model': {'type': 'string', 'description': '覆盖 provider 配置的模型 id（可选）'},
+      }, req: ['prompt']),
       // v1.4.33 P0-2/3/5：把真机上已挂载的 5 个原生 MethodChannel 与
       // WebView 浏览器页接进 Agent 工具链。声明只负责「可达」，真执行由
       // _runTool() 经 WS bridge 下发；未授权/未开启时前端如实失败。
@@ -4565,6 +4583,34 @@ String relevantMemories(String? query) {
                   ? r['report']
                   : jsonEncode(r),
               'phone_agent_result': r,
+            };
+          }
+          // v1.4.34 审计 G1/G2：图像/视频生成（mediagen provider 真上游）。
+          if (name == 'generate_image' || name == 'generate_video') {
+            final prompt = (args['prompt'] ?? '').toString().trim();
+            if (prompt.isEmpty) {
+              return {'success': false, 'output': '缺少 prompt'};
+            }
+            final svc = MediaGenService(store);
+            final r = name == 'generate_image'
+                ? await svc.generateImage(
+                    prompt: prompt,
+                    model: args['model']?.toString(),
+                    size: args['size']?.toString(),
+                    n: args['n'] is num ? (args['n'] as num).toInt() : null,
+                  )
+                : await svc.generateVideo(
+                    prompt: prompt,
+                    model: args['model']?.toString(),
+                  );
+            return {
+              'success': r['ok'] == true,
+              'output': r['ok'] == true
+                  ? (name == 'generate_image'
+                      ? '图像生成成功：${(r['b64_images'] as List?)?.length ?? 0} 张 b64 + ${(r['urls'] as List?)?.length ?? 0} 个 URL（${r['provider']}/${r['model']}）'
+                      : '视频生成成功：${(r['urls'] as List?)?.length ?? 0} 个 URL，轮询 ${(r['polls'] ?? 0)} 次（${r['provider']}/${r['model']}，task=${r['task_id']}）')
+                  : (r['error'] ?? '媒体生成失败'),
+              if (r['ok'] == true) 'mediagen_result': r,
             };
           }
           // v1.4.27 P3：advanced 工具（13 个纯函数/只读工具 + 真实深度搜索）。
