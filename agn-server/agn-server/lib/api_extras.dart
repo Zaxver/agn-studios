@@ -22,6 +22,7 @@ import 'workflow_engine.dart' show WorkflowDef, runWorkflow;
 
 import 'cloud_sync.dart';
 import 'conversation_meta.dart';
+import 'importer.dart' show importFrom;
 import 'document_parser.dart';
 import 'message_index.dart';
 import 'model_registry.dart';
@@ -80,6 +81,9 @@ class ApiExtras {
     root.get('/api/chat/queue', _listMessageQueue);
     root.post('/api/chat/queue/<id>/dispatch', _dispatchQueuedMessage);
     root.delete('/api/chat/queue/<id>', _deleteQueuedMessage);
+    // v1.4.34 审计 M4：三方迁移导入器（Chatbox/CherryStudio/DeepSeek）。
+    // format 未知 → 400；解析结果逐条容错（skipped 计数不中断）。
+    root.post('/api/import', _importExternalData);
     // v1.4.34 审计 C5：工作区变更追踪（文件 hash 快照 + 变更对比）。
     root.post('/api/workspace/snapshot', _takeWorkspaceSnapshot);
     root.get('/api/workspace/changes', _workspaceChangesSinceSnapshot);
@@ -1021,6 +1025,50 @@ class ApiExtras {
 
   // ================= v1.4.34 审计 L3 复用（勿动） =================
   // ================= v1.4.34 审计 L6：消息队列（离线排队发送/恢复） =================
+  // ================= v1.4.34 审计 M4：三方迁移导入器 =================
+  Future<Response> _importExternalData(Request req) async {
+    final body = await _body(req);
+    final format = (body['format'] ?? '').toString().trim();
+    if (format.isEmpty) {
+      return _json({'error': 'format is required (chatbox/cherrystudio/deepseek)'}, 400);
+    }
+    if (!['chatbox', 'cherrystudio', 'cherry_studio', 'deepseek']
+        .contains(format.toLowerCase())) {
+      return _json({'error': 'unknown format: $format'}, 400);
+    }
+    final data = body['data'];
+    if (data is! Map) {
+      return _json({'error': 'data must be a JSON object'}, 400);
+    }
+    final r = importFrom(format, Map<String, dynamic>.from(data));
+    if (r.imported == 0) {
+      // 格式正确但无可导入会话：如实返回（不伪造成功）
+      return _json({
+        'ok': false,
+        'error': '未解析到可导入会话（检查导出格式）',
+        'imported': 0,
+        'skipped': r.skipped,
+      }, 422);
+    }
+    // dry_run：只验证解析不入库
+    final dryRun = body['dry_run'] == true;
+    if (!dryRun) {
+      store.conversations.addAll(r.conversations);
+      store.markDirty();
+    }
+    return _json({
+      'ok': true,
+      'dry_run': dryRun,
+      'imported': r.imported,
+      'skipped': r.skipped,
+      if (dryRun)
+        'preview': r.conversations.take(3).map((c) => {
+              'id': c['id'],
+              'title': c['title'],
+              'messages': ((c['messages'] as List).length),
+            }).toList(),
+    });
+  }
   List<Map<String, dynamic>> _queue() {
     final e = store.config['extras'];
     if (e is! Map || e['message_queue'] is! List) {
