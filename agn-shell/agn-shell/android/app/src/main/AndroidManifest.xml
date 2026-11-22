@@ -34,6 +34,9 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!-- v1.4.34 审计 I1：开机广播（BOOT_COMPLETED 接收） -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- v1.4.34 审计 I6（第四十三批）：系统设置写入（system_setting_put 工具；
+         WRITE_SETTINGS 是特殊权限，用户需在 设置→应用→特殊权限 手动授予） -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
     <!-- Debugger page: overlay / battery / location / camera / mic -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- v1.4.32 · DEV-05：MediaProjection 前台服务（截屏需前台服务保活） -->

@@ -604,6 +604,73 @@ class MainActivity : FlutterActivity() {
                             .joinToString("\n") { "${it.packageName} · ${pm.getApplicationLabel(it)}" }
                         Pair(apps.ifBlank { "(无)" }, true)
                     }
+                    // v1.4.34 审计 I6（第四十三批）：系统设置写入（Settings.Global/
+                    // Settings.System 按前缀路由；Secure 只读不写）。需用户先授予
+                    // WRITE_SETTINGS（无法修改系统安全设置，如实报错）。
+                    "system_setting_put" -> {
+                        val key = args["key"]?.toString() ?: ""
+                        val value = args["value"]?.toString() ?: ""
+                        if (key.isBlank()) Pair("缺少 key", false)
+                        else if (!Settings.System.canWrite(this)) Pair(
+                            "未授予「修改系统设置」权限：请到 设置→应用→AGN Studios→"
+                                + "修改系统设置 打开开关", false)
+                        else if (!key.startsWith("global.") && !key.startsWith("system."))
+                            Pair("key 需带 global./system. 前缀（secure_ 只读不支持）", false)
+                        else try {
+                            if (key.startsWith("global.")) {
+                                Settings.Global.putString(contentResolver,
+                                    key.removePrefix("global."), value)
+                            } else {
+                                Settings.System.putString(contentResolver,
+                                    key.removePrefix("system."), value)
+                            }
+                            Pair("已写入 $key = $value", true)
+                        } catch (e: Exception) {
+                            Pair("写入失败: ${e.message}", false)
+                        }
+                    }
+                    // v1.4.34 审计 I6（第四十三批）：系统设置读取（含 secure. 前缀只读）。
+                    "system_setting_get" -> {
+                        val key = args["key"]?.toString() ?: ""
+                        if (key.isBlank()) Pair("缺少 key", false)
+                        else try {
+                            val v = when {
+                                key.startsWith("global.") ->
+                                    Settings.Global.getString(contentResolver,
+                                        key.removePrefix("global."))
+                                key.startsWith("system.") ->
+                                    Settings.System.getString(contentResolver,
+                                        key.removePrefix("system."))
+                                key.startsWith("secure.") ->
+                                    Settings.Secure.getString(contentResolver,
+                                        key.removePrefix("secure."))
+                                else -> null
+                            }
+                            Pair(v ?: "(null)", v != null)
+                        } catch (e: Exception) {
+                            Pair("读取失败: ${e.message}", false)
+                        }
+                    }
+                    // v1.4.34 审计 I6（第四十三批）：发送广播（action 白名单防滥用；
+                    // 自定义 action 拒绝，避免第三方应用被恶意诱导执行）。
+                    "send_broadcast" -> {
+                        val action = args["action"]?.toString() ?: ""
+                        if (action.isBlank()) Pair("缺少 action", false)
+                        else if (action !in BROADCAST_WHITELIST) {
+                            Pair("action 不在白名单（防滥用）：${BROADCAST_WHITELIST.joinToString(", ")}", false)
+                        } else try {
+                            val i = Intent(action)
+                            args["extras"]?.let { ex ->
+                                (ex as? Map<*, *>)?.forEach { (k, v) ->
+                                    i.putExtra(k.toString(), v.toString())
+                                }
+                            }
+                            sendBroadcast(i)
+                            Pair("已发送广播 $action", true)
+                        } catch (e: Exception) {
+                            Pair("发送失败: ${e.message}", false)
+                        }
+                    }
                     else -> Pair("未知桥接工具: $tool", false)
                 }
             } catch (e: Exception) {
@@ -695,3 +762,19 @@ class MainActivity : FlutterActivity() {
         false
     }
 }
+
+/// v1.4.34 审计 I6（第四十三批）：send_broadcast 白名单（防滥用——拒绝
+/// 自定义 action，避免 AI 幻觉 action 诱导第三方应用执行意外行为）。
+/// 均为公开/系统常用维护类广播，与 Operit 常用集合对齐。
+private val BROADCAST_WHITELIST = setOf(
+    "android.intent.action.MEDIA_SCANNER_SCAN_FILE", // 触发媒体库扫描
+    "android.intent.action.MEDIA_MOUNTED",           // 模拟媒体挂载（媒体库刷新）
+    "android.media.AUDIO_BECOMING_NOISY",           // 音频外拔提醒（演示用）
+    "android.intent.action.ACTION_POWER_CONNECTED",  // 充电状态广播
+    "android.intent.action.ACTION_POWER_DISCONNECTED",
+    "android.net.wifi.WIFI_STATE_CHANGED",           // Wi-Fi 状态变化
+    "android.intent.action.TIME_SET",                // 时区/时间变更后广播
+    "android.intent.action.TIMEZONE_CHANGED",
+    "android.intent.action.BOOT_COMPLETED",         // 开机完成（需权限，失败如实）
+    "android.intent.action.LOCALE_CHANGED",          // 语言变更广播
+)

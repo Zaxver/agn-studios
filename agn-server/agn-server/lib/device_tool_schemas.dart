@@ -28,6 +28,10 @@ const Set<String> kDeviceToolNames = <String>{
   'exact_alarm',
   'secure_put',
   'secure_get',
+  // v1.4.34 审计 I6（第四十三批）：系统设置读写 / 广播。
+  'system_setting_put',
+  'system_setting_get',
+  'send_broadcast',
   // v1.4.34 审计 B5（第三十五批）：蓝牙 BLE 工具族。
   'ble_scan',
   'ble_status',
@@ -216,6 +220,34 @@ List<Map<String, dynamic>> deviceToolSchemas() => <Map<String, dynamic>>[
             'key': <String, dynamic>{'type': 'string', 'description': '键名'},
           },
           req: <String>['key']),
+      // ── v1.4.34 审计 I6（第四十三批）：系统设置读写 / 广播 ──
+      _fn('system_setting_put',
+          '修改系统设置（Android Settings.Global / Settings.System）。'
+          'key 必须带 global. 或 system. 前缀（如 global.airplane_mode_on）；'
+          'secure. 设置只读不支持写入。需要用户先在 设置→应用→AGN Studios→'
+          '修改系统设置 授予权限。',
+          <String, dynamic>{
+            'key': <String, dynamic>{'type': 'string', 'description': '设置键（global./system. 前缀）'},
+            'value': <String, dynamic>{'type': 'string', 'description': '新值（字符串形式，数字也转字符串）'},
+          },
+          req: <String>['key', 'value']),
+      _fn('system_setting_get',
+          '读取系统设置值（global./system./secure. 前缀；secure. 只读但可查询）。',
+          <String, dynamic>{
+            'key': <String, dynamic>{'type': 'string', 'description': '设置键（含前缀）'},
+          },
+          req: <String>['key']),
+      _fn('send_broadcast',
+          '发送系统广播（action 必须在白名单内：媒体扫描/电源/Wi-Fi/时间等'
+          '公开系统广播；自定义 action 会被拒绝以防滥用）。',
+          <String, dynamic>{
+            'action': <String, dynamic>{'type': 'string', 'description': '广播 action（白名单内）'},
+            'extras': <String, dynamic>{
+              'type': 'object',
+              'description': '附加数据（可选，键值都按字符串）',
+            },
+          },
+          req: <String>['action']),
       // ── v1.4.34 审计 B5（第三十五批）：蓝牙 BLE 工具族 ──
       _fn('ble_scan',
           '扫描 BLE 低功耗蓝牙设备（按名称子串/地址过滤，默认 8 秒）。'

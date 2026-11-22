@@ -3913,6 +3913,11 @@ String relevantMemories(String? query) {
         'exact_alarm': 'exact_alarm',
         'secure_put': 'secure_put',
         'secure_get': 'secure_get',
+        // v1.4.34 审计 I6（第四十三批）：系统设置读写 / 广播，前端按工具名
+        // 路由到 agn/system.bridgeTool（MainActivity runBridgeTool）执行。
+        'system_setting_put': 'system_setting_put',
+        'system_setting_get': 'system_setting_get',
+        'send_broadcast': 'send_broadcast',
         // v1.4.34 审计 B5（第三十五批）：蓝牙 BLE 工具族，前端路由到
         // agn/ble 通道执行（Kotlin BleChannel）。
         'ble_scan': 'ble_scan',
