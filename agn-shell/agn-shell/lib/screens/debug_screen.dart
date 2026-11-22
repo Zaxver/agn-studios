@@ -16,6 +16,7 @@ import 'package:permission_handler/permission_handler.dart' as pm;
 import '../services/agn_api.dart';
 import '../services/agn_theme.dart';
 import '../services/brand.dart';
+import '../services/floating_chat_channel.dart';
 import '../services/system_channel.dart';
 import '../widgets/top_toast.dart';
 import '../l10n/app_strings.dart';
@@ -281,6 +282,73 @@ class _DebugScreenState extends State<DebugScreen>
     if (mounted) setState(() {});
   }
 
+  /// v1.4.34 审计 H3（第四十一批）：打开悬浮聊天窗。
+  /// 会话列表取最近 4 个；回调把浮层输入送主应用聊天链路发送，
+  /// 完成后拉取该会话最近消息回推浮层刷新。
+  Future<void> _openFloatingChat() async {
+    if (!await FloatingChatChannel.canDrawOverlays()) {
+      if (mounted) {
+        TopToast.show(context, tr('缺少悬浮窗权限，请先在上方申请'));
+      }
+      return;
+    }
+    try {
+      final convs = await widget.api.getConversations();
+      final sessions = convs
+          .take(4)
+          .map((c) => {'id': c.id, 'title': c.title})
+          .toList();
+      final firstId = sessions.isNotEmpty ? sessions.first['id']! : '';
+      // 回调：浮层输入 → 主应用聊天链路发送 → 回推浮层消息刷新。
+      FloatingChatChannel.install(
+        onMessage: (text, conversationId) async {
+          try {
+            final convId = conversationId.isEmpty ? firstId : conversationId;
+            await widget.api.httpRaw('POST', '/api/chat/text',
+                {'conversation_id': convId, 'content': text});
+            await _pushFloatingMessages(convId);
+          } catch (_) {
+            if (mounted) {
+              TopToast.show(context, tr('悬浮聊天发送失败（后端未连接）'));
+            }
+          }
+        },
+        onConversationSelected: (conversationId) =>
+            _pushFloatingMessages(conversationId),
+      );
+      final r = await FloatingChatChannel.showChat(sessions: sessions);
+      if (mounted) {
+        TopToast.show(context, r?['ok'] == true
+            ? tr('悬浮聊天窗已打开')
+            : tr('悬浮聊天窗打开失败'));
+      }
+      if (firstId.isNotEmpty) await _pushFloatingMessages(firstId);
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, tr('悬浮聊天初始化失败'));
+      }
+    }
+  }
+
+  /// 拉取会话最近消息并回推浮层（最近 12 条）。
+  Future<void> _pushFloatingMessages(String conversationId) async {
+    if (conversationId.isEmpty) return;
+    try {
+      final conv = await widget.api.getConversation(conversationId);
+      final msgs = conv.messages
+          .map((m) => FloatingChatMessage(role: m.role, content: m.content))
+          .toList()
+          .reversed
+          .take(12)
+          .toList()
+          .reversed
+          .toList();
+      await FloatingChatChannel.updateMessages(conversationId, msgs);
+    } catch (_) {
+      // 后端未就绪 / 会话不存在：静默（浮层保留旧内容）
+    }
+  }
+
   Widget _buildPermTab() {
     return ListView(
       padding: const EdgeInsets.all(14),
@@ -292,8 +360,34 @@ class _DebugScreenState extends State<DebugScreen>
           _permRow(tr('相机权限'), pm.Permission.camera),
           _permRow(tr('麦克风权限'), pm.Permission.microphone),
           _permRow(tr('通知权限'), pm.Permission.notification),
+]),
+        // v1.4.34 审计 H3（第四十一批）：悬浮聊天入口（调试页）
+        _card(tr('悬浮聊天（H3 审计）'), [
+          FutureBuilder<bool>(
+            future: FloatingChatChannel.canDrawOverlays(),
+            builder: (c, snap) => _statusLine(
+              snap.data == true
+                  ? tr('悬浮窗权限已授予，可打开悬浮聊天')
+                  : tr('悬浮窗权限未授予，请先在上方申请'),
+              st: snap.data == true ? _St.ok : _St.err,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: ElevatedButton(
+              onPressed: _openFloatingChat,
+              child: Text(tr('打开悬浮聊天窗')),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              tr('浮层含拖动标题栏、最近 4 会话切换、消息列表与输入框；'
+                  '发送经主应用聊天链路，真机行为归 K4 验证。'),
+              style: const TextStyle(fontSize: 11.5, color: Colors.grey),
+            ),
+          ),
         ]),
-        // v1.4.1：补电池优化白名单 + 自启动（验收：权限页需覆盖后台运行项）
         _card(tr('后台运行'), [
           _batteryIgnore
               ? _statusLine(tr('电池优化白名单'), st: _St.ok)
