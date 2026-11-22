@@ -39,6 +39,8 @@ const Set<String> kDeviceToolNames = <String>{
   // v1.4.34 审计 B12（第四十六批）：圈选识屏工具族。
   'screen_pick',
   'screen_ocr',
+  // v1.4.34 审计 K3（第四十七批）：本地 OCR 引擎。
+  'ocr_local',
   // v1.4.34 审计 B5（第三十五批）：蓝牙 BLE 工具族。
   'ble_scan',
   'ble_status',
@@ -306,6 +308,18 @@ List<Map<String, dynamic>> deviceToolSchemas() => <Map<String, dynamic>>[
               'description': '额外的转录要求（可留空）'
             },
           }),
+      // ── v1.4.34 审计 K3（第四十七批）：本地 OCR 引擎 ──
+      _fn('ocr_local',
+          '用本地 MLKit 引擎识别图片中的文字（零网络零 Key，速度快）。'
+          '适合扫描件/截图的快速转录；识别不出或依赖未就绪时'
+          '自动回退说明会提示改用 ocr_image（视觉模型 OCR）。',
+          <String, dynamic>{
+            'name': <String, dynamic>{
+              'type': 'string',
+              'description': 'uploads 目录下的图片文件名'
+            },
+          },
+          req: <String>['name']),
       // ── v1.4.34 审计 B5（第三十五批）：蓝牙 BLE 工具族 ──
       _fn('ble_scan',
           '扫描 BLE 低功耗蓝牙设备（按名称子串/地址过滤，默认 8 秒）。'

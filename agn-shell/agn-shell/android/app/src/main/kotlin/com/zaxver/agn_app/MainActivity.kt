@@ -711,6 +711,23 @@ class MainActivity : FlutterActivity() {
                             else "终止失败: ${r["error"]}",
                             r["ok"] == true)
                     }
+                    // v1.4.34 审计 K3（第四十七批）：本地 OCR 引擎
+                    //（device_tool_router default 路由到 agn/system.bridgeTool）。
+                    // 后端已读 uploads 文件并转 b64 传过来，这里只做 MLKit 识别。
+                    "ocr_local" -> {
+                        val b64 = args["b64"]?.toString() ?: ""
+                        if (b64.isBlank()) {
+                            Pair("缺少 b64（图片数据）", false)
+                        } else {
+                            val r = MlKitOcr.recognize(b64)
+                            if (r["ok"] == true) {
+                                Pair((r["text"] as? String) ?: "", true)
+                            } else {
+                                Pair("本地 OCR 失败: ${r["error"]}" +
+                                    (r["hint"]?.let { "\n${it}" } ?: ""), false)
+                            }
+                        }
+                    }
                     else -> Pair("未知桥接工具: $tool", false)
                 }
             } catch (e: Exception) {

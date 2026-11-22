@@ -4650,6 +4650,36 @@ String relevantMemories(String? query) {
             'output': '【圈选区域 OCR 转录结果】\n$out',
           };
         }
+        // v1.4.34 审计 K3（第四十七批）：本地 OCR 引擎（MLKit）。
+        // 链路：读 uploads → b64 → 桥接 ocr_local（agn/system.bridgeTool →
+        // MlKitOcr 全链反射识别）→ 返回文本。零网络零 Key。
+        case 'ocr_local': {
+          final b = bridge;
+          if (b == null) {
+            return {'success': false, 'output': 'ocr_local 需要前端桥接（App 内可用）'};
+          }
+          final raw = (args['name'] ?? '').toString();
+          final name = raw.split('/').last;
+          if (name.isEmpty) {
+            return {'success': false, 'output': '缺少 name（图片文件名）'};
+          }
+          final f = File('$workspaceDir/uploads/$name');
+          if (!f.existsSync()) {
+            return {'success': false, 'output': '图片不存在: $name'};
+          }
+          final b64 = base64Encode(f.readAsBytesSync());
+          final r = await b('ocr_local', <String, dynamic>{'b64': b64});
+          if (r['success'] != true) {
+            return {
+              'success': false,
+              'output': '本地 OCR 失败：${r['output'] ?? 'unknown'}',
+            };
+          }
+          return {
+            'success': true,
+            'output': '【本地 OCR 转录结果】\n${r['output']}',
+          };
+        }
         case 'message_search': {
           final q = (args['query'] ?? '').toString();
           if (q.trim().isEmpty) {

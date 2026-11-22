@@ -46,7 +46,7 @@ void main() {
   group('T. 工具声明', () {
     test('T1 deviceToolSchemas 15 项结构合法且名称唯一', () {
       final s = deviceToolSchemas();
-      expect(s.length, 33, reason: '15 基础 + 10 BLE（B5）+ 3 系统工具（I6）+ 3 后台 Shell（M3）+ 2 圈选识屏（B12）');
+      expect(s.length, 34, reason: '15 基础 + 10 BLE（B5）+ 3 系统工具（I6）+ 3 后台 Shell（M3）+ 2 圈选识屏（B12）+ 1 本地 OCR（K3）');
       assertSchemaShape(s);
       expect(schemaNames(s), kDeviceToolNames);
     });
@@ -68,7 +68,7 @@ void main() {
               ((s['function'] as Map)['parameters'] as Map)
                   .cast<String, dynamic>(),
       };
-      expect(byName.length, 45, reason: '28 设备 + 12 浏览器（B10 +7、B5 +10、I6 +3、M3 +3、B12 +2）');
+      expect(byName.length, 46, reason: '28 设备 + 12 浏览器（B10 +7、B5 +10、I6 +3、M3 +3、B12 +2、K3 +1）');
       expect((byName['ui_click_text']!['required'] as List),
           contains('text'));
       expect((byName['js_eval']!['required'] as List), contains('code'));
@@ -118,11 +118,22 @@ void main() {
               reason: '$n 桥接成功后应如实报视觉模型缺失');
           continue;
         }
+        if (n == 'ocr_local') {
+          // K3：ocr_local 传空 args 缺 name，断言「已注册 + 如实报缺参」
+          // 而非整体 success（绝不伪造成功）。
+          expect((r['output'] ?? '').toString().contains('缺少 name'), isTrue,
+              reason: '$n 空参数应如实报缺参');
+          continue;
+        }
         expect(r['success'], true, reason: '$n 未成功下发');
 }
-      expect(seen.toSet(), allDeviceToolNames());
-      expect(seen.length, allDeviceToolNames().length,
-          reason: '每个工具恰好下发一次，无重复路由');
+      expect(seen.toSet(), allDeviceToolNames().difference({'ocr_local'}),
+          reason: 'ocr_local 空参数在缺参处提前返回（未到桥接）');
+      // K3（第四十七批）：恰好一次断言按「实到数」对账——screen_ocr 已到
+      // （特殊 mock），ocr_local 未到（缺参路径），成功路径下发验证补在
+      // v1434_batch47_k3_ocr_local_test.dart 的 K3(W6)。
+      expect(seen.length, allDeviceToolNames().length - 1,
+          reason: '除 ocr_local 缺参路径外，每工具恰好下发一次');
     });
 
     test('W2 参数原样透传到 bridge', () async {
