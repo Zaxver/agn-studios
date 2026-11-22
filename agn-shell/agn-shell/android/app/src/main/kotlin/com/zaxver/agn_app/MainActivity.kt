@@ -68,6 +68,8 @@ class MainActivity : FlutterActivity() {
         try { BleChannel(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         // v1.4.34 审计 H2（第三十六批）：桌面小组件通道（最近会话 push + 刷新）
         try { WidgetChannel.attach(this, flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
+        // v1.4.34 审计 B12（第四十六批）：圈选识屏通道（全屏遮罩手绘选区）
+        try { ScreenPickChannel(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "agn/system")
         channel?.setMethodCallHandler { call, result ->
             try {

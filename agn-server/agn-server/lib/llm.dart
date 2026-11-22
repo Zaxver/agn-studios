@@ -3924,6 +3924,10 @@ String relevantMemories(String? query) {
         'shell_background': 'shell_background',
         'shell_output': 'shell_output',
         'shell_kill': 'shell_kill',
+        // v1.4.34 审计 B12（第四十六批）：圈选识屏——悬浮圈选纯桥接
+        // （agn/screen_pick 通道）；screen_ocr 是独立 case（先桥接拿截图，
+        // 再走视觉模型 OCR），不在此分派。
+        'screen_pick': 'screen_pick',
         // v1.4.34 审计 B5（第三十五批）：蓝牙 BLE 工具族，前端路由到
         // agn/ble 通道执行（Kotlin BleChannel）。
         'ble_scan': 'ble_scan',
@@ -4569,6 +4573,82 @@ String relevantMemories(String? query) {
             };
           }
           return {'success': true, 'output': '【OCR 转录结果】\n$out'};
+        }
+        // v1.4.34 审计 B12（第四十六批）：圈选识屏——区域截图 + 视觉模型 OCR。
+        // 链路：桥接 screen_ocr（前端 router → agn/screen_capture.captureRegion）
+        // 拿区域截图 base64 → 落 uploads → 复用视觉模型（preferVision）识别。
+        case 'screen_ocr': {
+          final b = bridge;
+          if (b == null) {
+            return {'success': false, 'output': 'screen_ocr 需要前端桥接（App 内可用）'};
+          }
+          final region = <String, dynamic>{
+            'x': ((args['x'] is num) ? (args['x'] as num).toDouble() : 0.0),
+            'y': ((args['y'] is num) ? (args['y'] as num).toDouble() : 0.0),
+            'w': ((args['w'] is num) ? (args['w'] as num).toDouble() : 0.0),
+            'h': ((args['h'] is num) ? (args['h'] as num).toDouble() : 0.0),
+          };
+          final cap = await b('screen_ocr', region);
+          if (cap['success'] != true) {
+            return {
+              'success': false,
+              'output': '区域截图失败：${cap['output'] ?? 'unknown'}',
+            };
+          }
+          // 桥接结果 output 是 jsonEncode 的通道返回（{ok,b64,format,...}）。
+          Map<String, dynamic> capMap;
+          try {
+            capMap = (jsonDecode((cap['output'] ?? '').toString())
+                as Map<dynamic, dynamic>)
+                .cast<String, dynamic>();
+          } catch (_) {
+            return {
+              'success': false,
+              'output': '区域截图返回格式异常：${cap['output']}',
+            };
+          }
+          final b64 = (capMap['b64'] ?? '').toString();
+          if (b64.isEmpty || capMap['ok'] != true) {
+            return {
+              'success': false,
+              'output': '区域截图失败：${capMap['error'] ?? 'no_b64'}',
+            };
+          }
+          // 落 uploads（screen_ocr_时间戳.png），复用 ocr_image 视觉链。
+          final name = 'screen_ocr_${DateTime.now().millisecondsSinceEpoch}.png';
+          final f = File('$workspaceDir/uploads/$name');
+          try {
+            f.createSync(recursive: true);
+            f.writeAsBytesSync(base64Decode(b64));
+          } catch (e) {
+            return {'success': false, 'output': '截图落盘失败: $e'};
+          }
+          final instruction = (args['instruction'] ?? '').toString();
+          final out = await _callUpstreamOnce([
+            {
+              'role': 'user',
+              'content': [
+                {'type': 'text', 'text': instruction.isEmpty ? '逐字转录图中全部文字' : instruction},
+                {
+                  'type': 'image_url',
+                  'image_url': {
+                    'url': 'data:image/png;base64,${_cachedB64(f)}',
+                  },
+                },
+              ],
+            }
+          ], 4096, preferVision: true);
+          if (out == null) {
+            return {
+              'success': false,
+              'output': 'OCR 失败：当前未配置启用且支持视觉的模型（或可用 Key 用尽）。\n'
+                  '出路：在「模型」设置中启用带视觉能力的模型并配置 Key。',
+            };
+          }
+          return {
+            'success': true,
+            'output': '【圈选区域 OCR 转录结果】\n$out',
+          };
         }
         case 'message_search': {
           final q = (args['query'] ?? '').toString();

@@ -46,7 +46,7 @@ void main() {
   group('T. 工具声明', () {
     test('T1 deviceToolSchemas 15 项结构合法且名称唯一', () {
       final s = deviceToolSchemas();
-      expect(s.length, 31, reason: '15 基础 + 10 BLE（B5）+ 3 系统工具（I6）+ 3 后台 Shell（M3）');
+      expect(s.length, 33, reason: '15 基础 + 10 BLE（B5）+ 3 系统工具（I6）+ 3 后台 Shell（M3）+ 2 圈选识屏（B12）');
       assertSchemaShape(s);
       expect(schemaNames(s), kDeviceToolNames);
     });
@@ -68,7 +68,7 @@ void main() {
               ((s['function'] as Map)['parameters'] as Map)
                   .cast<String, dynamic>(),
       };
-      expect(byName.length, 43, reason: '28 设备 + 12 浏览器（B10 +7、B5 +10、I6 +3、M3 +3）');
+      expect(byName.length, 45, reason: '28 设备 + 12 浏览器（B10 +7、B5 +10、I6 +3、M3 +3、B12 +2）');
       expect((byName['ui_click_text']!['required'] as List),
           contains('text'));
       expect((byName['js_eval']!['required'] as List), contains('code'));
@@ -97,12 +97,29 @@ void main() {
       final llm = LlmService(seedStore());
       llm.bridge = (tool, args) async {
         seen.add(tool);
+        if (tool == 'screen_ocr') {
+          // B12（第四十六批）：返回 JSON 假截图，让链路走 b64 提取 →
+          // 视觉模型环节；测试环境无上游视觉模型，最终如实报 OCR 失败。
+          return <String, dynamic>{
+            'success': true,
+            'output': '{"ok": true, "b64": "aGVsbG8=", "format": "png"}',
+          };
+        }
         return <String, dynamic>{'success': true, 'output': 'DEVICE_OK'};
       };
       for (final n in allDeviceToolNames()) {
         final r = await llm.runToolForTest(n, <String, dynamic>{});
+        if (n == 'screen_ocr') {
+          // B12：screen_ocr 桥接后走视觉模型链，测试环境无上游视觉
+          // 模型，断言「已真下发 + 如实报 OCR 失败」而非整体 success
+          // （绝不伪造成功）。
+          expect(seen.contains(n), isTrue, reason: '$n 未下发');
+          expect((r['output'] ?? '').toString().contains('OCR 失败'), isTrue,
+              reason: '$n 桥接成功后应如实报视觉模型缺失');
+          continue;
+        }
         expect(r['success'], true, reason: '$n 未成功下发');
-      }
+}
       expect(seen.toSet(), allDeviceToolNames());
       expect(seen.length, allDeviceToolNames().length,
           reason: '每个工具恰好下发一次，无重复路由');

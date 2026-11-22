@@ -77,6 +77,18 @@ class ScreenCaptureChannel(private val activity: Activity) {
                         stopProjection()
                         result.success(true)
                     }
+                    // v1.4.34 审计 B12（第四十六批）：区域截图（圈选识屏用）。
+                    // x/y/w/h 为屏幕坐标；返回裁剪后 base64 PNG。
+                    "captureRegion" -> {
+                        val x = (call.argument<Double>("x") ?: 0.0).toInt()
+                        val y = (call.argument<Double>("y") ?: 0.0).toInt()
+                        val w = (call.argument<Double>("w") ?: 0.0).toInt()
+                        val h = (call.argument<Double>("h") ?: 0.0).toInt()
+                        Thread {
+                            val r = handleCaptureRegion(x, y, w, h)
+                            activity.runOnUiThread { result.success(r) }
+                        }.start()
+                    }
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {
@@ -266,6 +278,79 @@ class ScreenCaptureChannel(private val activity: Activity) {
                     "width" to width,
                     "height" to height,
                     "channels" to 4
+                )
+            }
+        } catch (e: Exception) {
+            return mapOf<String, Any>("ok" to false, "error" to (e.message ?: "unknown"))
+        } finally {
+            virtualDisplay?.release()
+            virtualDisplay = null
+        }
+    }
+
+    /// v1.4.34 审计 B12（第四十六批）：截屏后裁剪指定区域并返回 base64 PNG。
+    /// 复用 handleCaptureScreen 的 VirtualDisplay + ImageReader 机制。
+    private fun handleCaptureRegion(x: Int, y: Int, w: Int, h: Int): Map<String, Any> {
+        if (w <= 0 || h <= 0) {
+            return mapOf<String, Any>("ok" to false, "error" to "invalid_region",
+                "hint" to "w/h 必须为正数")
+        }
+        val proj = projection
+            ?: return mapOf<String, Any>("ok" to false, "error" to "not_authorized",
+                "hint" to "请先调用 requestPermission 授权屏幕录制")
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        val wm = activity.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(metrics)
+        val screenW = metrics.widthPixels
+        val screenH = metrics.heightPixels
+        // 区域与屏幕求交（越界钳制），避免 createBitmap 越界崩溃。
+        val clampedX = x.coerceIn(0, screenW - 1)
+        val clampedY = y.coerceIn(0, screenH - 1)
+        val clampedW = (x + w).coerceAtMost(screenW) - clampedX
+        val clampedH = (y + h).coerceAtMost(screenH) - clampedY
+        if (clampedW <= 0 || clampedH <= 0) {
+            return mapOf<String, Any>("ok" to false, "error" to "region_out_of_screen")
+        }
+        try {
+            imageReader?.close()
+            val reader = ImageReader.newInstance(screenW, screenH, PixelFormat.RGBA_8888, 2)
+            imageReader = reader
+            virtualDisplay?.release()
+            val vd = proj.createVirtualDisplay(
+                "agn_screen_capture_region",
+                screenW, screenH, metrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface, null, null
+            )
+            virtualDisplay = vd
+            val image = waitForImage(reader, 3000)
+            if (image == null) {
+                return mapOf<String, Any>("ok" to false, "error" to "frame_timeout")
+            }
+            image.use {
+                val planes = it.planes
+                val buffer = planes[0].buffer
+                val pixelStride = planes[0].pixelStride
+                val rowStride = planes[0].rowStride
+                val rowPadding = rowStride - pixelStride * screenW
+                val bitmap = Bitmap.createBitmap(
+                    screenW + rowPadding / pixelStride, screenH,
+                    Bitmap.Config.ARGB_8888
+                )
+                bitmap.copyPixelsFromBuffer(buffer)
+                val cropped = Bitmap.createBitmap(
+                    bitmap, clampedX, clampedY, clampedW, clampedH)
+                val baos = ByteArrayOutputStream()
+                cropped.compress(Bitmap.CompressFormat.PNG, 90, baos)
+                val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                return mapOf<String, Any>(
+                    "ok" to true,
+                    "b64" to b64,
+                    "format" to "png",
+                    "width" to clampedW,
+                    "height" to clampedH
                 )
             }
         } catch (e: Exception) {

@@ -36,6 +36,9 @@ const Set<String> kDeviceToolNames = <String>{
   'shell_background',
   'shell_output',
   'shell_kill',
+  // v1.4.34 审计 B12（第四十六批）：圈选识屏工具族。
+  'screen_pick',
+  'screen_ocr',
   // v1.4.34 审计 B5（第三十五批）：蓝牙 BLE 工具族。
   'ble_scan',
   'ble_status',
@@ -276,6 +279,33 @@ List<Map<String, dynamic>> deviceToolSchemas() => <Map<String, dynamic>>[
             'id': <String, dynamic>{'type': 'string', 'description': 'shell_id'},
           },
           req: <String>['id']),
+      // ── v1.4.34 审计 B12（第四十六批）：圈选识屏工具族 ──
+      _fn('screen_pick',
+          '让用户在全屏遮罩上手绘圈选一块屏幕区域，返回 {x,y,w,h}。'
+          '适合在用户配合下选取「这一块屏幕」交给 screen_ocr 识别，'
+          '或把坐标交给 ui_* / tap 等工具使用。'
+          '需要悬浮窗权限（显示在其他应用上层）。用户取消或超时返回失败。',
+          <String, dynamic>{
+            'timeout_ms': <String, dynamic>{
+              'type': 'integer',
+              'description': '等待用户圈选的超时毫秒数，默认 60000'
+            },
+          }),
+      _fn('screen_ocr',
+          '截取屏幕指定区域（x/y/w/h）并调用视觉模型 OCR，返回识别文本。'
+          '典型用法：先 screen_pick 让用户圈选，把返回的 x/y/w/h 原样传入。'
+          '需要 MediaProjection 录屏授权 + 已启用视觉模型。'
+          '不传坐标时默认全屏。',
+          <String, dynamic>{
+            'x': <String, dynamic>{'type': 'number', 'description': '区域左上角 X（默认 0）'},
+            'y': <String, dynamic>{'type': 'number', 'description': '区域左上角 Y（默认 0）'},
+            'w': <String, dynamic>{'type': 'number', 'description': '区域宽（默认 0=全屏）'},
+            'h': <String, dynamic>{'type': 'number', 'description': '区域高（默认 0=全屏）'},
+            'instruction': <String, dynamic>{
+              'type': 'string',
+              'description': '额外的转录要求（可留空）'
+            },
+          }),
       // ── v1.4.34 审计 B5（第三十五批）：蓝牙 BLE 工具族 ──
       _fn('ble_scan',
           '扫描 BLE 低功耗蓝牙设备（按名称子串/地址过滤，默认 8 秒）。'

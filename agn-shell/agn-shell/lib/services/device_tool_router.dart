@@ -25,7 +25,7 @@ import 'package:flutter/services.dart';
 
 /// 设备类工具应优先使用的原生通道；[system] 表示沿用既有
 /// `agn/system.bridgeTool`（su input 回退链路），不改动既有行为。
-enum DeviceChannel { a11y, screenCapture, overlay, quickjs, androidInfo, ble, system }
+enum DeviceChannel { a11y, screenCapture, overlay, quickjs, androidInfo, ble, screenPick, system }
 /// 纯函数：工具名 → 目标通道。未知工具一律回落 [DeviceChannel.system]，
 /// 保证「别修坏」——所有既有工具（device_info / clipboard / termux / ...）
 /// 仍走原来的 SystemChannel.bridge 路径，逐字不变。
@@ -40,6 +40,9 @@ DeviceChannel routeDeviceTool(String tool) {
       return DeviceChannel.a11y;
     case 'screenshot':
       return DeviceChannel.screenCapture;
+    // v1.4.34 审计 B12（第四十六批）：圈选识屏（悬浮圈选 + 局部 OCR）。
+    case 'screen_pick':
+      return DeviceChannel.screenPick;
     case 'overlay_show':
     case 'overlay_hide':
     case 'overlay_update':
@@ -119,6 +122,7 @@ class DeviceToolExecutor {
     DeviceChannel.quickjs: 'agn/quickjs',
     DeviceChannel.androidInfo: 'agn/android_info',
     DeviceChannel.ble: 'agn/ble',
+    DeviceChannel.screenPick: 'agn/screen_pick',
   };
 
   static final Map<String, MethodChannel> _channels =
@@ -232,6 +236,26 @@ class DeviceToolExecutor {
       case 'screenshot':
         method = 'captureScreen';
         callArgs = <String, dynamic>{};
+        break;
+      // v1.4.34 审计 B12（第四十六批）：圈选识屏——工具 1/2 悬浮圈选。
+      case 'screen_pick':
+        method = 'pick';
+        callArgs = <String, dynamic>{
+          'timeoutMs': (args['timeout_ms'] is num)
+              ? (args['timeout_ms'] as num).toDouble()
+              : 60000.0,
+        };
+        break;
+      // v1.4.34 审计 B12（第四十六批）：圈选识屏——工具 2/2 区域截图
+      // （x/y/w/h 由 screen_pick 拿到或 AI 直接给出）。
+      case 'screen_ocr':
+        method = 'captureRegion';
+        callArgs = <String, dynamic>{
+          'x': _num(args, 'x'),
+          'y': _num(args, 'y'),
+          'w': (args['w'] is num) ? _num(args, 'w') : 0.0,
+          'h': (args['h'] is num) ? _num(args, 'h') : 0.0,
+        };
         break;
       case 'overlay_show':
         method = 'show';
