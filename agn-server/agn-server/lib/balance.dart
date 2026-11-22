@@ -16,6 +16,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'http_proxy.dart'
     show ProxyConfig, basicAuthHeader, parseProxyConfig, proxyUri, shouldBypassProxy;
+import 'balance_template.dart';
 import 'store.dart';
 
 class BalanceProbe {
@@ -83,7 +84,10 @@ class BalanceProbe {
     //     }
     //   }
     final tpl = prov['balance_template'];
-    if (tpl is Map && (tpl['path'] ?? '').toString().isNotEmpty) {
+    // url（完整地址）或 path（相对 base）任一非空即走模板探测。
+    final hasUrl = (tpl?['url'] ?? '').toString().isNotEmpty;
+    final hasPath = (tpl?['path'] ?? '').toString().isNotEmpty;
+    if (tpl is Map && (hasUrl || hasPath)) {
       return _probeWithTemplate(store, prov, tpl, checkedAt);
     }
     final base = ((prov['base'] ?? '') as String)
@@ -179,10 +183,17 @@ class BalanceProbe {
   /// v1.4.34 审计 A2b：模板探测——按 balance_template 请求并取 JSONPath 值。
   static Future<Map<String, dynamic>> _probeWithTemplate(Store store,
       Map<String, dynamic> prov, Map tpl, String checkedAt) async {
+    // v1.4.34 审计 A2b（第三十九批）：复用公共模块 balance_template.dart。
+    // 请求构造（url 完整地址优先 / path 相对 base 兼容、{key}{model} 插值、
+    // 默认 Bearer + 模板头覆盖）全部委托 buildBalanceRequest；JSONPath 取值
+    // （含引号键增强）委托公共 jsonPath。本方法仅保留 HTTP 发送与结果组装。
     final base = ((prov['base'] ?? '') as String)
         .replaceAll(RegExp(r'/$'), '');
     final name = (prov['name'] ?? '') as String;
-    if (base.isEmpty) return {'state': 'unavailable', 'checkedAt': checkedAt};
+    final urlTpl = (tpl['url'] ?? '').toString();
+    if (base.isEmpty && urlTpl.isEmpty) {
+      return {'state': 'unavailable', 'checkedAt': checkedAt};
+    }
     final key = store.keys
         .where((k) => k['prov'] == name && k['status'] != 'invalid')
         .firstOrNull;
@@ -190,44 +201,27 @@ class BalanceProbe {
     if (realKey.isEmpty) {
       return {'state': 'unavailable', 'checkedAt': checkedAt};
     }
-    // 模板插值：{key} 占位符替换（path/headers/body 字符串值里均支持）
-    String subst(dynamic v) => v.toString().replaceAll('{key}', realKey);
-    final method = (tpl['method'] ?? 'GET').toString().toUpperCase();
-    final path = subst(tpl['path']);
+    // {model} 占位符替换源：该 provider 的第一个模型（找不到为空串）。
+    final model = store.models
+        .where((m) => m['prov'] == name)
+        .map((m) => (m['id'] ?? '').toString())
+        .firstWhere((id) => id.isNotEmpty, orElse: () => '');
+    final built = buildBalanceRequest(tpl,
+        key: realKey, model: model, baseUrl: base);
     final client = mkClient(store);
     try {
-      final uri = Uri.parse('$base$path');
+      final uri = Uri.parse(built['url'] as String);
       final HttpClientRequest req;
-      if (method == 'POST') {
+      if (built['method'] == 'POST') {
         req = await client.postUrl(uri).timeout(const Duration(seconds: 8));
       } else {
         req = await client.getUrl(uri).timeout(const Duration(seconds: 8));
       }
-      // 默认 Bearer 鉴权 + 模板自定义头（后者覆盖同名）
-      req.headers.set('authorization', 'Bearer $realKey');
-      final hdrs = tpl['headers'];
-      if (hdrs is Map) {
-        hdrs.forEach((k, v) => req.headers.set(k.toString(), subst(v)));
-      }
-      if (method == 'POST') {
-        final body = tpl['body'];
+      (built['headers'] as Map<String, String>)
+          .forEach((k, v) => req.headers.set(k, v));
+      if (built['method'] == 'POST') {
         req.headers.contentType = ContentType.json;
-        // body 支持两种形态：Map（深插值字符串值）或字符串（{key} 插值）。
-        dynamic encodedBody;
-        if (body is Map) {
-          dynamic deepSubst(dynamic v) {
-            if (v is String) return subst(v);
-            if (v is Map) {
-              return v.map((k, val) => MapEntry(k.toString(), deepSubst(val)));
-            }
-            if (v is List) return v.map(deepSubst).toList();
-            return v;
-          }
-          encodedBody = jsonEncode(deepSubst(body));
-        } else {
-          encodedBody = subst(body);
-        }
-        req.add(utf8.encode(encodedBody));
+        req.add(utf8.encode((built['body'] ?? '') as String));
       }
       final res = await req.close().timeout(const Duration(seconds: 8));
       if (res.statusCode != 200) {
@@ -243,16 +237,16 @@ class BalanceProbe {
       final jpMap = jp is Map
           ? Map<String, dynamic>.from(jp)
           : const <String, dynamic>{};
-      final total = _jsonPath(j, (jpMap['total'] ?? '').toString());
+      final total = jsonPath(j, (jpMap['total'] ?? '').toString());
       if (total is! num) {
         return {'state': 'unknown', 'checkedAt': checkedAt};
       }
       var used = 0.0;
-      final usedRaw = _jsonPath(j, (jpMap['used'] ?? '').toString());
+      final usedRaw = jsonPath(j, (jpMap['used'] ?? '').toString());
       if (usedRaw is num) used = usedRaw.toDouble();
       // unit：字面量或 $.path 取值；缺省 USD
       final unitSpec = (jpMap['unit'] ?? 'USD').toString();
-      final unitRaw = _jsonPath(j, unitSpec);
+      final unitRaw = jsonPath(j, unitSpec);
       final unit = unitRaw is String ? unitRaw : unitSpec;
       return {
         'state': 'ok',
@@ -268,42 +262,6 @@ class BalanceProbe {
       client.close(force: true);
     }
   }
-
-  /// v1.4.34 审计 A2b：轻量 JSONPath 取值——支持 $.a.b.c 点分路径与
-  /// $.a[0].b 数组下标。不支持过滤器/通配符（额度查询足够）。空路径 → null。
-  static dynamic _jsonPath(Map<String, dynamic> root, String path) {
-    if (path.isEmpty) return null;
-    final norm = path.startsWith(r'$') ? path.substring(1) : path;
-    if (norm.isEmpty) return root;
-    final tokens = <String>[];
-    final re = RegExp(r'\.([A-Za-z_][A-Za-z0-9_]*)|\[(\d+)\]');
-    for (final m in re.allMatches(norm)) {
-      if (m.group(1) != null) {
-        tokens.add(m.group(1)!);
-      } else if (m.group(2) != null) {
-        tokens.add('[${m.group(2)}]');
-      }
-    }
-    dynamic cur = root;
-    for (final t in tokens) {
-      if (cur == null) return null;
-      if (t.startsWith('[')) {
-        final idx = int.parse(t.substring(1, t.length - 1));
-        if (cur is List && idx < cur.length) {
-          cur = cur[idx];
-        } else {
-          return null;
-        }
-      } else if (cur is Map) {
-        cur = cur[t];
-      } else {
-        return null;
-      }
-    }
-    return cur;
-  }
-
-
   static Future<Map<String, dynamic>?> _getJson(
       HttpClient client, String url, String key) async {
     try {
