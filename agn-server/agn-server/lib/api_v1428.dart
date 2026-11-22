@@ -22,11 +22,16 @@ import 'http_proxy.dart'
         proxyDiagnostics,
         proxyUri,
         shouldBypassProxy;
+import 'ids.dart' show Ids;
 import 'llm.dart' show LlmService;
 // v1.4.34 审计 G1/G2：媒体生成服务（图像/视频生成 provider）。
 import 'media_ffmpeg.dart' show MediaFfmpegService;
 import 'media_generation.dart' show MediaGenService;
 import 'memory_graph.dart' show MemoryGraph;
+// v1.4.34 审计 M4：三方迁移导入器（Chatbox / CherryStudio / DeepSeek）。
+// detectFormat 由 parseSessions('auto', …) 内部调用（库内未直接引用）。
+import 'migration_importer.dart'
+    show kMaxImportJsonChars, parseSessions;
 import 'models_dev_catalog.dart'
     show
         builtinModelCatalog,
@@ -109,6 +114,9 @@ class ApiV1428 {
     root.post('/api/mediagen/video', _mediagenVideo);
     // —— v1.4.34 审计 B6：FFmpeg 音视频处理——
     root.post('/api/media/ffmpeg', _mediaFfmpeg);
+    // —— v1.4.34 审计 M4：三方迁移导入器（Chatbox / CherryStudio / DeepSeek）——
+    // body: {format: chatbox|cherry_studio|deepseek|auto, data: Map|JSON 字符串}
+    root.post('/api/import/sessions', _importSessions);
   }
 
   // ---------------- 工具测试器真实试跑（P2-12）----------------
@@ -203,6 +211,147 @@ class ApiV1428 {
           body['timeout_sec'] is num ? (body['timeout_sec'] as num).toInt() : 300,
     );
     return _json(r);
+  }
+  // ---------------- v1.4.34 审计 M4：三方迁移导入器 ----------------
+  /// POST /api/import/sessions —— Chatbox / CherryStudio / DeepSeek 官方 App
+  /// 导出的会话 JSON 批量导入为 AGN 会话。
+  ///
+  /// - 入参：`{format: chatbox|cherry_studio|deepseek|auto, data: Map|JSON 字符串}`；
+  /// - `data` 为字符串时自动 [jsonDecode]（超 [kMaxImportJsonChars] 上限
+  ///   直接 413，防误把超大文件塞进请求体耗尽内存）；
+  /// - 落库策略：每条会话先 [Store.createConversation] 真建会话，再**直写**
+  ///   `messages` 列表（不走 appendUserTurn/appendAssistantTurn——二者带
+  ///   「同文幂等跳过 + 首条消息自动改标题」副作用，会吞掉导入数据中合法的
+  ///   重复消息；导入语义是忠实搬运历史，不做任何加工）；
+  /// - 单条失败收集到 `errors`（含 index/title/reason）不中断整批，成功的
+  ///   会话已落库保留（部分成功如实上报，绝不静默回滚成「全部失败」）；
+  /// - 解析层（[parseSessions]）已按严格校验抛 [FormatException]，因此
+  ///   解析失败整体 400（结构错误无法定位到单条会话级别）。
+  Future<Response> _importSessions(Request req) async {
+    final body = await _body(req);
+    final format = (body['format'] ?? '').toString().trim();
+    if (format.isEmpty) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': 'format is required (chatbox / cherry_studio / deepseek / auto)',
+      }, 400);
+    }
+    // data：Map 直接用；字符串自动 jsonDecode（同样须为 JSON 对象）
+    dynamic data = body['data'];
+    if (data is String) {
+      if (data.length > kMaxImportJsonChars) {
+        return _json(<String, dynamic>{
+          'ok': false,
+          'error': 'data 字符串超过上限 ${kMaxImportJsonChars} 字符'
+              '（请拆分导出文件分批导入）',
+        }, 413);
+      }
+      final decoded = _decodeImportJson(data);
+      if (decoded == null) {
+        return _json(<String, dynamic>{
+          'ok': false,
+          'error': 'data JSON 字符串解析失败（非法 JSON）',
+        }, 400);
+      }
+      if (decoded is! Map) {
+        return _json(<String, dynamic>{
+          'ok': false,
+          'error': 'data JSON 字符串解析结果须为 JSON 对象，'
+              '实际为 ${decoded.runtimeType}',
+        }, 400);
+      }
+      data = decoded;
+    }
+    if (data is! Map) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': 'data 缺失或不是 JSON 对象/JSON 字符串',
+      }, 400);
+    }
+    // 解析层（严格校验）：auto → detectFormat；结构非法 → FormatException
+    final List<Map<String, dynamic>> parsed;
+    try {
+      parsed = parseSessions(format, Map<String, dynamic>.from(data));
+    } on FormatException catch (e) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': '导入数据结构非法: ${e.message}',
+      }, 400);
+    }
+    // 落库：逐条建会话+直写消息；单条失败收集 errors 不中断
+    var imported = 0;
+    var skipped = 0;
+    final errors = <Map<String, dynamic>>[];
+    for (var i = 0; i < parsed.length; i++) {
+      final s = parsed[i];
+      final title = (s['title'] ?? '').toString();
+      final msgs = s['messages'];
+      if (msgs is! List) {
+        skipped++;
+        errors.add(<String, dynamic>{
+          'index': i,
+          'title': title,
+          'reason': 'messages 缺失或不是数组',
+        });
+        continue;
+      }
+      try {
+        final conv = store.createConversation(title);
+        final now = _importNow();
+        for (final m in msgs) {
+          if (m is! Map) continue; // 解析层已校验，防御性兜底
+          (conv['messages'] as List).add(<String, dynamic>{
+            'id': Ids.timeOrdered('m'),
+            'role': (m['role'] ?? 'system').toString(),
+            'content': (m['content'] ?? '').toString(),
+            'timestamp': now,
+          });
+        }
+        if ((conv['messages'] as List).isEmpty) {
+          // 空会话如实计 skipped（不建占位空壳）
+          store.conversations.remove(conv);
+          skipped++;
+          errors.add(<String, dynamic>{
+            'index': i,
+            'title': title,
+            'reason': '会话无任何消息（未创建）',
+          });
+          continue;
+        }
+        imported++;
+      } catch (e) {
+        skipped++;
+        errors.add(<String, dynamic>{
+          'index': i,
+          'title': title,
+          'reason': '落库失败: $e',
+        });
+      }
+    }
+    return _json(<String, dynamic>{
+      'ok': errors.isEmpty,
+      'imported': imported,
+      'skipped': skipped,
+      'errors': errors,
+    });
+  }
+  /// 导入消息时间戳统一用导入时刻（上游时间字段三家格式互不相同——
+  /// Chatbox 是毫秒时间戳、DeepSeek 是字符串、CherryStudio 是 ISO——
+  /// 不伪造精度，也不引入时区解析错误，统一按导入时刻补齐）。
+  static String _importNow() {
+    final t = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${t.year}-${two(t.month)}-${two(t.day)} '
+        '${two(t.hour)}:${two(t.minute)}';
+  }
+  /// data JSON 字符串安全解码：非法 JSON / 非对象返回 null（由调用方 400），
+  /// 绝不让 jsonDecode 的 FormatException 漏成 500。
+  static Object? _decodeImportJson(String s) {
+    try {
+      return jsonDecode(s);
+    } catch (_) {
+      return null;
+    }
   }
   // ---------------- 通用辅助 ----------------
 
