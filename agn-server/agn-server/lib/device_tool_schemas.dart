@@ -32,6 +32,10 @@ const Set<String> kDeviceToolNames = <String>{
   'system_setting_put',
   'system_setting_get',
   'send_broadcast',
+  // v1.4.34 审计 M3（第四十五批）：后台 Shell 工具族。
+  'shell_background',
+  'shell_output',
+  'shell_kill',
   // v1.4.34 审计 B5（第三十五批）：蓝牙 BLE 工具族。
   'ble_scan',
   'ble_status',
@@ -248,6 +252,30 @@ List<Map<String, dynamic>> deviceToolSchemas() => <Map<String, dynamic>>[
             },
           },
           req: <String>['action']),
+      // ── v1.4.34 审计 M3（第四十五批）：后台 Shell 工具族 ──
+      _fn('shell_background',
+          '启动后台 shell 长任务（编译/下载等），立即返回 shell_id 不阻塞。'
+          '任务在独立进程执行，输出落缓冲区；用 shell_output 轮询增量输出，'
+          'shell_kill 终止。最多 4 个并发。适合超过终端 60s 上限的任务。',
+          <String, dynamic>{
+            'command': <String, dynamic>{'type': 'string', 'description': 'shell 命令（sh -c 执行）'},
+            'workdir': <String, dynamic>{'type': 'string', 'description': '工作目录（可选）'},
+          },
+          req: <String>['command']),
+      _fn('shell_output',
+          '读取后台 shell 的增量输出。cursor 从上次返回值取（首次传 0 或不传）。'
+          '返回 running（是否还在跑）/ exit（退出码）/ cursor（下次游标）。',
+          <String, dynamic>{
+            'id': <String, dynamic>{'type': 'string', 'description': 'shell_background 返回的 shell_id'},
+            'cursor': <String, dynamic>{'type': 'number', 'description': '上次游标（首次 0/不传）'},
+          },
+          req: <String>['id']),
+      _fn('shell_kill',
+          '终止后台 shell 任务。',
+          <String, dynamic>{
+            'id': <String, dynamic>{'type': 'string', 'description': 'shell_id'},
+          },
+          req: <String>['id']),
       // ── v1.4.34 审计 B5（第三十五批）：蓝牙 BLE 工具族 ──
       _fn('ble_scan',
           '扫描 BLE 低功耗蓝牙设备（按名称子串/地址过滤，默认 8 秒）。'

@@ -3918,6 +3918,12 @@ String relevantMemories(String? query) {
         'system_setting_put': 'system_setting_put',
         'system_setting_get': 'system_setting_get',
         'send_broadcast': 'send_broadcast',
+        // v1.4.34 审计 M3（第四十五批）：后台 Shell 工具族，前端路由到
+        // agn/system.bridgeTool（MainActivity.runBridgeTool）执行，
+        // 由 BackgroundShellManager 管理进程 + AgnForegroundService 保活。
+        'shell_background': 'shell_background',
+        'shell_output': 'shell_output',
+        'shell_kill': 'shell_kill',
         // v1.4.34 审计 B5（第三十五批）：蓝牙 BLE 工具族，前端路由到
         // agn/ble 通道执行（Kotlin BleChannel）。
         'ble_scan': 'ble_scan',

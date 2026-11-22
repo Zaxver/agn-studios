@@ -673,6 +673,42 @@ class MainActivity : FlutterActivity() {
                             Pair("发送失败: ${e.message}", false)
                         }
                     }
+                    // v1.4.34 审计 M3（第四十五批）：后台 Shell 工具族
+                    //（device_tool_router default 路由到 agn/system.bridgeTool）
+                    "shell_background" -> {
+                        val cmd = args["command"]?.toString() ?: ""
+                        val wd = args["workdir"]?.toString()
+                        val r = BackgroundShellManager.start(this, cmd, wd)
+                        Pair(
+                            if (r["ok"] == true) "已启动后台任务 id=${r["id"]}"
+                            else "启动失败: ${r["error"]}",
+                            r["ok"] == true)
+                    }
+                    "shell_output" -> {
+                        val id = args["id"]?.toString() ?: ""
+                        val cursor = (args["cursor"] as? Number)?.toLong()
+                        val r = BackgroundShellManager.output(this, id, cursor)
+                        if (r["ok"] != true) {
+                            Pair("读取失败: ${r["error"]}", false)
+                        } else {
+                            val running = r["running"] == true
+                            val exit = r["exit"] as? Int ?: -1
+                            val out = r["output"]?.toString() ?: ""
+                            val head = if (running) "[运行中]" else "[已结束 exit=$exit]"
+                            Pair(
+                                "$head cursor=${r["cursor"]}${
+                                    if (out.isNotEmpty()) "\n$out" else ""}",
+                                true)
+                        }
+                    }
+                    "shell_kill" -> {
+                        val id = args["id"]?.toString() ?: ""
+                        val r = BackgroundShellManager.kill(this, id)
+                        Pair(
+                            if (r["ok"] == true) "已终止 $id"
+                            else "终止失败: ${r["error"]}",
+                            r["ok"] == true)
+                    }
                     else -> Pair("未知桥接工具: $tool", false)
                 }
             } catch (e: Exception) {
