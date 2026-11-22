@@ -146,6 +146,12 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+        <!-- v1.4.34 审计 M2（第四十四批）：生成中前台服务（dataSync 型；
+             生成期间常驻通知 + 进度刷新，切后台继续生成不被冻结） -->
+        <service
+            android:name=".AgnForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <!-- v1.4.34 审计 B2：通知读取服务（用户在系统设置 → 通知访问 授权） -->
         <service
             android:name=".AgnNotificationListener"

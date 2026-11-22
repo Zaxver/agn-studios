@@ -58,6 +58,8 @@ class MainActivity : FlutterActivity() {
         // v1.4.34 审计 I5（第四十二批）：崩溃通道（Dart 上报/查询/清空）
         crashChannel = CrashChannel(this)
         try { crashChannel?.attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
+        // v1.4.34 审计 M2（第四十四批）：生成中前台服务通道
+        try { AgnForegroundService.attachChannel(this, flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         // v1.4.34 审计 B2/B3/B4/I2/I3（第十九批）：Android 信息通道
         try { AndroidInfoChannel(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         // v1.4.34 审计 I1：外部触发通道（Tasker/Intent/开机广播 → Dart 补交）

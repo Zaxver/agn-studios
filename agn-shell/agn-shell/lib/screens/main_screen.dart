@@ -21,6 +21,8 @@ import '../services/agn_api.dart';
 import '../services/agn_theme.dart';
 import '../services/brand.dart';
 import '../services/conversation_png.dart';
+// v1.4.34 审计 M2（第四十四批）：生成中前台服务（通知 + 切后台保活）。
+import '../services/foreground_service_channel.dart';
 // v1.4.33 P0-2/3/5：统一桥接分发（原生设备通道 / 浏览器 Agent / 既有 system）。
 import '../services/bridge_dispatch.dart' show BridgeDispatcher;
 import '../services/system_channel.dart';
@@ -724,6 +726,9 @@ class _MainScreenState extends State<MainScreen> {
             _genStart ??= DateTime.now();
           }
         });
+        // v1.4.34 审计 M2：流式状态实时刷通知文本（切后台可见进度）
+        FgServiceChannel.update(
+            (data['message'] ?? tr('正在生成…')).toString());
         break;
       case 'reasoning':
         // v1.4.11：会话隔离——事件属于其他会话（生成中切走了）不渲染
@@ -869,6 +874,8 @@ class _MainScreenState extends State<MainScreen> {
               _streamConvId = null;
             });
             _stopNotified = false;
+            // v1.4.34 审计 M2：流结束（隐藏会话分支）→ 停前台服务
+            FgServiceChannel.stop();
             // 静默刷新会话列表（原会话 updatedAt 变化），不切换当前查看
             widget.api.getConversations().then((convs) {
               if (mounted) {
@@ -961,6 +968,8 @@ class _MainScreenState extends State<MainScreen> {
             }
             _saveCurrentStats();
           });
+          // v1.4.34 审计 M2：流结束（正常 done）→ 停前台服务
+          FgServiceChannel.stop();
           // 后台只对齐服务端消息 id（不动已显示的任何内容）
           if (targetConvId != null && targetConvId.isNotEmpty) {
             unawaited(_reconcileIds(targetConvId));
@@ -1003,6 +1012,8 @@ class _MainScreenState extends State<MainScreen> {
           if (_pendingQueue.isNotEmpty) _queuePaused = true;
           _streamConvId = null; // v1.4.11：流结束
         });
+        // v1.4.34 审计 M2：生成失败 → 停前台服务
+        FgServiceChannel.stop();
         // v1.4.5：失败也刷新会话——编辑重发的归档分支落库挂载在这里完成
         //（此前只有 done 才 _selectConv，失败时分支丢失）
         final errConvId = _currentConvId;
@@ -1286,6 +1297,9 @@ class _MainScreenState extends State<MainScreen> {
       _pendingThinkingMs = null;
       _streamParts.clear(); // v1.4.12：新回复的时序块从零开始
     });
+
+    // v1.4.34 审计 M2：启动生成中前台服务（切后台继续生成 + 通知进度）
+    FgServiceChannel.start(title: tr('正在生成…'));
 
     _ws.sink.add(jsonEncode({
       'type': 'chat',
