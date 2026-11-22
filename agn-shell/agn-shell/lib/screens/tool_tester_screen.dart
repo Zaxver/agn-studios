@@ -19,6 +19,8 @@ const List<String> kTesterToolNames = <String>[
   'consolidate_memories',
   'chunk_document',
   'render_chart',
+  // v1.4.34 审计 L9（batch37）：图表卡片工具（后端 chart_tool.dart）。
+  'chart_display',
   'calendar_info',
   'ask_user_card',
   'share_provider_config',

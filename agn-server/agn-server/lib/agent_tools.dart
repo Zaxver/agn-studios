@@ -9,10 +9,14 @@
 // research_kit.dart（零业务依赖），保证结果真实、绝不伪造。
 library;
 import 'dart:convert';
+// v1.4.34 审计 L9（batch37）：图表卡片（chart_display）的独立纯函数层。
+// schema 声明与执行分派都以 chart_tool.dart 为唯一定义源；research_kit.dart
+// 的同名旧入口已委托本模块，保留旧调用点零回归。
+import 'chart_tool.dart'
+    show chartDisplayFromArgs, chartFence, kChartTypes, kMaxChartPoints;
 import 'research_kit.dart'
     show
         calendarInfo,
-        chartDisplay,
         gitStatusHint,
         modeInjection,
         projectTemplate,
@@ -88,6 +92,33 @@ const Map<String, List<String>> _kToolRequiredArgs = <String, List<String>>{
 List<String>? _required(String name) {
   final r = _kToolRequiredArgs[name] ?? const <String>[];
   return r.isEmpty ? null : r;
+}
+
+/// 「必填参数 → 等价别名」表（可选）。
+///
+/// v1.4.34 审计 L9：chart_display 的 `chart_type` 与 `type` 语义等价
+/// （上游同款工具用 chart_type，AGN 历史声明用 type）；任一非空即视为
+/// 该必填项已提供，避免模型换用别名就被误判缺参。
+const Map<String, Map<String, List<String>>> _kToolAliasArgs =
+    <String, Map<String, List<String>>>{
+  'chart_display': <String, List<String>>{
+    'type': <String>['chart_type'],
+  },
+};
+
+/// 必填项是否已提供（含等价别名）。
+bool _argMissing(Map<String, dynamic> args, String key, String name) {
+  bool empty(dynamic v) =>
+      v == null ||
+      (v is String && v.trim().isEmpty) ||
+      (v is List && v.isEmpty);
+  if (!empty(args[key])) return false;
+  final aliases = _kToolAliasArgs[name]?[key];
+  if (aliases == null) return true;
+  for (final a in aliases) {
+    if (!empty(args[a])) return false;
+  }
+  return true;
 }
 
 /// 返回要追加进 llm.dart _toolSchemas() 的工具定义列表。
@@ -173,17 +204,24 @@ List<Map<String, dynamic>> advancedToolSchemas() {
               items: 'object'),
         },
         req: _required('render_chart')),
-    // v1.4.34 审计 L9：图表显示工具——AI 生成结构化图表卡片（对标
-    // 上游同款图表工具）。输出 fenced ```chart JSON 块，前端
-    // Markdown 管线解析后可用 fl_chart 等渲染成真图表卡片。
+    // v1.4.34 审计 L9（batch37）：图表显示工具——AI 生成结构化图表卡片
+    // （对标 上游同款图表工具）。输出 ```chart fenced JSON 块，前端
+    // Markdown 管线（chart_view.dart）解析后自绘真图表，无需 fl_chart。
+    // 数据校验在 chart_tool.dart：非法点列入 invalid_points 如实回灌，
+    // 空数据不伪造，未知类型归一到 bar 并带 note 标注。
     fn('chart_display',
-        '生成一张交互式图表卡片（结构化 JSON 块，前端渲染为真图表）。'
-        '适合数据对比、占比、趋势等可视化场景；纯文本场景用 render_chart。',
+        '生成一张图表卡片（```chart 结构化 JSON 块，前端渲染为真图表）。'
+        'chart_type 支持 ${kChartTypes.join(' / ')}；data 为 [{label, value}] '
+        '对象数组（value 必须是数字，最多 $kMaxChartPoints 点，超出截断并标注）。'
+        '适合数据对比、占比、趋势等可视化场景；纯文本表格用 render_chart。',
         <String, dynamic>{
-          'type': str('图表类型：bar（条形）/ pie（占比）/ line（折线趋势）'),
-          'title': str('图表标题（显示在卡片顶部）'),
-          'data': arr('数据点列表，每项 {label, value}（value 需为数字）',
+          'chart_type': str('图表类型：bar（条形对比）/ pie（占比）/ line（折线趋势）；'
+              '未知值按 bar 渲染并标注'),
+          'type': str('chart_type 的兼容别名（旧调用方使用，二者等价）'),
+          'title': str('图表标题（显示在卡片顶部，可省略）'),
+          'data': arr('数据点列表，每项 {label, value}；label 非空、value 需为数字',
               items: 'object'),
+          'unit': str('数值单位后缀（可选，如「次」「%」「MB」）'),
         },
         req: _required('chart_display')),
     fn('calendar_info', '返回当前日期、星期、周数、季度、月天数与是否周末',
@@ -256,11 +294,7 @@ String runAdvancedTool(
     return '错误：未知工具「$name」，可用工具：${_kToolRequiredArgs.keys.join(', ')}';
   }
   for (final key in required) {
-    final v = args[key];
-    final missing = v == null ||
-        (v is String && v.trim().isEmpty) ||
-        (v is List && v.isEmpty);
-    if (missing) {
+    if (_argMissing(args, key, name)) {
       return '错误：工具「$name」缺少参数「$key」';
     }
   }
@@ -304,10 +338,18 @@ String runAdvancedTool(
       case 'render_chart':
         final type = _s(args['type']).isEmpty ? 'table' : _s(args['type']);
         return chart(type, _asMapList(args['data']));
-      // v1.4.34 审计 L9：图表显示卡片（结构化 fenced chart 块）。
+      // v1.4.34 审计 L9（batch37）：图表显示卡片——统一走 chart_tool.dart
+      // 的校验/归一化（type / chart_type 等价，unit 可选），输出
+      // ```chart fenced JSON 块；参数形态误用返回「错误：」文本（判失败）。
       case 'chart_display':
-        return chartDisplay(
-            _s(args['type']), _s(args['title']), _asMapList(args['data']));
+        final chartArgs = <String, dynamic>{...args};
+        if ((chartArgs['chart_type'] ?? '').toString().trim().isNotEmpty &&
+            (chartArgs['type'] ?? '').toString().trim().isEmpty) {
+          chartArgs['type'] = chartArgs['chart_type'];
+        }
+        final r = chartDisplayFromArgs(chartArgs);
+        if (r.error != null) return r.error!;
+        return chartFence(r.spec!);
       case 'calendar_info':
         return jsonEncode(calendarInfo(DateTime.now()));
 

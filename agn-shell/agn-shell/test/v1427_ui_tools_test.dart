@@ -242,7 +242,9 @@ void main() {
       final a = ToolTesterScreen(onRun: (String t, Map<String, dynamic> a) async => 'x');
       expect(a, isA<StatefulWidget>());
       expect(a.key, isNull);
-      expect(kTesterToolNames.length, 13);
+      expect(kTesterToolNames.length, 14,
+          reason: '13 个 v1.4.27 advanced 工具 + v1.4.34 L9 的 chart_display');
+      expect(kTesterToolNames.contains('chart_display'), isTrue);
 
       const b = MermaidView(code: 'graph LR');
       expect(b.code, 'graph LR');

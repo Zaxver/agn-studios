@@ -18,14 +18,77 @@ class ChartSpec {
     required this.values,
     this.note,
     this.invalidPoints = const <String>[],
+    this.unit,
   });
-
   final String type; // 'bar' | 'pie' | 'line'
   final String title;
   final List<String> labels;
   final List<double> values;
   final String? note;
   final List<String> invalidPoints;
+
+  /// v1.4.34 审计 L9（batch37）：后端 chart_display 的可选单位后缀。
+  final String? unit;
+
+  /// 合计（空数据 0；pie 的百分比基准）。
+  double get sum => values.fold<double>(0, (a, b) => a + b);
+
+  /// 占比（pie 语义；合计 <= 0 时返回 0，避免除零/负占比）。
+  double ratioOf(int i) {
+    final s = sum;
+    if (s <= 0 || i < 0 || i >= values.length) return 0;
+    return values[i] / s;
+  }
+}
+
+/// v1.4.34 审计 L9（batch37）：把图表数据投影为表格行（纯函数）。
+///
+/// 返回 `[表头, 数据行...]`，每行为单元格文本列表；pie 类型追加「占比」列
+/// （数据无可比合计时该列为「-」，绝不编造百分比）。用于聊天里 chart 块的
+/// **表格视图**：不依赖 fl_chart / 任何绘图库，纯 Flutter 表格渲染，
+/// 便于精确读数与无障碍读屏（图形视图仍为默认，二者可切换）。
+List<List<String>> chartTableRows(ChartSpec spec) {
+  final unit = spec.unit ?? '';
+  String num(double v) => _fmtNumber(v) + unit;
+  if (spec.type == 'pie') {
+    return <List<String>>[
+      <String>['项目', '数值', '占比'],
+      for (var i = 0; i < spec.labels.length; i++)
+        <String>[
+          spec.labels[i],
+          num(spec.values[i]),
+          spec.sum > 0
+              ? '${(spec.ratioOf(i) * 100).toStringAsFixed(1)}%'
+              : '-',
+        ],
+    ];
+  }
+  final rows = <List<String>>[
+    <String>['项目', '数值'],
+    for (var i = 0; i < spec.labels.length; i++)
+      <String>[spec.labels[i], num(spec.values[i])],
+  ];
+  if (spec.labels.length > 1) {
+    rows.add(<String>['合计', num(spec.sum)]);
+    if (spec.type == 'line') {
+      final avg = spec.sum / spec.labels.length;
+      rows.add(<String>['平均', num(avg)]);
+    }
+  }
+  return rows;
+}
+
+/// 数值格式化（整数不带小数位，小数去掉尾随零，最多两位）。
+String _fmtNumber(double v) {
+  if (v == v.truncateToDouble() && v.abs() < 1e15) {
+    return v.truncate().toString();
+  }
+  var s = v.toStringAsFixed(2);
+  if (s.contains('.')) {
+    s = s.replaceFirst(RegExp(r'0+$'), '');
+    if (s.endsWith('.')) s = s.substring(0, s.length - 1);
+  }
+  return s;
 }
 
 /// 解析 ```chart 块内 JSON：type 白名单外按 null 处理（回退源码视图，
@@ -81,6 +144,7 @@ ChartSpec? parseChartSpec(String code) {
   }
   if (labels.isEmpty) return null;
   final note = decoded['note'];
+  final unit = decoded['unit'];
   return ChartSpec(
     type: t,
     title: title is String ? title.trim() : '',
@@ -88,20 +152,32 @@ ChartSpec? parseChartSpec(String code) {
     values: values,
     note: note is String ? note : null,
     invalidPoints: invalid,
+    unit: unit is String && unit.trim().isNotEmpty ? unit.trim() : null,
   );
 }
 
 /// chart 块渲染入口：解析成功 → 卡片 + CustomPainter 图表 + 注记；
 /// 解析失败 / 数据为空 → 源码视图（附失败原因标注，方便排查）。
-class ChartView extends StatelessWidget {
+///
+/// v1.4.34 审计 L9（batch37）：卡片右上角提供「表格/图形」切换。表格视图是
+/// 纯 Flutter `Table` 渲染（不依赖 fl_chart 或任何绘图库），便于精确读数与
+/// 无障碍读屏；默认仍是图形视图，既有渲染行为零回归。
+class ChartView extends StatefulWidget {
   const ChartView({super.key, required this.code, this.height = 240});
-
   final String code;
   final double height;
 
   @override
+  State<ChartView> createState() => _ChartViewState();
+}
+
+class _ChartViewState extends State<ChartView> {
+  /// true = 表格视图（默认 false，保持图形视图为默认，零回归）。
+  bool _showTable = false;
+
+  @override
   Widget build(BuildContext context) {
-    final spec = parseChartSpec(code);
+    final spec = parseChartSpec(widget.code);
     if (spec == null) {
       return Container(
         key: const Key('chart_source_fallback'),
@@ -120,7 +196,7 @@ class ChartView extends StatelessWidget {
             Text('图表（无法渲染，显示源码）',
                 style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
             const SizedBox(height: 4),
-            Text(code,
+            Text(widget.code,
                 style: const TextStyle(
                     fontSize: 12, fontFamily: 'monospace')),
           ],
@@ -141,21 +217,44 @@ class ChartView extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          if (spec.title.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Text(spec.title,
-                  style: const TextStyle(
-                      fontSize: 13, fontWeight: FontWeight.w600)),
-            ),
-          SizedBox(
-            key: const Key('chart_canvas'),
-            width: double.infinity,
-            height: height,
-            child: CustomPaint(
-              painter: _ChartPainter(spec: spec),
-            ),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: spec.title.isEmpty
+                    ? const SizedBox.shrink()
+                    : Text(spec.title,
+                        style: const TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.w600)),
+              ),
+              Tooltip(
+                message: _showTable ? '切换为图形视图' : '切换为表格视图',
+                child: InkWell(
+                  key: const Key('chart_toggle'),
+                  onTap: () => setState(() => _showTable = !_showTable),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Icon(
+                      _showTable ? Icons.insert_chart_outlined : Icons.table_chart,
+                      size: 18,
+                      color: const Color(0xFF1976D2),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
+          if (spec.title.isNotEmpty || _showTable) const SizedBox(height: 4),
+          if (_showTable)
+            _ChartTableView(key: const Key('chart_table'), spec: spec)
+          else
+            SizedBox(
+              key: const Key('chart_canvas'),
+              width: double.infinity,
+              height: widget.height,
+              child: CustomPaint(
+                painter: _ChartPainter(spec: spec),
+              ),
+            ),
           if (spec.note != null || spec.invalidPoints.isNotEmpty) ...[
             const SizedBox(height: 4),
             if (spec.note != null)
@@ -167,6 +266,51 @@ class ChartView extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// 纯 Flutter `Table` 的图表数据表格视图（无绘图库依赖）。
+class _ChartTableView extends StatelessWidget {
+  const _ChartTableView({super.key, required this.spec});
+  final ChartSpec spec;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = chartTableRows(spec);
+    if (rows.isEmpty) return const SizedBox.shrink();
+    final headerStyle = TextStyle(
+      fontSize: 11,
+      fontWeight: FontWeight.w600,
+      color: Colors.grey.shade700,
+    );
+    const cellStyle = TextStyle(fontSize: 11, color: Color(0xFF333333));
+    return Table(
+      border: const TableBorder(
+        horizontalInside:
+            BorderSide(color: Color(0xFFE0E0E0), width: 0.5),
+      ),
+      defaultColumnWidth: const IntrinsicColumnWidth(),
+      children: <TableRow>[
+        for (var r = 0; r < rows.length; r++)
+          TableRow(
+            decoration: r == 0
+                ? BoxDecoration(color: Colors.grey.shade100)
+                : null,
+            children: <Widget>[
+              for (var c = 0; c < rows[r].length; c++)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 6, vertical: 3),
+                  child: Text(
+                    rows[r][c],
+                    style: r == 0 ? headerStyle : cellStyle,
+                    textAlign: c == 0 ? TextAlign.left : TextAlign.right,
+                  ),
+                ),
+            ],
+          ),
+      ],
     );
   }
 }

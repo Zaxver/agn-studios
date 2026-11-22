@@ -1,9 +1,11 @@
 // v1.4.26 纯函数工具集：深度搜索/引用标注、模型能力探测、记忆增强、辅助工具集。
 // 仅依赖 dart:convert / dart:math，零业务依赖。由主 agent 接线，本文件不接线。
 library;
-
 import 'dart:convert';
 import 'dart:math' as math;
+// v1.4.34 审计 L9（batch37）：图表卡片数据的唯一构造/校验实现。
+import 'chart_tool.dart' show ChartPoint, ChartSpec, ChartSpecError,
+    buildChartSpec, chartFence;
 
 // ---------------------------------------------------------------------------
 // 内部通用小工具
@@ -981,40 +983,28 @@ class DeepSearchPlanner {
 
 // ───────── v1.4.34 审计 L9：图表显示卡片（chart_display） ─────────
 /// 生成结构化图表卡片：fenced ```chart JSON 块（type/title/data/total），
-/// 前端 Markdown 管线解析后渲染为真图表（fl_chart 等）。
-/// 纯函数、零网络、零依赖；数据点带数值校验（非数字 value 拒绝，如实标注），
-/// 空数据返回标注说明而非伪造空图。
-/// 对标 上游同款图表工具；与 render_chart（纯 Markdown 文本）
-/// 的分工：本工具生成结构化卡片，render_chart 生成文本表格/条形图。
+/// 前端 Markdown 管线解析后渲染为真图表（CustomPainter 自绘，无需 fl_chart）。
+///
+/// v1.4.34 审计 L9（batch37）：实现下沉到 chart_tool.dart 的
+/// [buildChartSpec] / [chartFence]（schema 与执行分派的唯一定义源）；
+/// 本函数保留为兼容入口，签名与输出契约逐字不变（旧调用点零回归）。
+///
+/// 与 render_chart（纯 Markdown 文本表格/条形图）的分工：
+/// 本工具产出结构化卡片数据，渲染完全交给前端。
 String chartDisplay(
     String type, String title, List<Map<String, dynamic>> data) {
-  final t = type.trim().toLowerCase();
-  final known = t == 'bar' || t == 'pie' || t == 'line';
-  final chartType = known ? t : 'bar';
-  final note = known ? null : '未知图表类型「$type」，按 bar 渲染';
-  final points = <Map<String, dynamic>>[];
-  final issues = <String>[];
-  for (var i = 0; i < data.length; i++) {
-    final m = data[i];
-    final label = _s(m['label']).trim();
-    final v = _toDouble(m['value'], double.nan);
-    if (label.isEmpty) {
-      issues.add('第${i + 1}条缺 label');
-      continue;
-    }
-    if (v.isNaN) {
-      issues.add('第${i + 1}条「$label」的 value 非数字');
-      continue;
-    }
-    points.add(<String, dynamic>{'label': label, 'value': v});
+  ChartSpec spec;
+  try {
+    spec = buildChartSpec(type: type, title: title, data: data);
+  } on ChartSpecError catch (e) {
+    // 旧签名以 List<Map> 接参，结构性误用（非对象元素已被上层过滤）几乎
+    // 不可能触发；真触发时退回空数据卡片并如实标注，绝不抛给调用方。
+    spec = ChartSpec(
+      type: 'bar',
+      title: title.trim(),
+      points: const <ChartPoint>[],
+      note: e.message,
+    );
   }
-  final payload = <String, dynamic>{
-    'type': chartType,
-    'title': title.trim(),
-    'data': points,
-    if (points.isNotEmpty) 'total': points.length,
-    if (note != null) 'note': note,
-    if (issues.isNotEmpty) 'invalid_points': issues,
-  };
-  return '```chart\n${jsonEncode(payload)}\n```';
+  return chartFence(spec);
 }
