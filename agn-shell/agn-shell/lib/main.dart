@@ -10,6 +10,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'services/agn_api.dart';
 import 'services/agn_theme.dart';
 import 'services/brand.dart';
+import 'crash_guard.dart';
 import 'screens/main_screen.dart';
 import 'screens/oobe_screen.dart';
 import 'l10n/app_strings.dart';
@@ -17,6 +18,10 @@ import 'l10n/app_strings.dart';
 Future<void> main() async {
   HttpOverrides.global = _MyHttpOverrides();
   WidgetsFlutterBinding.ensureInitialized();
+  // v1.4.34 审计 I5（第四十二批）：崩溃防护——三层防线（framework/
+  // widget 降级/platform async），异常上报 Kotlin 落盘。必须在
+  // runApp 之前安装。
+  installCrashGuard();
   // v1.2.0：自给自足 —— 「App 自带后端」= 进程内启动真实 agn-server。
   AgnApi.embeddedEnabled = true;
   // ⚠️ 首帧优先：内嵌后端与配置拉取都放在 runApp **之后**异步进行。

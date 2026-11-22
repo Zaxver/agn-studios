@@ -20,9 +20,11 @@ const String kTermuxCapabilityNote =
 
 class Store {
   Store(this.dataDir) : _vault = KeyCipher.fresh();
-
   final String dataDir;
   File get _file => File('$dataDir/agn_data.json');
+  /// v1.4.34 审计 I5（第四十二批）：自愈后首次 flush 标记——主文件是
+  /// 损坏现场（已 .corrupt 备份），应直接删除而非滚动为 .prev。
+  bool _skipNextRoll = false;
 
   /// v1.4.22：API Key 落盘轻量混淆用的盐。随数据文件一起持久化；
   /// 内存中 `keys[i]['realKey']` 始终是明文，业务代码零改动。
@@ -177,6 +179,23 @@ class Store {
         } catch (ce) {
           log('error', 'load', '数据文件解析失败且备份失败: $ce / 原始错误: $e');
         }
+        // v1.4.34 审计 I5（第四十二批）：自动回退上一个完整快照（.prev，
+        // flush 覆盖前滚动保留）。**内存加载** .prev 自愈——不覆盖主文件
+        // （损坏原件已 .corrupt 备份，保留现场供人工查验/上报）；
+        // 无 .prev（从未成功 flush 过）保持 rethrow 原行为。
+        final prev = File('${_file.path}.prev');
+        if (prev.existsSync()) {
+          try {
+            final j = jsonDecode(prev.readAsStringSync()) as Map<String, dynamic>;
+            _loadFromJson(j);
+            _skipNextRoll = true; // 自愈后首次 flush 丢弃损坏主文件而非滚动为 .prev
+            log('warn', 'load',
+                '检测到损坏数据文件，已从 .prev 快照自愈（内存加载，主文件保持损坏现场）');
+            return;
+          } catch (e2) {
+            log('error', 'load', '.prev 回退失败（快照可能也损坏），保持原行为: $e2');
+          }
+        }
         rethrow;
       }
     }
@@ -212,6 +231,12 @@ class Store {
   // ================= 持久化 =================
   void load() {
     final j = jsonDecode(_file.readAsStringSync()) as Map<String, dynamic>;
+    _loadFromJson(j);
+    log('info', 'load', '已从 ${_file.path} 恢复');
+  }
+
+  /// v1.4.34 审计 I5：把 JSON 载入内存（load / .prev 自愈共用）。
+  void _loadFromJson(Map<String, dynamic> j) {
     // v1.4.22：先恢复盐，再解密 Key。老文件无 vault → 新建盐，
     // 其中的明文 Key 由 _openKeys 原样保留，下次 flush 自动转密文。
     _vault = KeyCipher.fromJson(j['vault']);
@@ -234,7 +259,6 @@ class Store {
       ..clear()
       ..addAll(((j['usage_log'] as List?) ?? const [])
           .cast<Map<String, dynamic>>());
-    log('info', 'load', '已从 ${_file.path} 恢复');
     sanitizeCooldowns();
   }
 
@@ -352,6 +376,21 @@ class Store {
       // 下次启动解析失败 → 旧 seed() 静默清空全部会话（数据不可恢复）。
       // rename 在同一文件系统内是原子操作，任何时刻目标文件都是完整旧版或
       // 完整新版；临时文件残留不影响加载（load 只读 agn_data.json）。
+      // v1.4.34 审计 I5（第四十二批）：覆盖前把旧完整版滚动为 .prev ——
+      // 损坏时 load 可自动回退到上一个完整快照（自愈），而非仅人工恢复。
+      // 自愈后首次 flush（_skipNextRoll）：主文件是损坏现场，直接删除而非
+      // 滚动为 .prev（避免污染快照链）。
+      final prev = File('${_file.path}.prev');
+      try {
+        if (_skipNextRoll) {
+          _file.deleteSync(); // 损坏现场已 .corrupt 备份，这里直接丢弃
+          _skipNextRoll = false;
+        } else if (_file.existsSync()) {
+          _file.renameSync(_file.path + '.prev');
+        } else {
+          prev.deleteSync();
+        }
+      } catch (_) {/* 滚动失败不影响主写入 */}
       final tmp = File('${_file.path}.tmp');
       tmp.writeAsStringSync(payload);
       tmp.renameSync(_file.path);

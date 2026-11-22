@@ -59,7 +59,7 @@
     </queries>
     <application
         android:label="AGN Studios"
-        android:name="${applicationName}"
+        android:name=".AgnApplication"
         android:icon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="true">
         <meta-data

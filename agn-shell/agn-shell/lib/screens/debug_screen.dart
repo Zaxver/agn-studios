@@ -12,8 +12,8 @@ library;
 
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart' as pm;
-
 import '../services/agn_api.dart';
+import '../services/crash_channel.dart';
 import '../services/agn_theme.dart';
 import '../services/brand.dart';
 import '../services/floating_chat_channel.dart';
@@ -384,6 +384,87 @@ class _DebugScreenState extends State<DebugScreen>
             child: Text(
               tr('浮层含拖动标题栏、最近 4 会话切换、消息列表与输入框；'
                   '发送经主应用聊天链路，真机行为归 K4 验证。'),
+              style: const TextStyle(fontSize: 11.5, color: Colors.grey),
+            ),
+          ),
+        ]),
+        // v1.4.34 审计 I5（第四十二批）：崩溃自愈（捕获 + 落盘 + 查看）
+        _card(tr('崩溃自愈（I5 审计）'), [
+          _statusLine(tr('JVM 崩溃捕获已启用（AgnApplication），'
+              'Dart 三层防护已安装（crash_guard）'), st: _St.ok),
+          FutureBuilder<List<Map<String, dynamic>>>(
+            future: CrashChannel.list(),
+            builder: (c, snap) {
+              final items = snap.data ?? const [];
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _statusLine(
+                    items.isEmpty
+                        ? tr('暂无崩溃记录')
+                        : trParams('最近 {p0} 条崩溃记录（新→旧）',
+                            {'p0': '${items.length}'}),
+                    st: items.isEmpty ? _St.ok : _St.warn,
+                  ),
+                  for (final it in items.take(5))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4, left: 8),
+                      child: Text(
+                        '${it['name']} (${it['size']}B)',
+                        style: const TextStyle(
+                            fontSize: 11.5, color: Colors.grey),
+                      ),
+                    ),
+                  if (items.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: OutlinedButton(
+                        onPressed: () async {
+                          final latest = items.first['name'] as String?;
+                          if (latest == null) return;
+                          final txt = await CrashChannel.read(latest);
+                          if (!mounted || txt == null) return;
+                          await showDialog<void>(
+                            context: context,
+                            builder: (c) => AlertDialog(
+                              title: Text(latest),
+                              content: SingleChildScrollView(
+                                child: Text(txt,
+                                    style: const TextStyle(
+                                        fontFamily: 'monospace',
+                                        fontSize: 11)),
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.of(c).pop(),
+                                  child: const Text('OK'),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                        child: Text(tr('查看最近一条')),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: OutlinedButton(
+              onPressed: () async {
+                await CrashChannel.clear();
+                setState(() {});
+              },
+              child: Text(tr('清空崩溃记录')),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              tr('JVM 未捕获异常原子落盘 crash/（保留 10）；Dart 层异常同目录；'
+                  '数据文件损坏时自动回退 .prev 快照自愈。'),
               style: const TextStyle(fontSize: 11.5, color: Colors.grey),
             ),
           ),

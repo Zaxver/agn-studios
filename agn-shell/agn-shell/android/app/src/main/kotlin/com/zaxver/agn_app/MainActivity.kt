@@ -27,6 +27,8 @@ class MainActivity : FlutterActivity() {
     private var overlayChannel: OverlayChannel? = null
     // v1.4.34 审计 H3（第四十一批）：悬浮聊天通道
     private var floatingChatChannel: FloatingChatChannel? = null
+    // v1.4.34 审计 I5（第四十二批）：崩溃通道（Dart 上报/查询）
+    private var crashChannel: CrashChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -53,6 +55,9 @@ class MainActivity : FlutterActivity() {
         // v1.4.34 审计 H3（第四十一批）：悬浮聊天通道（拖动+输入+会话切换）
         floatingChatChannel = FloatingChatChannel(this)
         try { floatingChatChannel?.attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
+        // v1.4.34 审计 I5（第四十二批）：崩溃通道（Dart 上报/查询/清空）
+        crashChannel = CrashChannel(this)
+        try { crashChannel?.attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         // v1.4.34 审计 B2/B3/B4/I2/I3（第十九批）：Android 信息通道
         try { AndroidInfoChannel(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         // v1.4.34 审计 I1：外部触发通道（Tasker/Intent/开机广播 → Dart 补交）
