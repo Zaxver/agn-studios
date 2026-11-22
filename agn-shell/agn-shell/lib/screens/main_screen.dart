@@ -24,6 +24,7 @@ import '../services/conversation_png.dart';
 // v1.4.33 P0-2/3/5：统一桥接分发（原生设备通道 / 浏览器 Agent / 既有 system）。
 import '../services/bridge_dispatch.dart' show BridgeDispatcher;
 import '../services/system_channel.dart';
+import '../services/message_queue.dart';
 import 'settings_screen.dart';
 import 'gateway_screen.dart';
 import 'workspace_screen.dart';
@@ -102,6 +103,9 @@ class _MainScreenState extends State<MainScreen> {
   // 工具卡各自独立成块按序渲染，不再互相覆盖、正文不再错位跑上
   final List<Map<String, dynamic>> _streamParts = [];
   bool _backendOnline = false;
+  // v1.4.34 审计 L6（第四十批）：离线消息队列——发送失败/后端离线时入队，
+  // 后端就绪（_onBackendReady）时 FIFO 保序重发（drain）。
+  final MessageQueueService _outbox = MessageQueueService();
   /// v1.4.30 §4.2-21：渲染配置（GET /api/render/config）真正作用到消息正文。
   /// 后端未就绪 / 请求失败时保持默认 RenderConfig()，绝不阻塞首帧（G4）。
   RenderConfig _renderConfig = const RenderConfig();
@@ -530,6 +534,19 @@ class _MainScreenState extends State<MainScreen> {
     }
     // v1.4.30：后端就绪后补拉渲染配置（首次 initState 可能因后端未启动而失败）。
     if (!_renderConfigLoaded) _loadRenderConfig();
+    // v1.4.34 审计 L6：后端就绪 → 离线队列 FIFO 保序重发。
+    _drainOutbox();
+  }
+
+  /// v1.4.34 审计 L6：离线队列重发——离线期间入队的消息按序补发。
+  /// [canSend] 校验双通道（HTTP + WS）在线，避免半恢复状态重发失败；
+  /// 发送走既有 [AgnApi.sendChatText]，失败保留队列待下次恢复。
+  Future<void> _drainOutbox() async {
+    if (_outbox.isEmpty || !_backendOnline) return;
+    final sent = await _outbox.drain();
+    if (sent > 0 && mounted) {
+      setState(() => _genError = null); // 重发成功清错误横幅
+    }
   }
 
   /// v1.4.30 §4.2-21：把后端下发的渲染配置喂给 `RenderConfig.fromMap`
@@ -1196,9 +1213,11 @@ class _MainScreenState extends State<MainScreen> {
     if (!_backendOnline) {
       // v1.2.0：诚实报错——后端没连接就明确说明，不本地模拟
       // v1.4.5：聊天页错误改走底部生成失败红框（_genError），不再用 toast
+      // v1.4.34 审计 L6：离线入队，后端恢复后 FIFO 保序自动重发。
+      _outbox.enqueue(_currentConvId, text);
       final reason = widget.api.embeddedError != null
-          ? tr('内嵌后端启动失败，正在自动重试')
-          : tr('后端未连接，请到「设置 → 后端」检查');
+          ? tr('后端未连接（已加入离线队列），正在自动重试')
+          : tr('后端未连接（已加入离线队列），请到「设置 → 后端」检查');
       setState(() => _genError = reason);
       // 队列有存货但主对话不通 → 暂停，等用户点「继续」
       if (_pendingQueue.isNotEmpty && mounted) {
