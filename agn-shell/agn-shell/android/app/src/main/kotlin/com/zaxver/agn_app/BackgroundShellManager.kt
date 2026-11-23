@@ -95,6 +95,21 @@ object BackgroundShellManager {
         }
     }
 
+    /** v1.4.34 审计 C1 部分（第五十一批）：向 shell 的 stdin 写入一行（交互式会话：repl/持续会话逐行喂入）。 */
+    fun input(id: String, text: String): Map<String, Any> {
+        val s = shells[id] ?: return mapOf("ok" to false, "error" to "未知 shell_id: $id")
+        if (s.finished) return mapOf("ok" to false, "error" to "shell 已结束（exitCode=${s.exitCode ?: -1}）")
+        val p = s.process ?: return mapOf("ok" to false, "error" to "进程不可用")
+        return try {
+            val out = p.outputStream  // Kotlin Process API：outputStream = 子进程 stdin
+            out.write((text + "\n").toByteArray(Charsets.UTF_8))
+            out.flush()
+            mapOf("ok" to true)
+        } catch (e: Exception) {
+            mapOf("ok" to false, "error" to "stdin 写入失败: ${e.message}")
+        }
+    }
+
     /** 读增量输出（自上次游标以来的新字节；返回是否仍在运行）。 */
     fun output(context: Context, id: String, cursor: Long?): Map<String, Any> {
         val s = shells[id] ?: return mapOf("ok" to false, "error" to "未知 shell_id: $id")

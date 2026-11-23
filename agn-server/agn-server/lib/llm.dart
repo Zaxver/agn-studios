@@ -3922,6 +3922,7 @@ String relevantMemories(String? query) {
         // agn/system.bridgeTool（MainActivity.runBridgeTool）执行，
         // 由 BackgroundShellManager 管理进程 + AgnForegroundService 保活。
         'shell_background': 'shell_background',
+        'shell_input': 'shell_input',
         'shell_output': 'shell_output',
         'shell_kill': 'shell_kill',
         // v1.4.34 审计 B12（第四十六批）：圈选识屏——悬浮圈选纯桥接

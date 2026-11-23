@@ -709,6 +709,23 @@ class MainActivity : FlutterActivity() {
                             else "启动失败: ${r["error"]}",
                             r["ok"] == true)
                     }
+                    // v1.4.34 审计 C1 部分（第五十一批）：交互式 stdin 写入
+                    //（shell_background 启动 repl/持续会话后，逐行喂入命令文本）
+                    "shell_input" -> {
+                        val id = args["id"]?.toString() ?: ""
+                        val text = args["text"]?.toString() ?: ""
+                        when {
+                            id.isBlank() -> Pair("缺少 id（shell 会话标识）", false)
+                            text.isBlank() -> Pair("缺少 text（要写入 stdin 的文本）", false)
+                            else -> {
+                                val r = BackgroundShellManager.input(id, text)
+                                Pair(
+                                    if (r["ok"] == true) "已写入 stdin：$text"
+                                    else "写入失败: ${r["error"]}",
+                                    r["ok"] == true)
+                            }
+                        }
+                    }
                     "shell_output" -> {
                         val id = args["id"]?.toString() ?: ""
                         val cursor = (args["cursor"] as? Number)?.toLong()

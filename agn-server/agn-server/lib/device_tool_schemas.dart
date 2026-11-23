@@ -34,6 +34,7 @@ const Set<String> kDeviceToolNames = <String>{
   'send_broadcast',
   // v1.4.34 审计 M3（第四十五批）：后台 Shell 工具族。
   'shell_background',
+  'shell_input',
   'shell_output',
   'shell_kill',
   // v1.4.34 审计 B12（第四十六批）：圈选识屏工具族。
@@ -267,6 +268,17 @@ List<Map<String, dynamic>> deviceToolSchemas() => <Map<String, dynamic>>[
             'workdir': <String, dynamic>{'type': 'string', 'description': '工作目录（可选）'},
           },
           req: <String>['command']),
+      // v1.4.34 审计 C1 部分（第五十一批）：交互式 stdin 写入。
+      _fn('shell_input',
+          '向后台 shell 的 stdin 写入一行文本（自动补换行符），触发命令执行。'
+          '先 shell_background 启动交互式会话（如 sh/python/node repl），'
+          '再逐行 shell_input 喂入命令，shell_output 轮询增量输出——'
+          '由此实现「会话保持 + 交互写入 + 输出轮询」的会话式使用。',
+          <String, dynamic>{
+            'id': <String, dynamic>{'type': 'string', 'description': 'shell_background 返回的 shell_id'},
+            'text': <String, dynamic>{'type': 'string', 'description': '要写入 stdin 的文本（自动补换行）'},
+          },
+          req: <String>['id', 'text']),
       _fn('shell_output',
           '读取后台 shell 的增量输出。cursor 从上次返回值取（首次传 0 或不传）。'
           '返回 running（是否还在跑）/ exit（退出码）/ cursor（下次游标）。',

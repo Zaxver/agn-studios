@@ -64,8 +64,8 @@ void main() {
     final names = schemas.map((s) => s['function']['name']).toList();
     expect(names.toSet().length, names.length,
         reason: 'deviceToolSchemas 内不重复');
-    // shell_ 前缀族恰好 3 个
-    expect(names.where((n) => n.startsWith('shell_')).length, 3);
+    // shell_ 前缀族恰好 4 个（M3 三件套 + C1 部分 shell_input，第五十一批）
+    expect(names.where((n) => n.startsWith('shell_')).length, 4);
     // terminal 是 llm.dart 独立注册的既有同步工具（不走 deviceToolSchemas），
     // shell_ 前缀族与它命名空间天然隔离，不存在冲突
     expect(names.where((n) => n == 'terminal').length, 0,
