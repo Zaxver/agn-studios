@@ -16,14 +16,24 @@ int _count(String haystack, String needle) {
   return n;
 }
 
-/// 从包根目录健壮定位 lib/web_ui_v2.dart（dart test 默认 cwd 即包根）。
-String? _findSource() {
-  final direct = File('lib/web_ui_v2.dart');
-  if (direct.existsSync()) return direct.path;
+/// H1（第五十三批）模块化后：常量分散在 4 个模块文件，逐一返回。
+List<String>? _findModuleSources() {
+  final names = <String>[
+    'lib/web_ui_head.dart',
+    'lib/web_ui_style.dart',
+    'lib/web_ui_body.dart',
+    'lib/web_ui_js.dart',
+  ];
   var dir = Directory.current;
   for (var i = 0; i < 6; i++) {
-    final f = File('${dir.path}/lib/web_ui_v2.dart');
-    if (f.existsSync()) return f.path;
+    final paths = <String>[
+      for (final n in names) '${dir.path}/$n',
+    ];
+    if (paths.every((p) => File(p).existsSync())) {
+      return paths;
+    }
+    // 相对路径直试（cwd 即包根时）
+    if (names.every((n) => File(n).existsSync())) return names;
     dir = dir.parent;
   }
   return null;
@@ -222,23 +232,26 @@ void main() {
   });
 
   test('13. Dart 源中所有 \$ 均已转义（无裸插值陷阱），且无三引号提前闭合', () {
-    final path = _findSource();
-    expect(path, isNotNull, reason: '需从包根目录运行 dart test');
-    final src = File(path!).readAsStringSync();
-    final start = src.indexOf("'''");
-    final end = src.lastIndexOf("'''");
-    expect(start, greaterThanOrEqualTo(0));
-    expect(end, greaterThan(start));
-    final body = src.substring(start + 3, end);
-    var bare = 0;
-    for (var i = 0; i < body.length; i++) {
-      if (body.codeUnitAt(i) == 0x24) {
-        // 美元符号：前一个字符必须是反斜杠（即源码里的 \$ 转义）
-        if (i == 0 || body.codeUnitAt(i - 1) != 0x5C) bare++;
+    // H1（第五十三批）：模块化后常量分散 4 文件，逐一守护同一不变量。
+    final paths = _findModuleSources();
+    expect(paths, isNotNull, reason: '需从包根目录运行 dart test');
+    for (final path in paths!) {
+      final src = File(path).readAsStringSync();
+      final start = src.indexOf("'''");
+      final end = src.lastIndexOf("'''");
+      expect(start, greaterThanOrEqualTo(0), reason: '$path 应含三引号常量');
+      expect(end, greaterThan(start), reason: '$path 三引号应成对');
+      final body = src.substring(start + 3, end);
+      var bare = 0;
+      for (var i = 0; i < body.length; i++) {
+        if (body.codeUnitAt(i) == 0x24) {
+          // 美元符号：前一个字符必须是反斜杠（即源码里的 \$ 转义）
+          if (i == 0 || body.codeUnitAt(i - 1) != 0x5C) bare++;
+        }
       }
+      expect(bare, 0, reason: '$path 三引号体内存在未转义的美元符号');
+      expect(body.contains("'''"), isFalse, reason: '$path 字符串体不得提前闭合');
     }
-    expect(bare, 0, reason: '三引号体内存在未转义的美元符号，dart analyze 会直接报错');
-    expect(body.contains("'''"), isFalse, reason: '字符串体不得含三引号致提前闭合');
   });
 
   test('14. 转义保真：运行时仍含字面美元符号与反斜杠-n（未被吞成真实换行）', () {
