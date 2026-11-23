@@ -16,7 +16,9 @@ import '../widgets/top_toast.dart';
 import '../services/agn_api.dart';
 import '../services/brand.dart';
 import '../services/agn_theme.dart';
+import '../services/code_highlight.dart';
 import '../l10n/app_strings.dart';
+import 'code_viewer_screen.dart';
 
 class _FsItem {
   final String name;
@@ -645,6 +647,21 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   }
 
   Future<void> _openFile(_FsItem it) async {
+    // v1.4.34 审计 C4（第四十八批）：文本/代码文件 → 全屏高亮查看器；
+    // 二进制/未知类型 → 保持原 AlertDialog 只读兜底。
+    if (isPreviewableText(it.name)) {
+      Navigator.push(
+        context,
+        MaterialPageRoute<void>(
+          builder: (_) => CodeViewerScreen(
+            api: widget.api,
+            path: _pathOf(it.name),
+            name: it.name,
+          ),
+        ),
+      );
+      return;
+    }
     String? content;
     try {
       content = await widget.api.fileRead(_pathOf(it.name));
@@ -677,7 +694,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               child: Text(tr('关闭'),
                   style: TextStyle(color: Brand.primary))),
         ],
-      ),
+),
     );
   }
 
