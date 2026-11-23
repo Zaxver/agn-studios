@@ -2620,15 +2620,24 @@ String relevantMemories(String? query) {
         'args': {'type': 'string', 'description': '可选：传给脚本的位置参数（空格分隔）'},
       }, req: ['name']),
       // 审计 2026-11 §三.9 接线：工作流引擎暴露为工具（agent 可编排工具链）。
-      fn('run_workflow', '执行一个多步骤工作流：步骤串行执行，后续步骤可用 '
-          r'${steps.<id>.output} / ${steps.<id>.result.<field>} 引用前序结果，'
-          'when 条件门控（steps.x.success == true 风格），on_fail=stop|continue '
-          '控制失败中断。步骤的 tool 必须是当前可用的工具名。', {
+      fn('run_workflow', '执行一个多步骤工作流。E2（第五十二批）支持 DAG 并行：'
+          'step 可加 depends_on: [id1,id2] 声明依赖（空数组=第一层可与任意步并行；'
+          '不写=隐式依赖前一步，顺序兼容），同层步骤并行执行逐层推进；'
+          'max_concurrent 可限制层内并发（不传=整层并行）。'
+          '后续步骤可用 r' r'${steps.<id>.output} / ${steps.<id>.result.<field>}'
+          ' 引用前序结果；when 条件门控（steps.x.success == true 风格）；'
+          'wf_extract 抽取节点（tool=wf_extract, args={from,field}）不调执行器，'
+          '纯逻辑抽取前序字段；on_fail=stop|continue 控制失败中断。'
+          '步骤的 tool 必须是当前可用的工具名。', {
         'name': {'type': 'string', 'description': '工作流名'},
         'steps': {
           'type': 'array',
-          'description': '步骤列表：[{id, tool, args, when?, }]',
+          'description': '步骤列表：[{id, tool, args, when?, depends_on?}]',
           'items': {'type': 'object'},
+        },
+        'max_concurrent': {
+          'type': 'integer',
+          'description': '层内最大并发（可选；不传=整层并行）'
         },
         'on_fail': {'type': 'string', 'description': 'stop（默认）| continue'},
       }, req: ['name', 'steps']),

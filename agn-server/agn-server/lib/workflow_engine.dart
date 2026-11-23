@@ -12,8 +12,16 @@
 ///   4) 失败策略：`on_fail: stop | continue`（默认 stop）；
 ///   5) 执行记录（runs）落 Store（可查询/重放）。
 ///
+/// v1.4.34 审计 E2 部分（第五十二批）：DAG 并行调度 + wf_extract 抽取节点。
+///   - step 可选 `depends_on: ['id1','id2']` 显式依赖（空数组 = 第一层）；
+///     未声明 → 隐式依赖前一个 step（与既有顺序语义完全兼容，零回归）；
+///   - Kahn 拓扑分层 → 同层并行（Future.wait）→ 逐层推进；
+///   - `max_concurrent`（可选）限制层内并发分批；
+///   - 环 / 未知依赖 / 重复 id：构造阶段如实报错，绝不静默执行；
+///   - `wf_extract` 抽取节点：`{id, tool: 'wf_extract', args: {from, field}}`
+///     纯逻辑节点（不调执行器），抽取前序结果字段供下游 `${steps.x.result.value}` 引用。
+///
 /// 局限（如实标注）：
-///   - 顺序执行（step 串行），非并行 DAG 调度（Rust topo 原语可后续接入）；
 ///   - 无可视化画布 UI（前端后续）；
 ///   - `when` 为极简表达式子集。
 library;
@@ -24,11 +32,14 @@ class WorkflowDef {
   final String name;
   final List<Map<String, dynamic>> steps;
   final String onFail; // stop | continue
+  /// E2（第五十二批）：层内最大并发（null = 不限，全层并行）。
+  final int? maxConcurrent;
   const WorkflowDef({
     required this.id,
     required this.name,
     this.steps = const <Map<String, dynamic>>[],
     this.onFail = 'stop',
+    this.maxConcurrent,
   });
   factory WorkflowDef.fromJson(Map<String, dynamic> j) => WorkflowDef(
         id: (j['id'] ?? '').toString(),
@@ -37,12 +48,14 @@ class WorkflowDef {
             .map((s) => Map<String, dynamic>.from(s as Map))
             .toList(),
         onFail: (j['on_fail'] ?? 'stop').toString(),
+        maxConcurrent: (j['max_concurrent'] as num?)?.toInt(),
       );
   Map<String, dynamic> toJson() => <String, dynamic>{
         'id': id,
         'name': name,
         'steps': steps,
         'on_fail': onFail,
+        if (maxConcurrent != null) 'max_concurrent': maxConcurrent,
       };
 }
 
@@ -104,72 +117,256 @@ typedef WorkflowToolExecutor = Future<Map<String, dynamic>> Function(
 /// - `when` 条件不满足 → 跳过该步（记 skipped，不算失败）；
 /// - 步骤失败且 on_fail=stop → 中断并返回；
 /// - 执行器抛异常一律捕获为 step 失败（绝不冒泡成 5xx）。
+class _DagPlan {
+  final String? error;
+  final List<List<int>> layers;
+  const _DagPlan({this.error, this.layers = const <List<int>>[]});
+}
+
+/// E2（第五十二批）：depends_on -> Kahn 拓扑分层。
+/// - 显式 `depends_on: []`（空数组 = 第一层，可与任意步并行）；
+/// - 未声明 -> 隐式依赖前一个 step（既有顺序语义完全兼容，零回归）；
+/// - 环 / 未知依赖 / 自依赖 / 重复 id：error 如实返回（步骤零执行）。
+_DagPlan _planLayers(List<Map<String, dynamic>> steps) {
+  final n = steps.length;
+  final idx = <String, int>{};
+  for (var i = 0; i < n; i++) {
+    final sid = (steps[i]['id'] ?? '').toString();
+    if (sid.isEmpty) continue; // 空 id：执行层记录失败（兼容既有语义）
+    if (idx.containsKey(sid)) return _DagPlan(error: '重复 step id：$sid');
+    idx[sid] = i;
+  }
+  final deps = List<List<int>>.generate(n, (_) => <int>[]);
+  for (var i = 0; i < n; i++) {
+    final raw = steps[i]['depends_on'];
+    if (raw is List) {
+      final sid = (steps[i]['id'] ?? '').toString();
+      if (sid.isEmpty) {
+        return _DagPlan(error: 'depends_on 声明需要非空 step id（第 ${i + 1} 步缺 id）');
+      }
+      if (raw.isEmpty) continue; // 显式空数组 = 第一层（不隐式依赖前一步）
+      for (final d in raw) {
+        final di = idx[d.toString().trim()];
+        if (di == null) {
+          return _DagPlan(error: '未知依赖：${d.toString()}（step $sid 的 depends_on）');
+        }
+        if (di == i) {
+          return _DagPlan(error: '自依赖：step $sid 不能依赖自己');
+        }
+        deps[i].add(di);
+      }
+    } else if (i > 0) {
+      deps[i].add(i - 1); // 未声明 -> 隐式依赖前一步（顺序兼容）
+    }
+  }
+  // Kahn 分层
+  final indeg = List<int>.generate(n, (i) => deps[i].length);
+  final rdeps = List<List<int>>.generate(n, (_) => <int>[]);
+  for (var i = 0; i < n; i++) {
+    for (final d in deps[i]) {
+      rdeps[d].add(i);
+    }
+  }
+  final done = List<bool>.filled(n, false);
+  final layers = <List<int>>[];
+  var processed = 0;
+  while (processed < n) {
+    final layer = <int>[
+      for (var i = 0; i < n; i++)
+        if (!done[i] && indeg[i] == 0) i
+    ];
+    if (layer.isEmpty) {
+      final rest = <String>[
+        for (var i = 0; i < n; i++)
+          if (!done[i]) (steps[i]['id'] ?? '').toString()
+      ];
+      return _DagPlan(error: '检测到依赖环（涉及：${rest.join('、')}）');
+    }
+    layers.add(layer);
+    for (final i in layer) {
+      done[i] = true;
+      processed++;
+    }
+    for (final i in layer) {
+      for (final j in rdeps[i]) {
+        indeg[j]--;
+      }
+    }
+  }
+  return _DagPlan(layers: layers);
+}
+
+class _StepOut {
+  final WorkflowStepResult step;
+  final String sid; // outputs 键（空 = 不写 outputs）
+  final Map<String, dynamic>? out;
+  const _StepOut(this.step, this.sid, this.out);
+}
+
+/// 单步执行（含 when 门控 / 占位符 / wf_extract / 异常捕获）。
+Future<_StepOut> _execStep(
+    Map<String, dynamic> step,
+    Map<String, Map<String, dynamic>> outputs,
+    Map<String, dynamic> context,
+    WorkflowToolExecutor executor) async {
+  final stepId = (step['id'] ?? '').toString();
+  if (stepId.isEmpty) {
+    return _StepOut(
+        WorkflowStepResult(
+            stepId: '',
+            success: false,
+            result: const <String, dynamic>{},
+            error: 'step 缺少 id'),
+        '',
+        null);
+  }
+  final when = (step['when'] ?? '').toString();
+  if (when.isNotEmpty && !_evalWhen(when, outputs)) {
+    return _StepOut(
+        WorkflowStepResult(
+            stepId: stepId,
+            success: true,
+            result: const <String, dynamic>{'skipped': true}),
+        stepId,
+        null);
+  }
+  var args = Map<String, dynamic>.from(
+      (step['args'] as Map?) ?? const <String, dynamic>{});
+  args = _interpolate(args, outputs, context);
+  final tool = (step['tool'] ?? '').toString();
+  // E2（第五十二批）：wf_extract 抽取节点——纯逻辑，不调执行器。
+  if (tool == 'wf_extract') {
+    final from = (args['from'] ?? '').toString().trim();
+    final field = (args['field'] ?? '').toString().trim();
+    if (from.isEmpty || field.isEmpty) {
+      return _StepOut(
+          WorkflowStepResult(
+              stepId: stepId,
+              success: false,
+              result: const <String, dynamic>{},
+              error: 'wf_extract 缺少 from / field'),
+          stepId,
+          null);
+    }
+    final src = outputs[from];
+    if (src == null) {
+      return _StepOut(
+          WorkflowStepResult(
+              stepId: stepId,
+              success: false,
+              result: const <String, dynamic>{},
+              error: 'wf_extract 来源不存在：$from（未执行或被跳过）'),
+          stepId,
+          null);
+    }
+    final value = (src[field] ?? '').toString();
+    final out = <String, dynamic>{
+      'success': true,
+      'value': value,
+      'output': value,
+    };
+    return _StepOut(
+        WorkflowStepResult(stepId: stepId, success: true, result: out),
+        stepId,
+        out);
+  }
+  final s0 = DateTime.now();
+  try {
+    final result = await executor(tool, args);
+    final ok = result['success'] != false;
+    return _StepOut(
+        WorkflowStepResult(
+            stepId: stepId,
+            success: ok,
+            result: result,
+            durMs: DateTime.now().difference(s0).inMilliseconds),
+        stepId,
+        Map<String, dynamic>.from(result));
+  } catch (e) {
+    return _StepOut(
+        WorkflowStepResult(
+            stepId: stepId,
+            success: false,
+            result: const <String, dynamic>{},
+            error: '执行器异常: $e',
+            durMs: DateTime.now().difference(s0).inMilliseconds),
+        stepId,
+        null);
+  }
+}
+
+/// 执行一轮工作流（E2：DAG 分层并行调度）。
+///
+/// - `depends_on` 显式声明依赖：同层步骤并行（Future.wait），
+///   逐层推进；未声明 = 隐式依赖前一步（顺序语义完全兼容）；
+/// - `max_concurrent` 限制层内并发分批（null = 整层一次并行）；
+/// - 后续步骤 args 中的 `\${steps.<id>.output}` 与
+///   `\${steps.<id>.result.<field>}` 占位符替换为前序结果；
+/// - `when` 条件不满足 -> 跳过该步（记 skipped，不算失败）；
+/// - 步骤失败且 on_fail=stop -> 中断（同批已启动步骤结果诚实保留，
+///   后续层不执行）；
+/// - 执行器抛异常一律捕获为 step 失败（绝不冒泡成 5xx）。
 Future<WorkflowRunResult> runWorkflow(
   WorkflowDef def,
   WorkflowToolExecutor executor, {
   Map<String, dynamic> context = const <String, dynamic>{},
 }) async {
   final t0 = DateTime.now();
-  final steps = <WorkflowStepResult>[];
-  final outputs = <String, Map<String, dynamic>>{};
-  for (final step in def.steps) {
-    final stepId = (step['id'] ?? '').toString();
-    if (stepId.isEmpty) {
-      steps.add(WorkflowStepResult(
+  final plan = _planLayers(def.steps);
+  if (plan.error != null) {
+    // 构造失败（环/未知依赖/重复 id）：步骤零执行，如实报错。
+    return WorkflowRunResult(
+      workflowId: def.id,
+      ok: false,
+      stoppedAt: '',
+      steps: [
+        WorkflowStepResult(
           stepId: '',
           success: false,
           result: const <String, dynamic>{},
-          error: 'step 缺少 id'));
-      if (def.onFail == 'stop') {
-        return _finish(def.id, false, stepId, steps, t0);
+          error: plan.error,
+        ),
+      ],
+      totalMs: DateTime.now().difference(t0).inMilliseconds,
+    );
+  }
+  final n = def.steps.length;
+  final slots = List<WorkflowStepResult?>.filled(n, null);
+  final outputs = <String, Map<String, dynamic>>{};
+  var stopped = false;
+  var stoppedAt = '';
+  for (final layer in plan.layers) {
+    if (stopped) break;
+    final batches = <List<int>>[];
+    final mc = def.maxConcurrent;
+    if (mc == null || mc < 1) {
+      batches.add(layer);
+    } else {
+      for (var i = 0; i < layer.length; i += mc) {
+        batches.add(layer.sublist(
+            i, (i + mc).clamp(0, layer.length)));
       }
-      continue;
     }
-    // when 门控（未配置 = 无条件执行）
-    final when = (step['when'] ?? '').toString();
-    if (when.isNotEmpty && !_evalWhen(when, outputs)) {
-      steps.add(WorkflowStepResult(
-        stepId: stepId,
-        success: true,
-        result: const <String, dynamic>{'skipped': true},
-      ));
-      continue;
-    }
-    // 占位符替换
-    var args = Map<String, dynamic>.from(
-        (step['args'] as Map?) ?? const <String, dynamic>{});
-    args = _interpolate(args, outputs, context);
-    final tool = (step['tool'] ?? '').toString();
-    final s0 = DateTime.now();
-    try {
-      final result = await executor(tool, args);
-      final ok = result['success'] != false;
-      outputs[stepId] = Map<String, dynamic>.from(result);
-      steps.add(WorkflowStepResult(
-        stepId: stepId,
-        success: ok,
-        result: result,
-        durMs: DateTime.now().difference(s0).inMilliseconds,
-      ));
-      if (!ok && def.onFail == 'stop') {
-        return _finish(def.id, false, stepId, steps, t0);
+    for (final batch in batches) {
+      if (stopped) break;
+      final rs = await Future.wait(
+          batch.map((i) => _execStep(def.steps[i], outputs, context, executor)));
+      for (var k = 0; k < batch.length; k++) {
+        slots[batch[k]] = rs[k].step;
+        if (rs[k].out != null) outputs[rs[k].sid] = rs[k].out!;
       }
-    } catch (e) {
-      steps.add(WorkflowStepResult(
-        stepId: stepId,
-        success: false,
-        result: const <String, dynamic>{},
-        error: '执行器异常: $e',
-        durMs: DateTime.now().difference(s0).inMilliseconds,
-      ));
-      if (def.onFail == 'stop') {
-        return _finish(def.id, false, stepId, steps, t0);
+      for (var k = 0; k < batch.length; k++) {
+        if (!rs[k].step.success && def.onFail == 'stop') {
+          stopped = true;
+          stoppedAt = rs[k].step.stepId;
+          break;
+        }
       }
     }
   }
-  return _finish(def.id, true, '', steps, t0);
+  final steps = slots.whereType<WorkflowStepResult>().toList();
+  return _finish(def.id, !stopped, stoppedAt, steps, t0);
 }
-
 WorkflowRunResult _finish(String id, bool ok, String stoppedAt,
     List<WorkflowStepResult> steps, DateTime t0) {
   // 语义修正：全部执行完成 ok=true；中途停止 ok=false。
