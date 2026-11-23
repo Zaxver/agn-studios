@@ -18,6 +18,7 @@ import 'package:crypto/crypto.dart';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import '../services/userscript_match.dart';
 import '../services/agn_api.dart';
 // v1.4.33 P0-5：页面动作经 /api/browser/* 校验，并注册进 Agent 工具链。
 import '../services/browser_action_executor.dart';
@@ -276,6 +277,9 @@ class _BrowserAgentScreenState extends State<BrowserAgentScreen> {
           _wvc.runJavaScriptReturningResult('document.title').then((r) {
             setState(() => _pageTitle = r.toString());
           }).catchError((_) {});
+          // v1.4.34 审计 B11（第五十四批）：Userscript 自动注入。
+          // 后端拉取启用脚本 → 前端 @match 匹配 → WebView 注入。
+          _injectUserscripts(url);
         },
       ));
 
@@ -322,6 +326,27 @@ class _BrowserAgentScreenState extends State<BrowserAgentScreen> {
     return r;
   }
 
+  /// B11（第五十四批）：拉取启用脚本 → @match 匹配 → 注入。
+  /// 失败静默（后端未启动/网络断开不阻断浏览），绝不伪造注入结果。
+  Future<void> _injectUserscripts(String url) async {
+    try {
+      final r = await widget.api.httpRaw('GET', '/api/userscripts');
+      if (r is! Map<String, dynamic> || r['ok'] != true) return;
+      final scripts = (r['userscripts'] as List? ?? const [])
+          .whereType<Map>()
+          .map((s) => Map<String, dynamic>.from(s))
+          .toList();
+      for (final s in scripts) {
+        if (s['enabled'] == false) continue;
+        if (!userscriptMatches(s, url)) continue;
+        final code = (s['code'] ?? '').toString();
+        if (code.isEmpty) continue;
+        await _wvc.runJavaScript(code);
+      }
+    } catch (_) {
+      // 后端不可达：跳过注入（不影响页面本身浏览）。
+    }
+  }
   Future<void> _navigate() async {
     final url = _urlCtrl.text.trim();
     if (url.isEmpty) return;

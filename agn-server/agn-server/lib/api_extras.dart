@@ -37,6 +37,7 @@ import 'message_index.dart';
 import 'model_registry.dart';
 import 'provider_spec.dart';
 import 'store.dart';
+import 'userscripts.dart';
 import 'tool_permissions.dart';
 
 class ApiExtras {
@@ -86,6 +87,12 @@ class ApiExtras {
     root.get('/api/workflows/<id>', _getWorkflow);
     root.delete('/api/workflows/<id>', _deleteWorkflow);
     root.post('/api/workflows/<id>/run', _runStoredWorkflow);
+    // v1.4.34 审计 B11（第五十四批）：Userscript 用户脚本 CRUD。
+    root.get('/api/userscripts', _listUserscripts);
+    root.post('/api/userscripts', _installUserscript);
+    root.get('/api/userscripts/<name>', _getUserscript);
+    root.delete('/api/userscripts/<name>', _deleteUserscript);
+    root.post('/api/userscripts/<name>/toggle', _toggleUserscript);
     // v1.4.34 审计 L6：消息队列——离线排队发送/恢复（上游同款实现）。
     // 前端发送失败（断网/Key 失效）时入队，网络恢复后手动/自动 dispatch。
     root.post('/api/chat/queue', _enqueueMessage);
@@ -1071,6 +1078,57 @@ class ApiExtras {
     return _json({'ok': true, 'removed': removed});
   }
 
+  // ================= v1.4.34 审计 B11：Userscript CRUD =================
+  Future<Response> _listUserscripts(Request req) async {
+    // 列表不回传 code 全文（省流量；详情/注入走单查）。
+    final rows = <Map<String, dynamic>>[
+      for (final s in store.userscripts)
+        <String, dynamic>{
+          ...s,
+          'code': null,
+        }
+    ];
+    return _json({
+      'ok': true,
+      'count': rows.length,
+      'userscripts': rows,
+    });
+  }
+  Future<Response> _installUserscript(Request req) async {
+    final body = await _body(req);
+    final code = (body['code'] ?? '').toString();
+    if (code.isEmpty) {
+      return _json({'error': 'code is required'}, 400);
+    }
+    final r = installUserscript(store.userscripts, code);
+    if (r['ok'] == true) {
+      store.markDirty();
+    }
+    return _json(r, r['ok'] == true ? 200 : 400);
+  }
+  Future<Response> _getUserscript(Request req, String name) async {
+    final s = store.userscripts
+        .where((s) => (s['name'] ?? '') == name)
+        .firstOrNull;
+    if (s == null) return _json({'error': 'userscript not found: $name'}, 404);
+    return _json({'ok': true, 'userscript': s});
+  }
+  Future<Response> _deleteUserscript(Request req, String name) async {
+    final before = store.userscripts.length;
+    store.userscripts.removeWhere((s) => (s['name'] ?? '') == name);
+    final removed = store.userscripts.length < before;
+    if (removed) store.markDirty();
+    return _json({'ok': true, 'removed': removed});
+  }
+  Future<Response> _toggleUserscript(Request req, String name) async {
+    final s = store.userscripts
+        .where((s) => (s['name'] ?? '') == name)
+        .firstOrNull;
+    if (s == null) return _json({'error': 'userscript not found: $name'}, 404);
+    s['enabled'] = s['enabled'] != true; // 单次真翻转（null/缺省=启用 → 停用）
+    store.markDirty();
+    return _json({'ok': true, 'name': name, 'enabled': s['enabled']});
+  }
   Future<Response> _runStoredWorkflow(Request req, String id) async {
     final wf = store.workflows
         .where((w) => (w['id'] ?? '') == id)

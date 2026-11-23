@@ -59,6 +59,8 @@ class Store {
   /// {id, name, steps: [{id, tool, args, when}], on_fail}）。
   /// 引擎不改造（执行时从集合读入 WorkflowDef 即可）。
   List<Map<String, dynamic>> workflows = [];
+  /// v1.4.34 审计 B11（第五十四批）：Userscript 用户脚本（元数据 + code）。
+  List<Map<String, dynamic>> userscripts = [];
   /// v1.4.0：IP 限流状态（prov → 解除时间戳 ms）。检测到按 IP 限流时，
   /// 该提供商所有 Key 自动冷却到解除时间，期间不发请求。
   final Map<String, int> ipLimitedUntil = {};
@@ -253,6 +255,8 @@ class Store {
         .cast<Map<String, dynamic>>();
     workflows = ((j['workflows'] as List?) ?? const [])
         .cast<Map<String, dynamic>>();
+    userscripts = ((j['userscripts'] as List?) ?? const [])
+        .cast<Map<String, dynamic>>();
     recycled = (j['recycled'] ?? 0) as int;
     stats = (j['stats'] ?? stats) as Map<String, dynamic>;
     usageLog
@@ -367,6 +371,7 @@ class Store {
         'injects': injects,
         'message_favorites': messageFavorites,
         'workflows': workflows,
+        'userscripts': userscripts,
         'recycled': recycled,
         'stats': stats,
         'usage_log': usageLog,
