@@ -245,6 +245,29 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun runSuCommand(cmd: String): String? = try {
+        // v1.4.34 审计 B7（第四十九批）：三级执行链——Shizuku binder 优先
+        // （已授权时设备工具无需 root），su 次之，全失败返回 null。
+        runViaShizuku(cmd) ?: runViaSu(cmd)
+    } catch (e: Exception) {
+        null
+    }
+    /// v1.4.34 审计 B7：Shizuku binder 通道执行（adb shell 级别，无需 root）。
+    /// 未授权/未运行时返回 null（回退 su）。
+    private fun runViaShizuku(cmd: String): String? = try {
+        if (!Shizuku.pingBinder() ||
+            Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED
+        ) null
+        else {
+            val process = Shizuku.newProcess(arrayOf("sh", "-c", cmd), null, null)
+            val out = process.inputStream.bufferedReader().readText()
+            process.waitFor()
+            out.ifBlank { null }
+        }
+    } catch (e: Exception) {
+        null
+    }
+    /// v1.4.34 审计 B7：传统 su 路径（root 设备）。
+    private fun runViaSu(cmd: String): String? = try {
         val process = ProcessBuilder("su", "-c", cmd)
             .redirectErrorStream(true)
             .start()
