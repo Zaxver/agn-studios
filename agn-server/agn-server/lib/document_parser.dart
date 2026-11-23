@@ -99,6 +99,12 @@ ParsedDocument parseDocument(String name, List<int> bytes,
         raw = _parseOdt(bytes);
         break;
       case 'pdf':
+        // v1.4.34 审计 G3（第五十批）：加密 PDF 检测——/Encrypt 字典存在时
+        // 如实说明（本层不做 RC4/AES 解密，绝不输出误导文本）。
+        final encNote = _pdfEncryptCheck(bytes);
+        if (encNote != null) {
+          return ParsedDocument(name: name, format: fmt, error: encNote);
+        }
         final extracted = _pdfExtract(bytes);
         final probe = _normalize(extracted);
         if (probe.isEmpty || !_looksReadable(probe)) {
@@ -318,10 +324,19 @@ String _parseOdt(List<int> bytes) {
 /// 纯 dart:io ZLibDecoder 即可解（不引第三方依赖）。
 String _pdfExtract(List<int> bytes) {
   final streams = _pdfDecodedStreams(bytes);
+  // v1.4.34 审计 G3（第五十批）：全文 ToUnicode CMap 映射表（含未压缩
+  // CMap 与 FlateDecode 解压后的流；缺表时空 map → hex 串 latin1 兜底）。
+  final cidMap = _pdfToUnicodeMap(String.fromCharCodes(bytes));
+  for (final stream in streams) {
+    cidMap.addAll(_pdfToUnicodeMap(stream));
+  }
   final sb = StringBuffer();
   for (final stream in streams) {
     final text = _pdfTextFromContentStream(stream);
     if (text.isNotEmpty) sb.writeln(text);
+    // G3：hex 串形态（CID 字体）——括号路径抽不到时补充。
+    final g3 = _pdfTextFromContentStreamG3(stream, cidMap);
+    if (g3.isNotEmpty) sb.writeln(g3);
   }
   if (sb.isNotEmpty) return sb.toString();
   // 兜底：内容流没抽到字（如未压缩、或对象流里混排）→ 原全文扫描路径。
@@ -443,4 +458,137 @@ String _pdfUnescape(String s) {
     }
   }
   return sb.toString();
+}
+
+// ────────────────────────────────────────────────────────────
+// v1.4.34 审计 G3（第五十批）：PDF 深度解析增强（加密检测 + CID/ToUnicode）。
+// 移植 RikkaHub PdfParser 思路到纯 Dart：
+//  1) /Encrypt 字典检测 → 如实报「加密 PDF 需密码」
+//  2) ToUnicode CMap（beginbfchar/beginbfrange）→ cid→unicode 映射表
+//  3) <hex> Tj / <hex> TJ 十六进制串提取（CID 字体常见形态，
+//     现有正则只认 (...) 括号串——hex 串完全漏抽）
+//  4) CID 双字节序列 → 经映射表还原 Unicode；缺映射时 latin1 兜底
+// ────────────────────────────────────────────────────────────
+
+/// 加密 PDF 检测：trailer 中 /Encrypt 字典存在即报加密。
+/// 返回 null = 未加密；返回字符串 = 错误说明（本层不做 RC4/AES 解密）。
+String? _pdfEncryptCheck(List<int> bytes) {
+  // 只扫文件尾部 trailer 区（加密字典引用在 trailer，不在头部，
+  // 但部分生成器也放 catalog 附近——扫全文 latin1 一次即可，代价低）。
+  final s = String.fromCharCodes(bytes);
+  if (!s.contains('/Encrypt')) return null;
+  // /Encrypt 后跟对象引用（如 /Encrypt 123 0 R）或直接内联字典——
+  // 有引用即视为加密文档。
+  final m = RegExp(r'/Encrypt\s+\d+\s+\d+\s+R').firstMatch(s);
+  if (m == null) return null;
+  return 'PDF 已加密（RC4/AES）：本工具暂不支持加密 PDF 解密。'
+      '出路：① 用工具去除密码后重新上传；② 用视觉模型 OCR（ocr_image）截图识别。';
+}
+
+/// 解析 PDF 全部 ToUnicode CMap，合并成一张 cid→unicode 映射表。
+/// beginbfchar：单值映射 <src> <dst>
+/// beginbfrange：区间映射 <lo> <hi> <dstStart>（或 <lo> <hi> [<d1> <d2>...]）
+Map<int, String> _pdfToUnicodeMap(String doc) {
+  final map = <int, String>{};
+  // bfchar 段
+  final bfcharRe = RegExp(r'beginbfchar(.*?)endbfchar', dotAll: true);
+  final pairRe = RegExp(r'<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>');
+  for (final seg in bfcharRe.allMatches(doc)) {
+    for (final m in pairRe.allMatches(seg.group(1)!)) {
+      final src = int.parse(m.group(1)!, radix: 16);
+      final dstHex = m.group(2)!;
+      // dst 为 UTF-16BE 序列（2/4 字节常见）
+      map[src] = _utf16beFromHex(dstHex);
+    }
+  }
+  // bfrange 段（lo..hi → dst 起始 + 递增）
+  final bfrangeRe = RegExp(r'beginbfrange(.*?)endbfrange', dotAll: true);
+  final rangeRe =
+      RegExp(r'<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>');
+  for (final seg in bfrangeRe.allMatches(doc)) {
+    for (final m in rangeRe.allMatches(seg.group(1)!)) {
+      final lo = int.parse(m.group(1)!, radix: 16);
+      final hi = int.parse(m.group(2)!, radix: 16);
+      var dst = int.parse(m.group(3)!, radix: 16);
+      // 防爆表：区间超宽（生成器异常）时钳制
+      if (hi - lo > 0xFFFF) continue;
+      for (var c = lo; c <= hi; c++) {
+        map[c] = String.fromCharCode(dst);
+        dst++;
+      }
+    }
+  }
+  return map;
+}
+
+/// hex 串（2n 个 hex 字符）→ UTF-16BE 解码字符串。
+String _utf16beFromHex(String hex) {
+  final b = <int>[];
+  for (var i = 0; i + 1 < hex.length; i += 2) {
+    b.add(int.parse(hex.substring(i, i + 2), radix: 16));
+  }
+  return String.fromCharCodes(_utf16beDecode(b));
+}
+
+/// UTF-16BE 字节序列 → code units（代理对合并）。
+List<int> _utf16beDecode(List<int> bytes) {
+  final out = <int>[];
+  for (var i = 0; i + 1 < bytes.length; i += 2) {
+    final u = bytes[i] << 8 | bytes[i + 1];
+    // 高代理 D800-DBFF 后跟低代理 DC00-DFFF → 合并
+    if (u >= 0xD800 && u <= 0xDBFF &&
+        i + 3 < bytes.length) {
+      final lo = bytes[i + 2] << 8 | bytes[i + 3];
+      if (lo >= 0xDC00 && lo <= 0xDFFF) {
+        out.add(0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00));
+        i += 2;
+        continue;
+      }
+    }
+    out.add(u);
+  }
+  return out;
+}
+
+/// CID hex 串 → Unicode 文本（经 cidMap 映射；缺映射 latin1 兜底）。
+String _cidFromHex(String hex, Map<int, String> cidMap) {
+  final out = StringBuffer();
+  for (var i = 0; i + 1 < hex.length; i += 4) {
+    final cidHex = hex.substring(i, i + 4);
+    final cid = int.tryParse(cidHex, radix: 16);
+    if (cid == null) continue;
+    out.write(cidMap[cid] ??
+        (cid < 256 ? String.fromCharCode(cid) : '\uFFFD'));
+  }
+  return out.toString();
+}
+
+/// G3 增强：内容流文本提取（hex 串 + ToUnicode 映射）。
+/// 在既有 BT..ET/Tj/TJ 路径上补 CID hex 形态。
+String _pdfTextFromContentStreamG3(String s, Map<int, String> cidMap) {
+  final sb = StringBuffer();
+  // <hex> Tj 与 [<hex> ...] TJ 形态（CID 字体用，现有正则漏抽）
+  final hexTjRe = RegExp(r'<([0-9a-fA-F\s]+)>\s*Tj');
+  final hexTJRe = RegExp(r'\[(.*?)\]\s*TJ', dotAll: true);
+  final hexInArrRe = RegExp(r'<([0-9a-fA-F\s]+)>');
+  var hexFound = false;
+  for (final m in hexTjRe.allMatches(s)) {
+    final t = _cidFromHex(m.group(1)!.replaceAll(RegExp(r'\s'), ''), cidMap);
+    if (t.isNotEmpty) {
+      sb.writeln(t);
+      hexFound = true;
+    }
+  }
+  for (final m in hexTJRe.allMatches(s)) {
+    final buf = StringBuffer();
+    for (final h in hexInArrRe.allMatches(m.group(1)!)) {
+      buf.write(_cidFromHex(
+          h.group(1)!.replaceAll(RegExp(r'\s'), ''), cidMap));
+    }
+    if (buf.isNotEmpty) {
+      sb.writeln(buf.toString());
+      hexFound = true;
+    }
+  }
+  return hexFound ? sb.toString() : '';
 }
