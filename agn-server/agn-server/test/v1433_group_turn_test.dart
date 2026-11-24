@@ -5,6 +5,7 @@
 // → 写回该成员独立 history；未注入 LlmService / generate:false / 上游失败
 // 一律如实降级为「仅调度」，绝不伪造 AI 发言。
 import 'dart:convert';
+import 'package:agn_server/version.dart' show agnSoftwareVersion;
 import 'dart:io';
 
 import 'package:agn_server/api_v1430.dart';
@@ -260,7 +261,7 @@ void main() {
       expect(j['upstream_called'], false);
       expect(j['reason'], contains('未注入'));
       // 旧字段全部保留
-      expect(j['version'], '1.4.33');
+      expect(j['version'], agnSoftwareVersion);
       expect(j['policy'], 'roundRobin');
       expect(j['mentions'], isA<List>());
     });

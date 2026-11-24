@@ -3,6 +3,7 @@
 // 任务表并发上限 / 状态机 / 取消 / 幂等 / summary 计数 / 可注入 now 的超时清理 /
 // tagEvent 不覆盖语义。零新 pub 依赖。
 import 'dart:async';
+import 'package:agn_server/version.dart' show agnSoftwareVersion;
 
 import 'package:agn_server/llm_context.dart';
 import 'package:agn_server/parallel_chat.dart';
@@ -269,7 +270,7 @@ void main() {
       expect(s['cancelling'], 0);
       expect(s['done'], 0);
       expect(s['failed'], 0);
-      expect(s['version'], '1.4.33');
+      expect(s['version'], agnSoftwareVersion);
       expect(s['tasks'], isEmpty);
     });
 
@@ -485,7 +486,7 @@ void main() {
       expect(s['done'], 1);
       expect(s['failed'], 1);
       expect(s['max_concurrent'], 8);
-      expect(s['version'], '1.4.33');
+      expect(s['version'], agnSoftwareVersion);
     });
 
     test('39 summary.tasks 是 toJson 列表（长度=total）', () {

@@ -30,6 +30,7 @@ import 'account_auth.dart'
         kChatGptScopes;
 // v1.4.34 审计 A1：OAuthTokenExchange（ChatGPT code 换 token 真交换）。
 import 'oauth_exchange.dart' show OAuthTokenExchange;
+import 'oauth_token_vault.dart' show oauthTokenVault;
 import 'account_workspace.dart'
     show
         OAuthAccountRegistry,
@@ -68,7 +69,10 @@ class ApiV1431 {
   final LlmService? llm;
   final OAuthAccountRegistry _oauth = OAuthAccountRegistry();
   // v1.4.34 审计 A1：token 交换（ChatGPT code 换 token）+ Grok 设备码流程。
-  final OAuthTokenExchange _tokenExchange = OAuthTokenExchange();
+  // v3 报告 B1 修复：v1.4.31 构造时未注入 vault（对比 api_v1432.dart:28 已注入）
+  // → 换到的 token 只回 JSON 不落 oauthTokenVault，llm.dart _effectiveApiKey
+  // 拿不到 token，官方账号直连整体断链。此处补注入对齐 v1432。
+  final OAuthTokenExchange _tokenExchange = OAuthTokenExchange(vault: oauthTokenVault);
   final GrokDeviceFlowService _grokDevice = GrokDeviceFlowService();
   final SshWorkspaceRegistry _ssh = SshWorkspaceRegistry();
 

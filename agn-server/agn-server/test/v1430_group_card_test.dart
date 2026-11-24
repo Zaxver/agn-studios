@@ -1,6 +1,7 @@
 // v1.4.30 · P2 A-8 多角色群聊 / @ 交互 / 独立历史 + P2 A-9 角色卡生成
 // 纯逻辑层离线回归：不联网、不读写真实 data/、不伪造 AI 生成内容。
 import 'dart:convert' show jsonEncode;
+import 'package:agn_server/version.dart' show agnSoftwareVersion;
 
 import 'package:agn_server/card_generator.dart';
 import 'package:agn_server/group_chat.dart';
@@ -321,7 +322,7 @@ void main() {
       final s = reg.summary();
       expect(s['ok'], isTrue);
       expect(s['total'], 2);
-      expect(s['version'], '1.4.33');
+      expect(s['version'], agnSoftwareVersion);
       expect(s['rooms'], isA<List>());
       expect(s['rooms'] as List, hasLength(2));
     });
@@ -357,7 +358,7 @@ void main() {
       final p = buildCardGenPrompt('一只会写诗的猫');
       expect(p.keys.toSet(),
           equals(<String>{'system', 'user', 'schema', 'version'}));
-      expect(p['version'], '1.4.33');
+      expect(p['version'], agnSoftwareVersion);
       expect(p['system'], isA<String>());
       expect(p['user'], isA<String>());
       expect(p['schema'], isA<Map>());
@@ -390,12 +391,12 @@ void main() {
       expect(en['system'] as String, contains('You are'));
       expect(zh['system'] as String, isNot(contains('You are')));
       expect(en['user'] as String, contains('Generate a character card'));
-      expect(en['version'], '1.4.33');
+      expect(en['version'], agnSoftwareVersion);
     });
 
     test('空 idea 不报错', () {
       final p = buildCardGenPrompt('');
-      expect(p['version'], '1.4.33');
+      expect(p['version'], agnSoftwareVersion);
       expect(p['user'], isA<String>());
     });
 

@@ -363,6 +363,42 @@ class LlmService {
     return k;
   }
 
+  /// v3 报告 §7.3：OAuth 401 被动刷新（主循环调用）——vault 有 refresh token
+  /// 时真刷新一次，成功 true / 失败 false（失败走 _coolKey 冷却路径）。
+  Future<bool> _refreshVaultToken(String provider) async {
+    final p = provider.trim();
+    if (p.isEmpty) return false;
+    final vault = oauthTokenVault;
+    if (!vault.canRefresh(p)) return false;
+    final params = vault.refreshParams(p);
+    if (params == null) return false;
+    try {
+      final exchange = _oauthExchange ?? OAuthTokenExchange(vault: vault);
+      final r = await exchange.refresh(
+        tokenEndpoint: (params['token_endpoint'] ?? '').toString(),
+        clientId: (params['client_id'] ?? '').toString(),
+        refreshToken: (params['refresh_token'] ?? '').toString(),
+        clientSecret: params['client_secret']?.toString(),
+        provider: p,
+      );
+      if (r['ok'] != true) {
+        store.log('warn', 'llm',
+            'OAuth 401 被动刷新失败（${r['code'] ?? 'unknown'}）');
+        return false;
+      }
+      store.log('info', 'llm', 'OAuth 401 被动刷新成功，重试请求');
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// v3 修复批（第五十五批）：测试可见包装——验证 401 被动刷新的
+  /// 「无凭据如实 false」语义（真实刷新路径由 mock HTTP 集成覆盖）。
+  /// 测试可见包装（等价 @visibleForTesting 语义，纯注释避免新增依赖）
+  Future<bool> refreshVaultTokenForTest(String provider) =>
+      _refreshVaultToken(provider);
+
   /// v1.4.33 P0-4：OAuth 账号闭环——取本次上游请求实际使用的明文凭据。
   ///
   /// 优先级：vault 中未过期的 active token > 过期时真 refresh > Key 池 fallback。
@@ -1372,6 +1408,28 @@ String relevantMemories(String? query) {
         return;
       } catch (e) {
         lastErr = e;
+        // v3 报告 §7.3：401 自动刷新接线（withChatGptAuthRetry 被动重试语义
+        // 的主循环版）——OAuth 虚拟 Key（kid 以 oauth: 开头）遇 401 时，
+        // 先主动刷新 vault token 再原地重试一次（不消耗 Key 轮换额度）；
+        // 刷新失败才走 _coolKey 冷却。明文 token 只在 vault/请求头流转，
+        // 绝不进日志/事件/REST。
+        final s401 = e.toString();
+        if (key['kid'] is String &&
+            (key['kid'] as String).startsWith('oauth:') &&
+            (s401.contains('HTTP 401') || s401.contains('401'))) {
+          final prov401 = (key['kid'] as String).substring(6);
+          final fresh = await _refreshVaultToken(prov401);
+          if (fresh == true) {
+            totalRetries++;
+            attempt--; // 刷新成功重试不消耗 Key 轮换额度
+            onEvent({
+              'type': 'status',
+              'state': 'retrying',
+              'message': 'OAuth token 已刷新，重试中（已重试 $totalRetries 次）',
+            });
+            continue;
+          }
+        }
         // v1.4.17：失败异常携带的已生成内容累积（各轮追加，与前端显示一致）
         if (e is _UpstreamError) {
           if (e.thinking != null && e.thinking!.isNotEmpty) {

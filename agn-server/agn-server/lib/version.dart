@@ -7,4 +7,4 @@
 ///
 /// 修复：全部收敛为本常量（单一真源，改动版本时只改这里），
 /// 消除「日志/监控显示错误版本」的误导。
-const String agnSoftwareVersion = '1.4.33';
+const String agnSoftwareVersion = '1.4.34';
