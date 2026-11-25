@@ -20,26 +20,28 @@ library;
 
 import 'dart:convert';
 
-/// 图表类型白名单：bar（条形对比）/ pie（占比）/ line（折线趋势）。
-const List<String> kChartTypes = <String>['bar', 'pie', 'line'];
+/// 图表类型白名单：bar（条形对比）/ pie（占比）/ line（折线趋势）/
+/// scatter（散点，v3 报告 §二-5）。
+const List<String> kChartTypes = <String>['bar', 'pie', 'line', 'scatter'];
 
 /// 默认数据点上限：超出的点截断并如实标注（避免超长 fenced 块撑爆上下文）。
 const int kMaxChartPoints = 200;
 
 /// 单个数据点：label 为展示名，value 为非 NaN 的有限数值。
+/// v3 报告 §二-5：可选 x（scatter 的横轴数值，null = 类目轴点）。
 class ChartPoint {
-  const ChartPoint({required this.label, required this.value});
-
+  const ChartPoint({required this.label, required this.value, this.x});
   final String label;
   final double value;
+  final double? x;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'label': label,
         'value': value,
+        if (x != null) 'x': x,
       };
-
   @override
-  String toString() => '$label=$value';
+  String toString() => '$label=$value${x == null ? '' : '@$x'}';
 }
 
 /// 校验后的图表卡片数据（前端渲染的唯一定义源）。
@@ -51,8 +53,12 @@ class ChartSpec {
     this.note,
     List<String>? invalidPoints,
     this.unit,
+    this.xLog,
+    this.yLog,
+    List<String>? seriesNames,
     this.truncated = 0,
-  }) : invalidPoints = invalidPoints ?? const <String>[];
+  })  : invalidPoints = invalidPoints ?? const <String>[],
+        seriesNames = seriesNames ?? const <String>[];
 
   /// 归一化后的类型，必为 [kChartTypes] 之一。
   final String type;
@@ -71,7 +77,12 @@ class ChartSpec {
 
   /// 可选单位后缀（如 "次" / "%"），前端可显示在数值后。
   final String? unit;
-
+  /// v3 报告 §二-5：可选对数轴档位（x 轴 / y 轴）。null = 线性轴。
+  /// 取值 2/10 等（常用 10）；前端按 log 底数压缩坐标。值 <= 1 视为线性。
+  final int? xLog;
+  final int? yLog;
+  /// v3 报告 §二-5：多系列名列表（series 数据形态时非空）。
+  final List<String> seriesNames;
   /// 因超过 [kMaxChartPoints] 被截断的点数（0 表示未截断）。
   final int truncated;
 
@@ -147,41 +158,144 @@ ChartSpec buildChartSpec({
   Object? title,
   required Object? data,
   Object? unit,
+  Object? xLog,
+  Object? yLog,
+  Object? series,
   int maxPoints = kMaxChartPoints,
 }) {
   final norm = normalizeChartType(type);
   final notes = <String>[if (norm.note != null) norm.note!];
   final invalid = <String>[];
-
-  if (data is! List) {
-    throw ChartSpecError('参数「data」必须是对象数组 [{label, value}]，'
-        '实际为 ${data == null ? 'null' : data.runtimeType}');
+  // v3 报告 §二-5：对数轴档位（<= 1 视为线性，如实忽略）。
+  int? parseLog(Object? raw, String axis) {
+    final v = raw is num ? raw.toInt() : int.tryParse('${raw ?? ''}');
+    if (v == null) return null;
+    if (v <= 1) {
+      notes.add('$axis 轴对数底数 $v <= 1，按线性轴渲染');
+      return null;
+    }
+    return v;
   }
-  // 结构性误用：整列都不是对象（例如 [1,2,3] 或 ["a","b"]）→ 直接拒绝。
-  if (data.isNotEmpty && !data.any((e) => e is Map)) {
-    throw ChartSpecError('参数「data」必须是对象数组 [{label, value}]，'
-        '当前 ${data.length} 条元素均不是对象');
+  final parsedXLog = parseLog(xLog, 'x');
+  final parsedYLog = parseLog(yLog, 'y');
+  // v3 报告 §二-5：series 数据形态——{name, data:[{label, value, x?}]} 数组。
+  // 提供时替代顶层 data：每系列归入独立色系，全部点合入 points（label 冲突
+  // 时按「系列名·label」拼接保持可读），seriesNames 记录系列序。
+  // 两阶段解析：先逐系列收集（系列数未定不能拼前缀），再统一合入。
+  final seriesNames = <String>[];
+  final mergedPoints = <ChartPoint>[];
+  if (series is List && series.isNotEmpty) {
+    final collected = <({String name, List<ChartPoint> pts})>[];
+    for (var si = 0; si < series.length; si++) {
+      final s = series[si];
+      if (s is! Map) {
+        invalid.add('系列第${si + 1}条不是对象');
+        continue;
+      }
+      final name = (s['name'] ?? '系列${si + 1}').toString().trim();
+      final sd = s['data'];
+      if (sd is! List) {
+        invalid.add('系列「$name」缺 data 数组');
+        continue;
+      }
+      final pts = <ChartPoint>[];
+      for (var i = 0; i < sd.length; i++) {
+        final e = sd[i];
+        if (e is! Map) {
+          invalid.add('系列「$name」第${i + 1}条不是对象');
+          continue;
+        }
+        final rawLabel = e['label'];
+        final label = (rawLabel is String ? rawLabel : '$rawLabel').trim();
+        if (label.isEmpty) {
+          invalid.add('系列「$name」第${i + 1}条缺 label');
+          continue;
+        }
+        final v = parseChartValue(e['value']);
+        if (v == null) {
+          invalid.add('系列「$name」第${i + 1}条「$label」的 value 非数字');
+          continue;
+        }
+        final rawX = e['x'];
+        final double? px;
+        if (rawX == null) {
+          px = null;
+        } else {
+          final parsedX = parseChartValue(rawX);
+          if (parsedX == null) {
+            invalid.add('系列「$name」第${i + 1}条「$label」的 x 非数字');
+            continue;
+          }
+          px = parsedX;
+        }
+        pts.add(ChartPoint(label: label, value: v, x: px));
+      }
+      collected.add((name: name, pts: pts));
+    }
+    // 有效系列数确定后再拼前缀（单系列保持原 label 可读）。
+    for (final c in collected) {
+      if (c.pts.isEmpty) continue;
+      seriesNames.add(c.name);
+    }
+    final multi = seriesNames.length > 1;
+    for (final c in collected) {
+      if (c.pts.isEmpty) continue;
+      for (final p in c.pts) {
+        mergedPoints.add(multi
+            ? ChartPoint(label: '${c.name}·${p.label}', value: p.value, x: p.x)
+            : p);
+      }
+    }
   }
-
+  // v3 报告 §二-5：series 形态（提供且非空）时替代顶层 data——mergedPoints
+  // 已是逐点校验后的 ChartPoint 列表（非法点已如实记 invalid），直接合入，
+  // 共用后续截断 / notes 逻辑；否则按顶层 data 对象数组解析（零回归路径）。
   final points = <ChartPoint>[];
-  for (var i = 0; i < data.length; i++) {
-    final e = data[i];
-    if (e is! Map) {
-      invalid.add('第${i + 1}条不是对象');
-      continue;
+  if (series is List && series.isNotEmpty) {
+    points.addAll(mergedPoints);
+  } else {
+    final dataList = data;
+    if (dataList is! List) {
+      throw ChartSpecError('参数「data」必须是对象数组 [{label, value}]，'
+          '实际为 ${data == null ? 'null' : data.runtimeType}');
     }
-    final rawLabel = e['label'];
-    final label = (rawLabel is String ? rawLabel : '$rawLabel').trim();
-    if (label.isEmpty) {
-      invalid.add('第${i + 1}条缺 label');
-      continue;
+    // 结构性误用：整列都不是对象（例如 [1,2,3] 或 ["a","b"]）→ 直接拒绝。
+    if (dataList.isNotEmpty && !dataList.any((e) => e is Map)) {
+      throw ChartSpecError('参数「data」必须是对象数组 [{label, value}]，'
+          '当前 ${dataList.length} 条元素均不是对象');
     }
-    final v = parseChartValue(e['value']);
-    if (v == null) {
-      invalid.add('第${i + 1}条「$label」的 value 非数字');
-      continue;
+    for (var i = 0; i < dataList.length; i++) {
+      final e = dataList[i];
+      if (e is! Map) {
+        invalid.add('第${i + 1}条不是对象');
+        continue;
+      }
+      final rawLabel = e['label'];
+      final label = (rawLabel is String ? rawLabel : '$rawLabel').trim();
+      if (label.isEmpty) {
+        invalid.add('第${i + 1}条缺 label');
+        continue;
+      }
+      final v = parseChartValue(e['value']);
+      if (v == null) {
+        invalid.add('第${i + 1}条「$label」的 value 非数字');
+        continue;
+      }
+      // v3 报告 §二-5：可选 x（scatter 横轴；bar/line/pie 忽略该键零影响）。
+      final rawX = e['x'];
+      final double? px;
+      if (rawX == null) {
+        px = null;
+      } else {
+        final parsedX = parseChartValue(rawX);
+        if (parsedX == null) {
+          invalid.add('第${i + 1}条「$label」的 x 非数字');
+          continue;
+        }
+        px = parsedX;
+      }
+      points.add(ChartPoint(label: label, value: v, x: px));
     }
-    points.add(ChartPoint(label: label, value: v));
   }
 
   var kept = points;
@@ -206,6 +320,9 @@ ChartSpec buildChartSpec({
     note: notes.isEmpty ? null : notes.join('；'),
     invalidPoints: invalid,
     unit: unit is String && unit.trim().isNotEmpty ? unit.trim() : null,
+    xLog: parsedXLog,
+    yLog: parsedYLog,
+    seriesNames: seriesNames,
     truncated: truncated,
   );
 }
@@ -231,14 +348,16 @@ class ChartSpecError implements Exception {
   if (typeText.isEmpty) {
     return (
       spec: null,
-      error: '错误：缺少参数「type」（bar / pie / line）',
+      error: '错误：缺少参数「type」（${kChartTypes.join(' / ')}）',
     );
   }
   final data = args['data'];
-  if (data == null) {
+  final series = args['series'];
+  if (data == null && !(series is List && series.isNotEmpty)) {
     return (
       spec: null,
-      error: '错误：缺少参数「data」（数据点对象数组 [{label, value}]）',
+      error: '错误：缺少参数「data」（数据点对象数组 [{label, value}]，'
+          '或提供 series 多系列数组）',
     );
   }
   final title = args['title'];
@@ -255,6 +374,9 @@ class ChartSpecError implements Exception {
         title: title,
         data: data,
         unit: args['unit'],
+        xLog: args['x_log'],
+        yLog: args['y_log'],
+        series: args['series'],
       ),
       error: null,
     );
@@ -270,6 +392,10 @@ Map<String, dynamic> chartSpecToJson(ChartSpec spec) => <String, dynamic>{
       'data': spec.points.map((p) => p.toJson()).toList(),
       if (spec.points.isNotEmpty) 'total': spec.points.length,
       if (spec.unit != null) 'unit': spec.unit,
+      if (spec.xLog != null) 'x_log': spec.xLog,
+      if (spec.yLog != null) 'y_log': spec.yLog,
+      if (spec.seriesNames.isNotEmpty)
+        'series_names': List<String>.from(spec.seriesNames),
       if (spec.note != null) 'note': spec.note,
       if (spec.invalidPoints.isNotEmpty)
         'invalid_points': List<String>.from(spec.invalidPoints),
@@ -284,6 +410,7 @@ String chartSummary(ChartSpec spec) {
   final kind = switch (spec.type) {
     'pie' => '饼图',
     'line' => '折线图',
+    'scatter' => '散点图',
     _ => '柱状图',
   };
   final title = spec.title.isEmpty ? '（无标题）' : spec.title;

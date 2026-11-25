@@ -79,7 +79,9 @@ const Map<String, List<String>> _kToolRequiredArgs = <String, List<String>>{
   'chunk_document': <String>['text'],
   'render_chart': <String>['data'],
   // v1.4.34 审计 L9：图表显示工具（chart_display：生成结构化图表卡片块）。
-  'chart_display': <String>['type', 'data'],
+  // v3 报告 §二-5：data / series 二选一（多系列时 series 替代 data），
+  // 「至少提供一个」的校验下沉到 chartDisplayFromArgs（错误文本同源）。
+  'chart_display': <String>['type'],
   'calendar_info': <String>[],
   'ask_user_card': <String>['question'],
   'share_provider_config': <String>['config'],
@@ -213,15 +215,26 @@ List<Map<String, dynamic>> advancedToolSchemas() {
         '生成一张图表卡片（```chart 结构化 JSON 块，前端渲染为真图表）。'
         'chart_type 支持 ${kChartTypes.join(' / ')}；data 为 [{label, value}] '
         '对象数组（value 必须是数字，最多 $kMaxChartPoints 点，超出截断并标注）。'
-        '适合数据对比、占比、趋势等可视化场景；纯文本表格用 render_chart。',
+        'scatter 散点图时 data 点可加 x（横轴数值，缺省按索引布点）；'
+        'x_log / y_log 可设对数轴底数（2 或 10，<=1 按线性）；'
+        'series 提供多系列（[{name, data:[{label, value, x?}]}]，'
+        '与 data 二选一，各系列独立配色）。'
+        '适合数据对比、占比、趋势、分布等可视化场景；纯文本表格用 render_chart。',
         <String, dynamic>{
-          'chart_type': str('图表类型：bar（条形对比）/ pie（占比）/ line（折线趋势）；'
+          'chart_type': str('图表类型：bar（条形对比）/ pie（占比）/ '
+              'line（折线趋势）/ scatter（散点分布，v3 新增）；'
               '未知值按 bar 渲染并标注'),
           'type': str('chart_type 的兼容别名（旧调用方使用，二者等价）'),
           'title': str('图表标题（显示在卡片顶部，可省略）'),
-          'data': arr('数据点列表，每项 {label, value}；label 非空、value 需为数字',
+          'data': arr('数据点列表，每项 {label, value, x?}；'
+              'label 非空、value 需为数字；scatter 时 x 为横轴数值',
+              items: 'object'),
+          'series': arr('多系列数据，[{name, data:[{label, value, x?}]}]；'
+              '与 data 二选一，提供时替代 data（各系列独立配色）',
               items: 'object'),
           'unit': str('数值单位后缀（可选，如「次」「%」「MB」）'),
+          'x_log': str('x 轴对数轴底数（可选，如 2 或 10；<=1 按线性轴）'),
+          'y_log': str('y 轴对数轴底数（可选，如 2 或 10；<=1 按线性轴）'),
         },
         req: _required('chart_display')),
     fn('calendar_info', '返回当前日期、星期、周数、季度、月天数与是否周末',

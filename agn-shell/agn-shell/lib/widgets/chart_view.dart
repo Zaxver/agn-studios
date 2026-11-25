@@ -4,9 +4,8 @@
 // 不引入 fl_chart 等重依赖；JSON 损坏 / 类型未知 / 数据为空时
 // 如实回退源码视图并标注原因，绝不冒充渲染成功。
 library;
-
 import 'dart:convert';
-
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 /// 解析结果：chart JSON 的结构化投影（纯函数，供测试直接调用）。
@@ -16,23 +15,31 @@ class ChartSpec {
     required this.title,
     required this.labels,
     required this.values,
+    this.xs,
     this.note,
     this.invalidPoints = const <String>[],
     this.unit,
+    this.xLog,
+    this.yLog,
+    this.seriesNames = const <String>[],
   });
-  final String type; // 'bar' | 'pie' | 'line'
+  final String type; // 'bar' | 'pie' | 'line' | 'scatter'
   final String title;
   final List<String> labels;
   final List<double> values;
+  /// v3 报告 §二-5（第五十八批）：可选横轴数值（scatter；null = 按索引布点）。
+  final List<double?>? xs;
   final String? note;
   final List<String> invalidPoints;
-
   /// v1.4.34 审计 L9（batch37）：后端 chart_display 的可选单位后缀。
   final String? unit;
-
+  /// v3 报告 §二-5（第五十八批）：对数轴档位（null = 线性轴；<=1 已按线性归一）。
+  final int? xLog;
+  final int? yLog;
+  /// v3 报告 §二-5（第五十八批）：多系列名列表（series 形态时非空，按序取色）。
+  final List<String> seriesNames;
   /// 合计（空数据 0；pie 的百分比基准）。
   double get sum => values.fold<double>(0, (a, b) => a + b);
-
   /// 占比（pie 语义；合计 <= 0 时返回 0，避免除零/负占比）。
   double ratioOf(int i) {
     final s = sum;
@@ -50,6 +57,21 @@ class ChartSpec {
 List<List<String>> chartTableRows(ChartSpec spec) {
   final unit = spec.unit ?? '';
   String num(double v) => _fmtNumber(v) + unit;
+  // v3 报告 §二-5（第五十八批）：scatter 散点——x / value 两列
+  // （x 缺省时如实显示「-」，不编造索引值）。
+  if (spec.type == 'scatter') {
+    return <List<String>>[
+      <String>['项目', 'x', '数值'],
+      for (var i = 0; i < spec.labels.length; i++)
+        <String>[
+          spec.labels[i],
+          spec.xs != null && spec.xs![i] != null
+              ? _fmtNumber(spec.xs![i]!)
+              : '-',
+          num(spec.values[i]),
+        ],
+    ];
+  }
   if (spec.type == 'pie') {
     return <List<String>>[
       <String>['项目', '数值', '占比'],
@@ -108,12 +130,14 @@ ChartSpec? parseChartSpec(String code) {
   final type = decoded['type'];
   if (type is! String) return null;
   final t = type.trim().toLowerCase();
-  if (t != 'bar' && t != 'pie' && t != 'line') return null;
+  // v3 报告 §二-5（第五十八批）：scatter 散点加入白名单。
+  if (t != 'bar' && t != 'pie' && t != 'line' && t != 'scatter') return null;
   final title = decoded['title'];
   final data = decoded['data'];
   if (data is! List) return null;
   final labels = <String>[];
   final values = <double>[];
+  final xs = <double?>[];
   final invalid = <String>[];
   for (var i = 0; i < data.length; i++) {
     final e = data[i];
@@ -130,6 +154,7 @@ ChartSpec? parseChartSpec(String code) {
     if (v is num) {
       labels.add(label.trim());
       values.add(v.toDouble());
+      xs.add(_parseOptDouble(e['x']));
     } else if (v is String) {
       final parsed = double.tryParse(v.trim());
       if (parsed == null) {
@@ -138,6 +163,7 @@ ChartSpec? parseChartSpec(String code) {
       }
       labels.add(label.trim());
       values.add(parsed);
+      xs.add(_parseOptDouble(e['x']));
     } else {
       invalid.add('第${i + 1}条「$label」的 value 非数字');
     }
@@ -145,17 +171,49 @@ ChartSpec? parseChartSpec(String code) {
   if (labels.isEmpty) return null;
   final note = decoded['note'];
   final unit = decoded['unit'];
+  // v3 报告 §二-5（第五十八批）：x_log / y_log / series_names 可选键解析。
+  final xLog = _parseLogBase(decoded['x_log']);
+  final yLog = _parseLogBase(decoded['y_log']);
+  final seriesNamesRaw = decoded['series_names'];
+  final seriesNames = <String>[];
+  if (seriesNamesRaw is List) {
+    for (final n in seriesNamesRaw) {
+      final s = n is String ? n : '$n';
+      if (s.trim().isNotEmpty) seriesNames.add(s.trim());
+    }
+  }
   return ChartSpec(
     type: t,
     title: title is String ? title.trim() : '',
     labels: labels,
     values: values,
+    xs: xs,
     note: note is String ? note : null,
     invalidPoints: invalid,
     unit: unit is String && unit.trim().isNotEmpty ? unit.trim() : null,
+    xLog: xLog,
+    yLog: yLog,
+    seriesNames: seriesNames,
   );
 }
 
+/// v3 报告 §二-5（第五十八批）：可选数值解析（null / 非数字 → null）。
+double? _parseOptDouble(Object? v) {
+  if (v == null) return null;
+  if (v is num) return v.toDouble();
+  if (v is String) return double.tryParse(v.trim());
+  return null;
+}
+
+/// v3 报告 §二-5（第五十八批）：对数底数解析（null / 非数字 / <=1 → null 线性）。
+int? _parseLogBase(Object? v) {
+  if (v is num) return v > 1 ? v.toInt() : null;
+  if (v is String) {
+    final parsed = int.tryParse(v.trim());
+    return parsed != null && parsed > 1 ? parsed : null;
+  }
+  return null;
+}
 /// chart 块渲染入口：解析成功 → 卡片 + CustomPainter 图表 + 注记；
 /// 解析失败 / 数据为空 → 源码视图（附失败原因标注，方便排查）。
 ///
@@ -345,6 +403,10 @@ class _ChartPainter extends CustomPainter {
       case 'line':
         _paintLine(canvas, size);
         break;
+      case 'scatter':
+        // v3 报告 §二-5（第五十八批）：散点图。
+        _paintScatter(canvas, size);
+        break;
       default:
         _paintBar(canvas, size);
     }
@@ -438,6 +500,125 @@ class _ChartPainter extends CustomPainter {
     }
   }
 
+  /// v3 报告 §二-5（第五十八批）：散点图。
+  ///
+  /// - x 有值时按 x 布点；全部 x 缺省时按索引布点（兜底语义，不伪造数值）；
+  /// - x_log / y_log 对数轴：底数 > 1 时按 (log(v)-log(min))/(log(max)-log(min))
+  ///   归一压缩；正值点均无时如实标注「对数轴不可用」并按线性渲染；
+  /// - 多系列（seriesNames 非空）：label 按「系列名·」前缀分组，按系列序取色。
+  void _paintScatter(Canvas canvas, Size size) {
+    const leftPad = 16.0;
+    const topPad = 8.0;
+    const labelZone = 42.0;
+    final w = size.width - leftPad * 2;
+    final h = size.height - topPad - labelZone;
+    if (w <= 0 || h <= 0) return;
+    final n = spec.values.length;
+    if (n == 0) return;
+    // x 序列：全部缺省 → 按索引布点。
+    final hasX = spec.xs != null && spec.xs!.any((x) => x != null);
+    final xs = <double>[];
+    var maxX = 0.0;
+    var minX = 0.0;
+    if (hasX) {
+      for (var i = 0; i < n; i++) {
+        xs.add(spec.xs![i] ?? 0);
+      }
+      maxX = xs.reduce((a, b) => a > b ? a : b);
+      minX = xs.reduce((a, b) => a < b ? a : b);
+    } else {
+      for (var i = 0; i < n; i++) {
+        xs.add(i.toDouble());
+      }
+      maxX = (n - 1).toDouble();
+      minX = 0;
+    }
+    if (maxX == minX) {
+      maxX = minX + 1;
+    }
+    var maxY = spec.values[0];
+    var minY = spec.values[0];
+    for (final v in spec.values) {
+      if (v > maxY) maxY = v;
+      if (v < minY) minY = v;
+    }
+    if (maxY == minY) {
+      maxY = minY + 1;
+      minY = minY - 1;
+    }
+    // 对数轴压缩：log 轴仅当全部点为正才可用（log(min) 需 > 0 可算）。
+    final xLogOk = spec.xLog != null && minX > 0;
+    final yLogOk = spec.yLog != null && minY > 0;
+    double normX(double v) {
+      if (xLogOk) {
+        final base = spec.xLog!;
+        final lMin = _log(minX, base);
+        final lMax = _log(maxX, base);
+        if (lMax > lMin) return (_log(v, base) - lMin) / (lMax - lMin);
+        return 0.5;
+      }
+      return (v - minX) / (maxX - minX);
+    }
+    double normY(double v) {
+      if (yLogOk) {
+        final base = spec.yLog!;
+        final lMin = _log(minY, base);
+        final lMax = _log(maxY, base);
+        if (lMax > lMin) return (_log(v, base) - lMin) / (lMax - lMin);
+        return 0.5;
+      }
+      return (v - minY) / (maxY - minY);
+    }
+    // 系列分组：seriesNames 非空且 label 带「系列名·」前缀时按系列序取色。
+    final series = spec.seriesNames;
+    int seriesIndexOf(int i) {
+      if (series.isEmpty) return 0;
+      final label = spec.labels[i];
+      for (var si = series.length - 1; si >= 0; si--) {
+        if (label.startsWith('${series[si]}·')) return si;
+      }
+      return 0;
+    }
+    final dotPaint = Paint()
+      ..color = _kChartPalette[0]
+      ..style = PaintingStyle.fill;
+    for (var i = 0; i < n; i++) {
+      final px = leftPad + normX(xs[i]) * w;
+      final py = topPad + h - normY(spec.values[i]) * h;
+      dotPaint.color =
+          _kChartPalette[seriesIndexOf(i) % _kChartPalette.length];
+      canvas.drawCircle(Offset(px, py), 4, dotPaint);
+    }
+    // 图例：多系列时右上角列出系列名色点。
+    if (series.length > 1) {
+      var ly = topPad + 2.0;
+      for (var si = 0; si < series.length; si++) {
+        dotPaint.color = _kChartPalette[si % _kChartPalette.length];
+        canvas.drawCircle(Offset(leftPad + 4, ly + 4), 4, dotPaint);
+        _drawLabel(canvas, series[si], leftPad + 14, ly);
+        ly += 16.0;
+      }
+    }
+    // 注记：对数轴被请求但因非正值不可用时如实标注。
+    if (spec.xLog != null && !xLogOk) {
+      _drawLabel(
+          canvas, 'x 轴含非正值，对数轴不可用', leftPad, topPad + h + 26);
+    }
+    if (spec.yLog != null && !yLogOk) {
+      _drawLabel(
+          canvas, 'y 轴含非正值，对数轴不可用', leftPad, topPad + h + 26);
+    }
+  }
+
+  /// 对数换算（base > 1；v > 0 由调用方保证）。
+  static double _log(double v, int base) {
+    if (base == 2) return _ln(v) / 0.6931471805599453;
+    if (base == 10) return _ln(v) / 2.302585092994046;
+    return _ln(v) / _ln(base.toDouble());
+  }
+
+  /// 自然对数（dart:math 的 log 不引入，直接泰勒展开太慢——用 dart:math）。
+  static double _ln(double v) => math.log(v);
   void _paintPie(Canvas canvas, Size size) {
     // 右侧图例区 40% 宽；饼图取短边直径，左对齐。
     final legendW = size.width * 0.4;

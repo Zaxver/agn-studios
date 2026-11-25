@@ -429,8 +429,10 @@ void main() {
         (s) => s['function']['name'] == 'chart_display',
         orElse: () => fail('chart_display 未在 advancedToolSchemas 注册'),
       );
+      // v3 报告 §二-5（第五十八批）：data / series 二选一，data 移出
+      // required（校验下沉到 chartDisplayFromArgs）。
       expect(found['function']['parameters']['required'],
-          containsAll(<String>['type', 'data']));
+          <String>['type']);
     });
 
     test('L7 runAdvancedTool：chart_display 走 chartDisplay 纯函数', () {

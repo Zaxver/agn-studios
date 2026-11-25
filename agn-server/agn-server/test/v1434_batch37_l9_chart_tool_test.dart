@@ -424,7 +424,9 @@ void main() {
       expect(props.containsKey('data'), isTrue);
       expect(props.containsKey('title'), isTrue);
       expect(props.containsKey('unit'), isTrue);
-      expect(params['required'], containsAll(<String>['type', 'data']));
+      // v3 报告 §二-5（第五十八批）：data / series 二选一，data 移出
+      // required（校验下沉到 chartDisplayFromArgs，错误文本同源）。
+      expect(params['required'], <String>['type']);
     });
 
     test('I1-2 runAdvancedTool 缺参校验：声明与实现一致', () {
@@ -595,7 +597,7 @@ void main() {
         () async {
       final llm = LlmService(seedStore());
       final r = await llm.runToolForTest('chart_display', <String, dynamic>{
-        'type': 'scatter',
+        'type': 'radar',
         'title': 'x',
         'data': <Map<String, dynamic>>[
           <String, dynamic>{'label': 'a', 'value': 1},
@@ -604,7 +606,7 @@ void main() {
       expect(r['success'], true);
       final json = fenceJson((r['output'] as String));
       expect(json['type'], 'bar');
-      expect(json['note'], contains('scatter'));
+      expect(json['note'], contains('radar'));
     });
 
     test('I2-7 runToolForTest：chart_type 别名等同 type', () async {
