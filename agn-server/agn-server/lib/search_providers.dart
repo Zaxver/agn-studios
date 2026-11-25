@@ -27,6 +27,15 @@ enum SearchProvider {
   // js 源由用户脚本驱动：buildRequest(query) 构造请求 → Dart 发 HTTP →
   // parseResponse(body) 解析结果；网络留在 Dart，变换留在 QuickJS。
   js,
+  // v3 报告 §二-7（第五十六批）：对标 RikkaHub 补 6 家 API 型 provider。
+  // 请求/解析规格按 RikkaHub search 模块源码逐家核对（BochaSearchService.kt
+  // 等 6 文件），本层只构造/解析，不联网、不校验 key。
+  bocha,
+  metaso,
+  serper,
+  ollama,
+  tinyfish,
+  rikkahub,
 }
 
 /// 从配置值解析 provider，未知/空 → 默认 ddg。
@@ -62,6 +71,21 @@ SearchProvider resolveSearchProvider(dynamic raw) {
     case 'javascript':
     case 'script':
       return SearchProvider.js;
+    // v3 报告 §二-7（第五十六批）：六家新增 API 型 provider。
+    case 'bocha':
+      return SearchProvider.bocha;
+    case 'metaso':
+      return SearchProvider.metaso;
+    case 'serper':
+      return SearchProvider.serper;
+    case 'ollama':
+      return SearchProvider.ollama;
+    case 'tinyfish':
+      return SearchProvider.tinyfish;
+    case 'rikkahub':
+    case 'rikka':
+    case 'rikka-search':
+      return SearchProvider.rikkahub;
     case 'ddg':
     default:
       return SearchProvider.ddg;
@@ -83,6 +107,12 @@ String searchProviderName(SearchProvider p) =>
       SearchProvider.zhipu: 'zhipu',
       SearchProvider.custom: 'custom',
       SearchProvider.js: 'js',
+      SearchProvider.bocha: 'bocha',
+      SearchProvider.metaso: 'metaso',
+      SearchProvider.serper: 'serper',
+      SearchProvider.ollama: 'ollama',
+      SearchProvider.tinyfish: 'tinyfish',
+      SearchProvider.rikkahub: 'rikkahub',
     }[p]!;
 
 /// 是否为走 [buildApiSearchSpec] 请求规格的 API 型 provider。
@@ -122,6 +152,12 @@ Uri buildSearchUri(SearchProvider p, String query,
     case SearchProvider.linkup:
     case SearchProvider.zhipu:
     case SearchProvider.js:
+    case SearchProvider.bocha:
+    case SearchProvider.metaso:
+    case SearchProvider.serper:
+    case SearchProvider.ollama:
+    case SearchProvider.tinyfish:
+    case SearchProvider.rikkahub:
       return Uri.parse('https://html.duckduckgo.com/html/?q=$q');
   }
 }
@@ -323,6 +359,87 @@ ApiSearchSpec? buildApiSearchSpec(
               'web_search': <String, dynamic>{'enable': true},
             },
           ],
+        }),
+      );
+    // v3 报告 §二-7（第五十六批）：六家新增 API 型 provider，请求规格
+    // 按 RikkaHub search 模块源码逐家核对（本层只构造，不联网）。
+    case SearchProvider.bocha:
+      return ApiSearchSpec(
+        uri: Uri.parse('https://api.bochaai.com/v1/web-search'),
+        method: 'POST',
+        headers: <String, String>{
+          'content-type': 'application/json',
+          'Authorization': 'Bearer $apiKey',
+        },
+        body: jsonEncode(<String, dynamic>{
+          'query': query,
+          'summary': true,
+          'count': n,
+        }),
+      );
+    case SearchProvider.metaso:
+      return ApiSearchSpec(
+        uri: Uri.parse('https://metaso.cn/api/v1/search'),
+        method: 'POST',
+        headers: <String, String>{
+          'content-type': 'application/json',
+          'Authorization': 'Bearer $apiKey',
+        },
+        body: jsonEncode(<String, dynamic>{
+          'q': query,
+          'scope': 'webpage',
+          'size': n,
+          'includeSummary': false,
+        }),
+      );
+    case SearchProvider.serper:
+      return ApiSearchSpec(
+        uri: Uri.parse('https://google.serper.dev/search'),
+        method: 'POST',
+        headers: <String, String>{
+          'content-type': 'application/json',
+          'X-API-KEY': apiKey,
+        },
+        body: jsonEncode(<String, dynamic>{
+          'q': query,
+          'num': n,
+        }),
+      );
+    case SearchProvider.ollama:
+      return ApiSearchSpec(
+        uri: Uri.parse('https://ollama.com/api/web_search'),
+        method: 'POST',
+        headers: <String, String>{
+          'content-type': 'application/json',
+          'Authorization': 'Bearer $apiKey',
+        },
+        body: jsonEncode(<String, dynamic>{
+          'query': query,
+          'max_results': n.clamp(5, 10),
+        }),
+      );
+    case SearchProvider.tinyfish:
+      return ApiSearchSpec(
+        uri: Uri.parse(
+            'https://api.search.tinyfish.ai?query=${Uri.encodeQueryComponent(query)}'),
+        method: 'GET',
+        headers: <String, String>{
+          'X-API-Key': apiKey,
+        },
+      );
+    case SearchProvider.rikkahub:
+      return ApiSearchSpec(
+        uri: Uri.parse('https://api.rikka-ai.com/v1/search'),
+        method: 'POST',
+        headers: <String, String>{
+          'content-type': 'application/json',
+          'Authorization': 'Bearer $apiKey',
+        },
+        body: jsonEncode(<String, dynamic>{
+          'q': query,
+          'depth': 'standard',
+          'outputType': 'sourcedAnswer',
+          'includeImages': 'false',
         }),
       );
     case SearchProvider.ddg:
@@ -607,6 +724,39 @@ List<SearchHit> parseSearchResults(SearchProvider p, String body,
           titles: <String>['title'],
           urls: <String>['link', 'url', 'media'],
           contents: <String>['content', 'snippet']);
+    // v3 报告 §二-7（第五十六批）：六家新增 provider 的响应解析。
+    case SearchProvider.bocha:
+      return _parseFlexibleHits(body, maxResults,
+          roots: <String>['data.webPages.value'],
+          titles: <String>['name', 'title'],
+          urls: <String>['url'],
+          contents: <String>['summary', 'snippet']);
+    case SearchProvider.metaso:
+      return _parseFlexibleHits(body, maxResults,
+          roots: <String>['webpages'],
+          titles: <String>['title'],
+          urls: <String>['link', 'url'],
+          contents: <String>['snippet', 'summary']);
+    case SearchProvider.serper:
+      return _parseFlexibleHits(body, maxResults,
+          roots: <String>['organic'],
+          titles: <String>['title'],
+          urls: <String>['link', 'url'],
+          contents: <String>['snippet']);
+    case SearchProvider.ollama:
+      return _parseFlexibleHits(body, maxResults,
+          roots: <String>['results'],
+          titles: <String>['title'],
+          urls: <String>['url'],
+          contents: <String>['content', 'snippet']);
+    case SearchProvider.tinyfish:
+      return _parseFlexibleHits(body, maxResults,
+          roots: <String>['results'],
+          titles: <String>['title'],
+          urls: <String>['url'],
+          contents: <String>['snippet']);
+    case SearchProvider.rikkahub:
+      return _parseRikkaHub(body, maxResults);
   }
 }
 
@@ -686,6 +836,37 @@ List<SearchHit> _parseFlexibleHits(
             snippet: pick(e, contents),
           ),
     ];
+  } catch (_) {
+    return const <SearchHit>[];
+  }
+}
+
+/// v3 报告 §二-7（第五十六批）：RikkaHub 搜索源解析——`answer` 综述 +
+/// 顶层 `sources[]`（name/url/snippet）逐条转命中。畸形输入返回空，不抛。
+List<SearchHit> _parseRikkaHub(String body, int maxResults) {
+  try {
+    final j = jsonDecode(body);
+    if (j is! Map) return const <SearchHit>[];
+    final out = <SearchHit>[];
+    final answer = (j['answer'] ?? '').toString().trim();
+    if (answer.isNotEmpty) {
+      out.add(SearchHit(title: 'RikkaHub 综述', snippet: answer));
+    }
+    final sources = j['sources'];
+    if (sources is List) {
+      final remain = maxResults - out.length;
+      if (remain > 0) {
+        for (final s in sources.take(remain)) {
+          if (s is! Map) continue;
+          final name = (s['name'] ?? '').toString();
+          final url = (s['url'] ?? '').toString();
+          final snippet = (s['snippet'] ?? '').toString();
+          if (name.isEmpty && url.isEmpty) continue;
+          out.add(SearchHit(title: name, url: url, snippet: snippet));
+        }
+      }
+    }
+    return out;
   } catch (_) {
     return const <SearchHit>[];
   }
