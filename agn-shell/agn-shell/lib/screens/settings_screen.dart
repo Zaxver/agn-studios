@@ -21,6 +21,8 @@ import '../services/agn_theme.dart';
 import '../services/dynamic_color_service.dart';
 import '../services/system_channel.dart';
 import '../widgets/top_toast.dart';
+import '../widgets/chart_view.dart';
+import '../widgets/stats_charts.dart';
 import 'debug_screen.dart';
 import 'gateway_screen.dart';
 import 'tools_screens.dart';
@@ -3125,25 +3127,22 @@ class _TokenStatsPageState extends State<_TokenStatsPage> with _Cfg {
         requests: (st['total_requests'] as num?)?.toInt() ?? 0,
       );
     }
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final weekAgo = today.subtract(const Duration(days: 6));
-    var p = 0, c = 0, n = 0;
-    for (final e in log) {
-      if (e is! Map) continue;
-      final t = (e['t'] ?? '').toString().replaceAll('T', ' ');
-      final d = DateTime.tryParse(t.length >= 10 ? t.substring(0, 10) : t);
-      if (d == null) continue;
-      final inWindow = gran == 'daily'
-          ? d == today
-          : (d.isAfter(weekAgo.subtract(const Duration(days: 1))) &&
-              d.isBefore(today.add(const Duration(days: 1))));
-      if (!inWindow) continue;
-      p += (e['p'] as num?)?.toInt() ?? 0;
-      c += (e['c'] as num?)?.toInt() ?? 0;
-      n++;
+    return windowedTotals(
+        parseUsageLog(log), _granToWindow(gran));
+  }
+
+  /// 旧粒度值（all/daily/weekly）→ 新窗口档位映射（daily=今日，weekly=本周）。
+  UsageWindow _granToWindow(String gran) {
+    switch (gran) {
+      case 'daily':
+        return UsageWindow.today;
+      case 'weekly':
+        return UsageWindow.weekly;
+      case 'monthly':
+        return UsageWindow.monthly;
+      default:
+        return UsageWindow.all;
     }
-    return (prompt: p, completion: c, requests: n);
   }
 
   @override
@@ -3160,13 +3159,41 @@ class _TokenStatsPageState extends State<_TokenStatsPage> with _Cfg {
               padding: const EdgeInsets.all(16),
               children: [
                 _secLabel(tr('统计粒度')),
-                _chips([('all', tr('累计')), ('daily', tr('按日')), ('weekly', tr('按周'))],
-                    gran, (v) {
+                _chips([
+                  ('all', tr('累计')),
+                  ('daily', tr('今日')),
+                  ('weekly', tr('本周')),
+                  ('monthly', tr('本月')),
+                ], gran, (v) {
                   patch({'stats': {'granularity': v}});
                   setState(() {}); // 立即按新粒度重算
                 }),
                 if (gran != 'all' && ((st['usage_log'] as List?) ?? []).isEmpty)
                   _secNote(tr('当前没有可分时段统计的用量流水（发几条消息后即可按日/按周查看）。')),
+                // v3 报告 §二-6（第五十九批）：趋势图 / 热力图 / 分模型对比。
+                Builder(builder: (ctx) {
+                  final log = (st['usage_log'] as List?) ?? const [];
+                  final entries = parseUsageLog(log);
+                  if (entries.isEmpty) return const SizedBox.shrink();
+                  final w = _granToWindow(gran);
+                  final trendJson = buildTrendChartJson(entries, w);
+                  final modelJson = buildModelChartJson(entries, w);
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (trendJson != null) ...[
+                        _secLabel(tr('用量趋势')),
+                        ChartView(code: trendJson, height: 160),
+                      ],
+                      _secLabel(tr('近 14 天日用量热力图')),
+                      UsageHeatmap(entries: entries, days: 14, height: 100),
+                      if (modelJson != null) ...[
+                        _secLabel(tr('分模型用量对比')),
+                        ChartView(code: modelJson, height: 160),
+                      ],
+                    ],
+                  );
+                }),
                 Builder(builder: (ctx) {
                   final w = _windowed(
                       (st['usage_log'] as List?) ?? const [], gran);
