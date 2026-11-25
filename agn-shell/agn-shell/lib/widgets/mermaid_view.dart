@@ -3,12 +3,11 @@
 // TD|TB|LR|BT|RL 子集，时序图 / 甘特图等如实回退源码视图，绝不冒充全量 Mermaid。
 // 保留 mermaidFallbackText 纯函数（签名 / 行为不变，已有测试依赖）与源码切换。
 library;
-
 import 'package:flutter/material.dart';
-
 import '../l10n/app_strings.dart' show AgnStrings;
 import '../l10n/app_strings_extra.dart' show toolsTr;
 import 'mermaid_graph.dart';
+import 'mermaid_web_view.dart';
 
 /// 把 mermaid 源码转成可读行：识别 flowchart/graph 声明、节点声明与连线。
 /// 这是纯文本降级，不是渲染；未知语法原样保留，绝不编造图形。
@@ -100,6 +99,8 @@ const String _kScopeNote =
     '不支持甘特图等；其余回退源码视图';
 const String _kSourceChosenNote =
     '当前显示 Mermaid 源码视图（可切回「图形」）';
+const String _kWebviewNote =
+    '全量 Mermaid 渲染（WebView + mermaid.min.js，支持 gantt/class/pie/state 等全部图型）';
 
 /// 真渲染视图：支持的子集用 [MermaidPainter] 画节点图，其余如实回退源码视图，
 /// 并提供「图形 / 源码」切换。绝不显示伪造的图形 / 图片。
@@ -121,18 +122,29 @@ class MermaidView extends StatefulWidget {
 
 class _MermaidViewState extends State<MermaidView> {
   bool _showGraph = true;
-
+  // v3 报告 B6（第五十七批）：超出自绘子集的图型（gantt/class/pie/state/
+  // er/mindmap/timeline 等）在 WebView 可用时走 mermaid.min.js 全量渲染。
+  // 注意：unsupported 图的 nodes 恒空（isEmpty 恒 true），故此处用源码判空
+  // 而非 graph.isEmpty——只要源码非空且超出自绘子集就走 WebView。
+  bool get _webviewRender =>
+      mermaidWebViewAvailable() &&
+      widget.code.trim().isNotEmpty &&
+      !graph.supported;
+  MermaidGraph get graph => parseMermaid(widget.code);
   @override
   Widget build(BuildContext context) {
-    final graph = parseMermaid(widget.code);
-    final canRender = graph.supported && !graph.isEmpty;
-    final renderGraph = canRender && _showGraph;
+    final g = graph;
+    final canRender = g.supported && !g.isEmpty;
+    final webview = _webviewRender;
+    final renderGraph = (canRender || webview) && _showGraph;
     final source = widget.code;
     final readable = mermaidFallbackText(widget.code);
     final empty = widget.tr('tools_mermaid_empty');
-    final note = renderGraph
-        ? _kScopeNote
-        : (canRender ? _kSourceChosenNote : _kUnsupportedNote);
+    final note = webview
+        ? _kWebviewNote
+        : (renderGraph
+            ? _kScopeNote
+            : (canRender ? _kSourceChosenNote : _kUnsupportedNote));
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -149,7 +161,7 @@ class _MermaidViewState extends State<MermaidView> {
                             fontSize: 15, fontWeight: FontWeight.bold)),
                   ),
                   TextButton(
-                    onPressed: canRender
+                    onPressed: canRender || webview
                         ? () => setState(() => _showGraph = true)
                         : null,
                     child: const Text('图形'),
@@ -166,7 +178,10 @@ class _MermaidViewState extends State<MermaidView> {
               const Divider(height: 12),
               Expanded(
                 child: renderGraph
-                    ? _graphArea(graph)
+                    ? (webview && !canRender
+                        ? MermaidWebView(
+                            code: widget.code, height: widget.height)
+                        : _graphArea(g))
                     : _sourceArea(source, readable, empty),
               ),
             ],
