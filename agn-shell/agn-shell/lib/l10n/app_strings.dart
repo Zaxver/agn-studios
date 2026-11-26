@@ -581,6 +581,8 @@ const Map<String, String> _en = {
   '用量趋势': 'Usage trend',
   '近 14 天日用量热力图': 'Last 14 days usage heatmap',
   '分模型用量对比': 'Usage by model',
+  // v3 报告不完整#13（第六十九批）：分 provider 用量对比图。
+  '分提供商用量对比': 'Usage by provider',
   '热力图（无记录的日子不画格子）': 'Heatmap (days without records are blank)',
   '按大小': 'By size',
   '按当前可用工具（终端/工作区等）生成使用说明': 'Generate usage notes from the currently available tools (terminal/workspace, etc.)',
@@ -1534,6 +1536,8 @@ const Map<String, String> _ja = {
   '用量趋势': '使用量トレンド',
   '近 14 天日用量热力图': '直近14日間の使用量ヒートマップ',
   '分模型用量对比': 'モデル別使用量',
+  // v3 报告不完整#13（第六十九批）：分 provider 用量对比图。
+  '分提供商用量对比': 'プロバイダ別使用量',
   '热力图（无记录的日子不画格子）': 'ヒートマップ（記録のない日は空白）',
   '按大小': 'サイズ順',
   '按当前可用工具（终端/工作区等）生成使用说明': '現在利用可能なツール（ターミナル/ワークスペース等）から使用説明を生成',

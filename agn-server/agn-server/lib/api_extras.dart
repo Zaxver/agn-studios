@@ -76,6 +76,11 @@ class ApiExtras {
     root.get('/api/usage/prices', _getUsagePrices);
     root.post('/api/usage/prices', _setUsagePrices);
     root.get('/api/usage/cost', _getUsageCost);
+    // v3 审计不完整#13（第六十九批）：逐次用量记录查询（RikkaHub
+    // UsageRecorder 四维对齐：provider/model/tag=convId/usage）。
+    // usageLog 落库已含 v（provider）/g（tag=convId），此处提供过滤
+    // + 聚合视图；旧数据无 v/g 键如实缺省（不伪造）。
+    root.get('/api/usage/records', _getUsageRecords);
     // v1.4.34 审计 L3：消息级收藏夹（跨会话收藏任意消息 + 备注）。
     root.get('/api/message-favorites', _listMessageFavorites);
     root.post('/api/message-favorites', _addMessageFavorite);
@@ -965,6 +970,99 @@ class ApiExtras {
   /// 按模型成本报表：stats.per_model 聚合 × 价格表换算。
   /// - 无 per_model 数据 → 空表 + total 0（不报错，未用过自然没有）。
   /// - 未配置价格的模型 → price_known=false，cost 如实为 null。
+  // v3 审计不完整#13（第六十九批）：逐次用量记录查询。
+  // GET /api/usage/records?provider=&model=&tag=&limit=&offset=&aggregate=
+  // - 过滤：provider（v 键）/ model（m 键）/ tag（g 键 = convId）
+  // - limit/offset：分页（limit 默认 100、上限 1000，倒序最新在前）
+  // - aggregate=provider|model|tag|day：按维度聚合（非法值回退逐次列表）
+  // 旧数据无 v/g 键如实缺省不伪造。
+  Future<Response> _getUsageRecords(Request req) async {
+    final q = req.url.queryParameters;
+    final provider = (q['provider'] ?? '').trim();
+    final model = (q['model'] ?? '').trim();
+    final tag = (q['tag'] ?? '').trim();
+    var limit = int.tryParse(q['limit'] ?? '') ?? 100;
+    if (limit <= 0) limit = 100;
+    if (limit > 1000) limit = 1000;
+    var offset = int.tryParse(q['offset'] ?? '') ?? 0;
+    if (offset < 0) offset = 0;
+    final aggregate = (q['aggregate'] ?? '').trim();
+    final aggregateMode = switch (aggregate) {
+      'provider' || 'model' || 'tag' || 'day' => aggregate,
+      _ => '',
+    };
+
+    Iterable<Map<String, dynamic>> rows = store.usageLog;
+    if (provider.isNotEmpty) {
+      rows = rows.where((r) => (r['v'] ?? '') == provider);
+    }
+    if (model.isNotEmpty) {
+      rows = rows.where((r) => (r['m'] ?? '') == model);
+    }
+    if (tag.isNotEmpty) {
+      rows = rows.where((r) => (r['g'] ?? '') == tag);
+    }
+    // 新记录在前（usageLog 追加序 = 时间升序，倒序取最新）。
+    final all = rows.toList();
+    final total = all.length;
+
+    if (aggregateMode.isNotEmpty) {
+      final key = switch (aggregateMode) {
+        'provider' => (Map<String, dynamic> r) => (r['v'] ?? '') as String,
+        'model' => (Map<String, dynamic> r) => (r['m'] ?? '') as String,
+        'tag' => (Map<String, dynamic> r) => (r['g'] ?? '') as String,
+        'day' => (Map<String, dynamic> r) =>
+            (r['t'] ?? '').toString().length >= 10
+                ? (r['t'] ?? '').toString().substring(0, 10)
+                : '',
+        _ => (Map<String, dynamic> r) => '',
+      };
+      final groups = <String, Map<String, dynamic>>{};
+      for (final r in all) {
+        final k = key(r);
+        final g = groups.putIfAbsent(
+            k, () => <String, dynamic>{
+          'key': k, 'prompt': 0, 'completion': 0, 'requests': 0});
+        g['prompt'] = ((g['prompt'] ?? 0) as int) +
+            ((r['p'] ?? 0) as num).toInt();
+        g['completion'] = ((g['completion'] ?? 0) as int) +
+            ((r['c'] ?? 0) as num).toInt();
+        g['requests'] = ((g['requests'] ?? 0) as int) + 1;
+      }
+      final list = groups.values.toList()
+        ..sort((a, b) => (((b['prompt'] as int) + (b['completion'] as int))
+            .compareTo((a['prompt'] as int) + (a['completion'] as int))));
+      return _json({
+        'ok': true,
+        'aggregate': aggregate,
+        'total': total,
+        'groups': list,
+      });
+    }
+
+    final page = (total - offset) > 0
+        ? all.reversed.skip(offset).take(limit).toList()
+        : <Map<String, dynamic>>[];
+    // 展开为自描述键（t/p/c/m/v/g → 长键），调用方无需知晓短键约定。
+    final mapped = page
+        .map((r) => <String, dynamic>{
+              't': r['t'],
+              'prompt_tokens': ((r['p'] ?? 0) as num).toInt(),
+              'completion_tokens': ((r['c'] ?? 0) as num).toInt(),
+              if ((r['m'] ?? '') != '') 'model': r['m'],
+              if ((r['v'] ?? '') != '') 'provider': r['v'],
+              if ((r['g'] ?? '') != '') 'tag': r['g'],
+            })
+        .toList();
+    return _json({
+      'ok': true,
+      'total': total,
+      'limit': limit,
+      'offset': offset,
+      'records': mapped,
+    });
+  }
+
   Future<Response> _getUsageCost(Request req) async {
     final prices = _modelPrices();
     final perModel = store.stats['per_model'];

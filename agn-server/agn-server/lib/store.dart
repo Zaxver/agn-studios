@@ -543,7 +543,8 @@ class Store {
   }
 
   // ================= 统计 =================
-  void addUsage(int prompt, int completion, {String model = ''}) {
+  void addUsage(int prompt, int completion,
+      {String model = '', String provider = '', String tag = ''}) {
     stats['total_prompt_tokens'] = (stats['total_prompt_tokens'] as int) + prompt;
     stats['total_completion_tokens'] =
         (stats['total_completion_tokens'] as int) + completion;
@@ -569,6 +570,26 @@ class Store {
         }
       }
     }
+    // v3 审计不完整#13（第六十九批）：按提供商聚合 token
+    //（RikkaHub UsageRecorder 式逐次记录的聚合视图；空 = 兼容旧数据不建键）。
+    if (provider.isNotEmpty) {
+      final perProv =
+          stats.putIfAbsent('per_provider', () => <String, dynamic>{});
+      if (perProv is Map) {
+        final m = perProv.putIfAbsent(
+            provider,
+            () => <String, dynamic>{
+                  'prompt': 0,
+                  'completion': 0,
+                  'requests': 0,
+                });
+        if (m is Map) {
+          m['prompt'] = (((m['prompt'] ?? 0) as num).toInt()) + prompt;
+          m['completion'] = (((m['completion'] ?? 0) as num).toInt()) + completion;
+          m['requests'] = (((m['requests'] ?? 0) as num).toInt()) + 1;
+        }
+      }
+    }
     // v1.4.2：小时桶统计（小时桶统计，24 滑动桶）
     _hourlyBucket(true, completion);
     usageLog.add({
@@ -577,6 +598,11 @@ class Store {
       'c': completion,
       // v1.4.34 审计 A4：逐条记录模型名（空串 = 上游未识别，兼容既有数据）。
       if (model.isNotEmpty) 'm': model,
+      // v3 审计不完整#13（第六十九批）：逐条记录提供商（v）与会话标签（g）
+      //——RikkaHub UsageRecorder 四维（tag/provider/params/usage）对齐：
+      //tag=convId（会话即调用来源），params 维由消息级 usage 已覆盖。
+      if (provider.isNotEmpty) 'v': provider,
+      if (tag.isNotEmpty) 'g': tag,
     });
     if (usageLog.length > 5000) {
       usageLog.removeRange(0, usageLog.length - 5000);

@@ -5,7 +5,7 @@
 > 用途：构建恢复后（APK 构建环境当前叫停中），按本清单逐项真机测试并 debug。
 > 状态标记：`待核验`（代码+单测已过，等真机）/ `已知风险`（环境依赖，可能需修）
 
-## 〇、总路线图（全量推进，进度 6/20）
+## 〇、总路线图（全量推进，进度 7/20）
 | # | 批 | 内容 | 状态 |
 |---|---|---|---|
 | 1 | 55-59 | P0+P1（B1/B2/401/搜索/Mermaid/图表/统计页） | ✅ 已推 |
@@ -18,7 +18,7 @@
 | 8 | 66 | 不完整#2 浏览器 Agent 补 8 工具 | ⬜ |
 | 9 | 67 | 不完整#22 占位符变量 12 个 | ✅ 已推 |
 | 10 | 68 | 不完整#24 QR 扫码导入 Provider | ✅ 已推 |
-| 11 | 69 | 不完整#13 用量逐次记录（tag/provider/params/usage） | ⬜ |
+| 11 | 69 | 不完整#13 用量逐次记录（tag/provider/params/usage） | ✅ 已推 |
 | 12 | 70 | 不完整#3 QuickJS Tools 代理+fetch 注入 | ⬜ |
 | 13 | 71 | 不完整#8 免费渲染兜底（Firecrawl 模式） | ⬜ |
 | 14 | 72 | 第七章 7.4 模型级配置 | ⬜ |
@@ -65,6 +65,7 @@
 | 62 | 音乐播放控制（music_* 6 工具） | 需先授权通知访问（系统设置→通知访问→AGN）：①music_play/pause 实际控制音乐 App 播放；②music_status 返回曲目/状态/进度；③music_seek 跳转生效；④music_queue 队列（部分 App 不暴露队列如实报 note）；⑤music_volume 查询/设置系统媒体音量；⑥未授权时 needsPermission 引导，无活跃会话如实报 no_active_session |
 | 67 | 占位符变量 12 个 | 高级设置 transformers 配 template 规则后，系统提示词中 {{cur_date}}/{{model_id}}/{{model_name}}/{{locale}}/{{timezone}}/{{system_version}}/{{device_info}}/{{battery_level}}/{{nickname}}/{{user}}/{{char}} 全部解析为真值（clientEnv 快照 + 当前模型）；未注入字段空串 |
 | 68 | QR 扫码导入 Provider | API Key 页「添加 Key」→ 扫码按钮：①拍照/相册选含码图 → 码内容自动填入 Key 输入框（多码换行拼接）；②无码图如实报「图中未发现二维码/条码」；③取消返回 null 不填入；④MLKit barcode-scanning 依赖未随构建打包时如实报 qr_unavailable 并引导手动粘贴（构建恢复后 build.gradle.kts 加 implementation("com.google.mlkit:barcode-scanning:17.3.0") 一行即激活，无需改代码） |
+| 69 | 用量逐次记录 + 分 provider 对比 | ①发几条消息后统计页出「分提供商用量对比」bar 图（provider 维 + 旧数据归「未知」）；②GET /api/usage/records?provider=xxx&model=xxx&tag=convId&limit=&offset= 逐次查询（长键 t/prompt_tokens/completion_tokens/model/provider/tag）；③aggregate=provider\|model\|tag\|day 聚合视图；④usageLog 逐条含 v（provider）/g（tag=convId）键 |
 
 ## 四、构建后核验流程
 

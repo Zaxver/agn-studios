@@ -3178,6 +3178,8 @@ class _TokenStatsPageState extends State<_TokenStatsPage> with _Cfg {
                   final w = _granToWindow(gran);
                   final trendJson = buildTrendChartJson(entries, w);
                   final modelJson = buildModelChartJson(entries, w);
+                  // v3 报告不完整#13（第六十九批）：分 provider 用量对比。
+                  final provJson = buildProviderChartJson(entries, w);
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -3190,6 +3192,10 @@ class _TokenStatsPageState extends State<_TokenStatsPage> with _Cfg {
                       if (modelJson != null) ...[
                         _secLabel(tr('分模型用量对比')),
                         ChartView(code: modelJson, height: 160),
+                      ],
+                      if (provJson != null) ...[
+                        _secLabel(tr('分提供商用量对比')),
+                        ChartView(code: provJson, height: 160),
                       ],
                     ],
                   );

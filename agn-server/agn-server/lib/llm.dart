@@ -1408,7 +1408,9 @@ String relevantMemories(String? query) {
           };
           await _finish(convId, content, partial, c.thinking, u, onEvent,
               attachments: attachments, toolCalls: c.toolCalls,
-              cancelled: true, parts: c.parts, model: model);
+              cancelled: true, parts: c.parts, model: model,
+              // v3 审计不完整#13（第六十九批）：取消路径同样记 provider。
+              provider: provName);
         } else {
           // 部分内容与工具都为空：只通知取消（用户消息已落库，不再整条被吞）
           onEvent({
@@ -1840,7 +1842,9 @@ String relevantMemories(String? query) {
           parts: [
             {'kind': 'text', 'text': c}
           ],
-          model: model);
+          model: model,
+          // v3 审计不完整#13（第六十九批）：透传 provider 供逐次用量记录。
+          provider: provName);
       final k0 = store.keys.where((k) => k['kid'] == kid).firstOrNull;
       if (k0 != null) {
         k0['lastErr'] = '';
@@ -2108,10 +2112,12 @@ String relevantMemories(String? query) {
     final fullReply = '$prevText$reply';
     await _finish(convId, content, fullReply, thinking, u, onEvent,
         attachments: attachments,
-        thinkingMs: ttftMs,
+thinkingMs: ttftMs,
         toolCalls: toolCallsSoFar,
         parts: parts,
-        model: model);
+        model: model,
+// v3 审计不完整#13（第六十九批）：透传 provider 供逐次用量记录。
+        provider: provName);
     // Key 状态刷新：成功 → 已用统计
     final k = store.keys.where((k) => k['kid'] == kid).firstOrNull;
     if (k != null) {
@@ -5060,6 +5066,9 @@ String relevantMemories(String? query) {
       List<Map<String, dynamic>>? parts,
       // v1.4.34 审计 A4：记录本次生成所用模型（per-model 成本报表）。
       String model = '',
+      // v3 审计不完整#13（第六十九批）：记录本次生成所用提供商与会话标签
+      //（provider 逐次用量记录；tag=convId，会话即调用来源）。
+      String provider = '',
       bool cancelled = false}) async {
     // v1.4.25 §3-A8#60：正则输出过滤（config.extras.regex_rules）。
     // 规则为空时是严格 no-op，历史行为零回归；正文与 done.parts 同步过滤，
@@ -5091,8 +5100,11 @@ String relevantMemories(String? query) {
     // 落库中断）。摄入点已归一化，此处防御双保险。
     store.addUsage((usage['prompt_tokens'] as num?)?.toInt() ?? 0,
         (usage['completion_tokens'] as num?)?.toInt() ?? 0,
-        // v1.4.34 审计 A4：记录模型名，供按模型成本报表聚合。
-        model: model);
+// v1.4.34 审计 A4：记录模型名，供按模型成本报表聚合。
+        model: model,
+// v3 审计不完整#13（第六十九批）：记录提供商 + 会话标签，供
+// /api/usage/records 逐次查询与 per_provider 聚合。
+        provider: provider, tag: convId);
     // v1.4.13：AI 通过 save_memory 工具写入记忆后，前端本地缓存需要刷新，
     // 否则「记忆库」页看不到新记忆 → 表现为「AI 保存记忆无效」。
     onEvent({'type': 'memory_changed'});
