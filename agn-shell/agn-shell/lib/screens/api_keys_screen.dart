@@ -23,6 +23,7 @@ import '../services/agn_theme.dart';
 import '../services/brand.dart';
 import '../widgets/top_toast.dart';
 import '../l10n/app_strings.dart';
+import '../widgets/qr_scan_sheet.dart' show showQrScanSheet;
 
 /// v1.4.20：是否仍需周期性重取 Key 状态。
 /// 只要存在任一非 available 的 Key（cooling / invalid）或 IP 限流，就继续
@@ -705,17 +706,41 @@ class _AddKeysDialogState extends State<_AddKeysDialog> {
               borderRadius: BorderRadius.circular(8),
               border: Border.all(color: AgC.border),
             ),
-            child: TextField(
-              controller: _inputCtrl,
-              autofocus: true,
-              maxLines: 3,
-              style: TextStyle(
-                  color: AgC.textPrimary, fontSize: 13, fontFamily: 'monospace'),
-              decoration: InputDecoration(
-                hintText: tr('粘贴 API Key，多个每行一个；可在 Key 前加名字，空格分隔'),
-                hintStyle: TextStyle(color: AgC.textTertiary, fontSize: 11),
-                border: InputBorder.none,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: _inputCtrl,
+                  autofocus: true,
+                  maxLines: 3,
+                  style: TextStyle(
+                      color: AgC.textPrimary, fontSize: 13, fontFamily: 'monospace'),
+                  decoration: InputDecoration(
+                    hintText: tr('粘贴 API Key，多个每行一个；可在 Key 前加名字，空格分隔'),
+                    hintStyle: TextStyle(color: AgC.textTertiary, fontSize: 11),
+                    border: InputBorder.none,
+                  ),
+                ),
+                // v3 审计不完整#24（第六十八批）：扫码导入（拍照/相册 →
+                // MLKit 本地识别 → 自动填入）。
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: () async {
+                      final values = await showQrScanSheet(context);
+                      if (values == null || values.isEmpty) return;
+                      setState(() {
+                        final cur = _inputCtrl.text;
+                        _inputCtrl.text = cur.isEmpty
+                            ? values.join('\n')
+                            : '$cur\n${values.join('\n')}';
+                      });
+                    },
+                    icon: const Icon(Icons.qr_code_scanner, size: 16),
+                    label: Text(tr('扫码导入'), style: const TextStyle(fontSize: 12)),
+                  ),
+                ),
+              ],
             ),
           ),
         ],

@@ -786,6 +786,38 @@ class MainActivity : FlutterActivity() {
                             else "音乐控制失败: ${r["error"]}",
                             r["ok"] == true)
                     }
+                    // v3 审计报告不完整#24（第六十八批）：本地 QR/条码扫描
+                    //（b64 图片 → 码内容列表；MLKit barcode-scanning 全链反射）。
+                    "qr_scan_local" -> {
+                        val b64 = args["b64"]?.toString() ?: ""
+                        if (b64.isBlank()) {
+                            Pair("缺少 b64（图片数据）", false)
+                        } else {
+                            val r = MlKitQr.scan(b64)
+                            when {
+                                r["ok"] != true -> Pair(
+                                    "QR 扫描失败: ${r["error"]}" +
+                                        (r["hint"]?.let { "\n${it}" } ?: ""), false)
+                                r["found"] == true -> {
+                                    // 码内容 JSON 编进 output（前端解析 codes）。
+                                    // Android 内置 org.json（无第三方依赖）。
+                                    val codes = (r["codes"] as? List<*>) ?: emptyList<Any>()
+                                    val arr = org.json.JSONArray()
+                                    for (c in codes) {
+                                        if (c is Map<*, *>) {
+                                            val o = org.json.JSONObject()
+                                            for ((k, v) in c) {
+                                                o.put(k.toString(), v as? Any ?: "")
+                                            }
+                                            arr.put(o)
+                                        }
+                                    }
+                                    Pair(arr.toString(), true)
+                                }
+                                else -> Pair("图中未发现二维码/条码", false)
+                            }
+                        }
+                    }
                     else -> Pair("未知桥接工具: $tool", false)
                 }
             } catch (e: Exception) {
