@@ -3971,6 +3971,17 @@ String relevantMemories(String? query) {
         'browser_console': 'browser_console',
         'browser_network': 'browser_network',
         'browser_dialog': 'browser_dialog',
+        // v3 审计报告不完整#2（第六十六批）：补 8 工具（fill_form/
+        // select_option/file_upload/run_code/wait_for/resize/
+        // network_requests/tabs），同样经浏览器 Agent 页面执行。
+        'browser_fill_form': 'browser_fill_form',
+        'browser_select_option': 'browser_select_option',
+        'browser_file_upload': 'browser_file_upload',
+        'browser_run_code': 'browser_run_code',
+        'browser_wait_for': 'browser_wait_for',
+        'browser_resize': 'browser_resize',
+        'browser_network_requests': 'browser_network_requests',
+        'browser_tabs': 'browser_tabs',
         // v1.4.34 第十九批：Android 信息通道（通知/应用使用/日历/精确闹钟/
         // 安全存储），前端按工具名路由到 agn/android_info 通道执行。
         'read_notifications': 'read_notifications',

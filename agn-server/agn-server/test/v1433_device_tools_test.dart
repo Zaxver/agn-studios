@@ -51,9 +51,9 @@ void main() {
       expect(schemaNames(s), kDeviceToolNames);
     });
 
-    test('T2 browserToolSchemas 12 项结构合法且名称唯一', () {
+    test('T2 browserToolSchemas 20 项结构合法且名称唯一', () {
       final s = browserToolSchemas();
-      expect(s.length, 12);
+      expect(s.length, 20, reason: 'B10 后 12 个 + B66 新增 8 个（v3 第六十六批）');
       assertSchemaShape(s);
       expect(schemaNames(s), kBrowserToolNames);
     });
@@ -68,7 +68,7 @@ void main() {
               ((s['function'] as Map)['parameters'] as Map)
                   .cast<String, dynamic>(),
       };
-      expect(byName.length, 53, reason: '29 设备 + 12 浏览器（B10 +7、B5 +10、I6 +3、M3 +3、C1部分 +1、B12 +2、K3 +1、音乐 +6（v3 第六十二批））');
+      expect(byName.length, 61, reason: '29 设备 + 20 浏览器（B10 +7、B5 +10、I6 +3、M3 +3、C1部分 +1、B12 +2、K3 +1、音乐 +6、B66 +8（v3 第六十六批））');
       expect((byName['ui_click_text']!['required'] as List),
           contains('text'));
       expect((byName['js_eval']!['required'] as List), contains('code'));

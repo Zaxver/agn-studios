@@ -354,4 +354,226 @@ void main() {
       expect(api.paths.every((p) => p == '/api/browser/action'), isTrue);
     });
   });
+
+  group('B66. 补 8 工具（v3 审计报告不完整#2 第六十六批）', () {
+    test('B66-1 fill_form：JSON 数组注入 + input/change 事件', () async {
+      web.result = '["#user|alice","#pass|"]';
+      final r = await ex.execute('browser_fill_form', <String, dynamic>{
+        'fields': '[{"selector":"#user","value":"alice"},{"selector":"#pass"}]',
+      });
+      expect(r['success'], true);
+      expect(api.bodies.single['type'], 'fill_form');
+      expect(web.jsReturning.single, contains('HTMLInputElement.prototype'));
+      expect(web.jsReturning.single, contains('new Event("input"'));
+      expect(web.jsReturning.single, contains('new Event("change"'));
+      expect(r['output'].toString(), contains('#user|alice'));
+    });
+    test('B66-2 fill_form：非法 JSON / 非数组 / 缺 selector 如实拒绝', () async {
+      expect(
+          (await ex.execute('browser_fill_form',
+              <String, dynamic>{'fields': 'not json'}))['success'],
+          false);
+      expect(
+          (await ex.execute('browser_fill_form',
+              <String, dynamic>{'fields': '{"a":1}'}))['success'],
+          false);
+      expect(
+          (await ex.execute('browser_fill_form',
+              <String, dynamic>{'fields': '[{"value":"x"}]'}))['success'],
+          false);
+      expect(
+          (await ex.execute('browser_fill_form',
+              <String, dynamic>{'fields': '  '}))['success'],
+          false);
+      expect(web.jsReturning, isEmpty, reason: '校验失败绝不执行 JS');
+    });
+    test('B66-3 select_option：value setter + change 事件', () async {
+      web.result = 'selected:cn';
+      final r = await ex.execute('browser_select_option', <String, dynamic>{
+        'selector': '#lang',
+        'value': 'cn',
+      });
+      expect(r['success'], true);
+      expect(api.bodies.single['type'], 'select_option');
+      expect(web.jsReturning.single, contains('HTMLSelectElement'));
+      expect(web.jsReturning.single, contains('new Event("change"'));
+      expect(r['output'].toString(), contains('selected:cn'));
+    });
+    test('B66-4 select_option：元素/选项未找到 → 如实失败', () async {
+      web.result = 'option_not_found';
+      final r = await ex.execute('browser_select_option', <String, dynamic>{
+        'selector': '#lang',
+        'value': 'xx',
+      });
+      expect(r['success'], false);
+      expect(r['output'].toString(), contains('未找到'));
+    });
+    test('B66-5 file_upload：WebView 限制 → needs_manual，不伪造成功', () async {
+      web.result = 'file_input_ready';
+      final r = await ex.execute('browser_file_upload', <String, dynamic>{
+        'selector': 'input[type=file]',
+        'file_path': '/sdcard/a.png',
+      });
+      expect(r['success'], false);
+      expect(r['output'].toString(), contains('needs_manual'));
+      expect(api.bodies.single['type'], 'file_upload');
+      expect(web.jsReturning.single, contains('type.toLowerCase()'));
+    });
+    test('B66-6 file_upload：非 file 控件 / 未找到 → 如实失败', () async {
+      web.result = 'not_file_input';
+      expect(
+          (await ex.execute('browser_file_upload',
+              <String, dynamic>{'selector': '#x'}))['output'],
+          contains('不是 input[type=file]'));
+      web.result = 'not_found';
+      expect(
+          (await ex.execute('browser_file_upload',
+              <String, dynamic>{'selector': '#x'}))['output'],
+          contains('未找到'));
+    });
+    test('B66-7 run_code：IIFE 包装执行语句块', () async {
+      web.result = '7';
+      final r = await ex.execute('browser_run_code',
+          <String, dynamic>{'code': 'let a = 3; a + 4'});
+      expect(r['success'], true);
+      expect(api.bodies.single['type'], 'run_code');
+      expect(web.jsReturning.single, contains('(() => { let a = 3; a + 4 })()'));
+      expect(r['output'].toString(), contains('[run_code] 7'));
+    });
+    test('B66-8 run_code：空 code 如实拒绝', () async {
+      expect(
+          (await ex.execute('browser_run_code', <String, dynamic>{'code': ''}))
+              ['success'],
+          false);
+      expect(web.jsReturning, isEmpty);
+    });
+    test('B66-9 wait_for：条件满足即返回', () async {
+      web.result = 'true';
+      final r = await ex.execute('browser_wait_for',
+          <String, dynamic>{'condition': 'document.ready'});
+      expect(r['success'], true);
+      expect(api.bodies.single['type'], 'wait_for');
+      expect(api.bodies.single['target'], 'document.ready');
+      expect(web.jsReturning.single, contains('!!(document.ready)'));
+      expect(r['output'].toString(), contains('条件满足'));
+    });
+    test('B66-10 wait_for：超时如实失败 + clampWaitTimeout 上下限', () async {
+      // 纯函数直测归一化：缺省 10、下限 1、上限 60、非数字回缺省。
+      expect(BrowserActionExecutor.clampWaitTimeout(null), 10);
+      expect(BrowserActionExecutor.clampWaitTimeout(0), 1);
+      expect(BrowserActionExecutor.clampWaitTimeout(100), 60);
+      expect(BrowserActionExecutor.clampWaitTimeout('8'), 10);
+      // 条件永假 + timeout=1 → 真轮询 1s 后如实超时。
+      web.result = 'false';
+      final r = await ex.execute('browser_wait_for',
+          <String, dynamic>{'condition': 'false', 'timeout': 1});
+      expect(r['success'], false);
+      expect(r['output'].toString(), contains('超时 1s'));
+      expect(
+          (await ex.execute('browser_wait_for', <String, dynamic>{'condition': ''}))
+              ['success'],
+          false);
+    });
+    test('B66-11 resize：写目标尺寸并回读 inner/screen', () async {
+      web.result = '{"viewport":{"w":1280,"h":800}}';
+      final r = await ex.execute('browser_resize',
+          <String, dynamic>{'width': 1280, 'height': 800});
+      expect(r['success'], true);
+      expect(api.bodies.single['type'], 'resize');
+      expect(web.jsReturning.single, contains('__agnViewport'));
+      expect(web.jsReturning.single, contains('w: 1280'));
+      expect(r['output'].toString(), contains('1280×800'));
+    });
+    test('B66-12 resize：非数字 w/h 如实拒绝', () async {
+      expect(
+          (await ex.execute('browser_resize',
+              <String, dynamic>{'width': 'wide'}))['success'],
+          false);
+      expect(web.jsReturning, isEmpty);
+    });
+    test('B66-13 network_requests：performance API 读取', () async {
+      web.result = '[{"url":"/a.js","type":"script","bytes":100,"duration":5}]';
+      final r = await ex.execute('browser_network_requests', <String, dynamic>{});
+      expect(r['success'], true);
+      expect(api.bodies.single['type'], 'network_requests');
+      expect(web.jsReturning.single, contains('getEntriesByType("resource")'));
+      expect(web.jsReturning.single, contains('transferSize'));
+      expect(r['output'].toString(), contains('/a.js'));
+    });
+    test('B66-14 network_requests：API 不可用如实失败', () async {
+      web.result = 'unavailable';
+      expect(
+          (await ex.execute('browser_network_requests', <String, dynamic>{}))
+              ['success'],
+          false);
+    });
+    test('B66-15 tabs：list → new（URL 过校验）→ switch → close 闭环', () async {
+      // 初始 1 个 about:blank
+      var r = await ex.execute('browser_tabs', <String, dynamic>{});
+      expect(r['success'], true);
+      expect(r['output'].toString(), contains('[tabs] 1 个标签'));
+      // new：先过 /api/browser/url
+      r = await ex.execute('browser_tabs',
+          <String, dynamic>{'action': 'new', 'url': 'https://example.com'});
+      expect(r['success'], true);
+      expect(web.loaded.last, 'https://example.com/');
+      expect(api.paths, contains('/api/browser/url'));
+      // list：2 个标签，[1] 为当前
+      r = await ex.execute('browser_tabs', <String, dynamic>{});
+      expect(r['output'].toString(), contains('[tabs] 2 个标签'));
+      expect(r['output'].toString(), contains('* [1]'));
+      // switch 回 [0]
+      r = await ex.execute('browser_tabs',
+          <String, dynamic>{'action': 'switch', 'tab_index': 0});
+      expect(r['success'], true);
+      expect(web.loaded.last, 'about:blank');
+      // close 当前 [0]
+      r = await ex.execute('browser_tabs', <String, dynamic>{'action': 'close'});
+      expect(r['success'], true);
+      expect(r['output'].toString(), contains('已关闭标签 [0]'));
+      // 保底：最后一个标签不可关
+      r = await ex.execute('browser_tabs', <String, dynamic>{'action': 'close'});
+      expect(r['success'], false);
+      expect(r['output'].toString(), contains('保底'));
+    });
+    test('B66-16 tabs：非法 action / 无效 tab_index / new 缺 url 如实失败', () async {
+      expect(
+          (await ex.execute('browser_tabs',
+              <String, dynamic>{'action': 'jump'}))['success'],
+          false);
+      expect(
+          (await ex.execute('browser_tabs',
+              <String, dynamic>{'action': 'switch', 'tab_index': 9}))
+              ['success'],
+          false);
+      expect(
+          (await ex.execute('browser_tabs', <String, dynamic>{'action': 'new'}))
+              ['success'],
+          false);
+      expect(web.loaded, isEmpty);
+    });
+    test('B66-17 navigate 顺序导航自动入栈（tabs 与页面一致）', () async {
+      await ex.execute('browser_navigate',
+          <String, dynamic>{'url': 'https://example.com'});
+      final r = await ex.execute('browser_tabs', <String, dynamic>{});
+      // 首次导航替换 about:blank 占位 → 仍 1 个标签，但 URL 已换
+      expect(r['output'].toString(), contains('[tabs] 1 个标签'));
+      expect(r['output'].toString(), contains('https://example.com/'));
+    });
+    test('B66-18 八工具全部先过 /api/browser/action 校验（不绕过）', () async {
+      web.result = 'true';
+      await ex.execute('browser_fill_form',
+          <String, dynamic>{'fields': '[{"selector":"#a","value":"x"}]'});
+      await ex.execute('browser_select_option',
+          <String, dynamic>{'selector': '#s', 'value': 'v'});
+      await ex.execute('browser_file_upload', <String, dynamic>{'selector': '#f'});
+      await ex.execute('browser_run_code', <String, dynamic>{'code': '1'});
+      await ex.execute('browser_wait_for', <String, dynamic>{'condition': 'true'});
+      await ex.execute('browser_resize', <String, dynamic>{'width': 800, 'height': 600});
+      await ex.execute('browser_network_requests', <String, dynamic>{});
+      await ex.execute('browser_tabs', <String, dynamic>{'action': 'list'});
+      expect(api.paths.length, 8);
+      expect(api.paths.every((p) => p == '/api/browser/action'), isTrue);
+    });
+  });
 }

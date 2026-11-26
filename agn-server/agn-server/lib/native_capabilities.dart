@@ -101,6 +101,15 @@ const Map<String, List<String>> kCodeWiredMethods = <String, List<String>>{
     'browser_console',
     'browser_network',
     'browser_dialog',
+    // v3 审计报告不完整#2（第六十六批）：补 8 工具。
+    'browser_fill_form',
+    'browser_select_option',
+    'browser_file_upload',
+    'browser_run_code',
+    'browser_wait_for',
+    'browser_resize',
+    'browser_network_requests',
+    'browser_tabs',
   ],
 };
 
