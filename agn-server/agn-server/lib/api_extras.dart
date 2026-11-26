@@ -68,6 +68,9 @@ class ApiExtras {
     root.delete('/api/triggers/<id>', _deleteTrigger);
     // v1.4.34 审计 I1：外部触发上报（Tasker/Intent/开机广播 → Dart 补交）。
     root.post('/api/triggers/external', _externalTrigger);
+    // 审计 v3 §三 #9（第六十三批）：Tasker 专用触发动作（trigger_tasker_event）
+    // ——Tasker「HTTP Request」动作直连本端点，事件落收件箱。
+    root.post('/api/tasker/trigger', _taskerTrigger);
     root.get('/api/quick-phrases', _getQuickPhrases);
     root.post('/api/quick-phrases', _setQuickPhrases);
     // v1.4.34 审计 A4：自定义价格表 + 按模型成本报表。
@@ -758,6 +761,52 @@ class ApiExtras {
       'ok': true,
       'inbox_count': inbox.length,
       'source': source,
+    });
+  }
+
+  /// 审计 v3 §三 #9（第六十三批）：Tasker 专用触发动作（trigger_tasker_event）。
+  ///
+  /// Tasker 侧用「HTTP Request」动作直连本端点（Method=POST、
+  /// Body={"event": "...", "data": "..."}），与 I1 批的
+  /// ExternalTriggerReceiver（自定义广播 + BOOT_COMPLETED）互补：
+  /// 广播链路适合 App 间 Intent 事件；本端点适合 Tasker 等
+  /// 只有 HTTP 能力的自动化 App（对比 Operit integrations/tasker 的
+  /// AIAgentTasker/WorkflowTaskerReceiver 动作）。
+  /// 事件落 `config.extras.inbox`（与定时触发 / 外部触发同构，
+  /// 最多 100 条），source 固定为 tasker。
+  Future<Response> _taskerTrigger(Request req) async {
+    final body = await _body(req);
+    final event = (body['event'] ?? '').toString().trim();
+    if (event.isEmpty) {
+      return _json(
+          <String, dynamic>{
+            'ok': false,
+            'error': 'missing required field: event',
+          },
+          400);
+    }
+    final e = _extras();
+    final inbox = List<dynamic>.from((e['inbox'] as List?) ?? const []);
+    final now = DateTime.now();
+    inbox.insert(0, <String, dynamic>{
+      'id': 'tasker-${now.millisecondsSinceEpoch}',
+      'at': now.toIso8601String(),
+      'title': event,
+      'body': (body['data'] ?? body['message'] ?? '').toString(),
+      'trigger_id': 'tasker-$event',
+      'source': 'tasker',
+      'read': false,
+    });
+    while (inbox.length > 100) {
+      inbox.removeLast();
+    }
+    e['inbox'] = inbox;
+    _writeExtras(e);
+    return _json(<String, dynamic>{
+      'ok': true,
+      'inbox_count': inbox.length,
+      'event': event,
+      'source': 'tasker',
     });
   }
 
