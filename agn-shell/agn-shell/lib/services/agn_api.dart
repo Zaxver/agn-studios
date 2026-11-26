@@ -2504,7 +2504,6 @@ class AgnApi {
     final d = await _http('GET', '/api/quick-phrases') as Map<String, dynamic>;
     return d;
   }
-
   /// POST /api/quick-phrases —— 保存常用语配置。
   Future<Map<String, dynamic>> setQuickPhrases(
       Map<String, dynamic> body) async {
@@ -2512,6 +2511,54 @@ class AgnApi {
     final d = await _http('POST', '/api/quick-phrases', body)
         as Map<String, dynamic>;
     return d;
+  }
+  // ===================== v1.4.34 审计 v3 #14（第六十五批）：快捷消息助手绑定 =====================
+  /// 快捷消息表（服务端对象模型：{id, content}），打开聊天快捷消息
+  /// 面板 / 角色卡编辑绑定区时远程拉取并缓存（_ensure 保证已连接后端）。
+  final List<Map<String, dynamic>> quickMessages = [];
+  Future<void> loadQuickMessages() async {
+    _ensure();
+    final d = await getQuickPhrases();
+    quickMessages
+      ..clear()
+      ..addAll(((d['items'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m)));
+  }
+  /// 解析当前助手绑定：personas.quickMessageIds（弱引用 id 列表）→
+  /// 服务端快捷消息对象列表。逐条对照：
+  ///   - 命中 id → 按绑定顺序产出 {id, content}；
+  ///   - ghost id（短语已被删/后建）→ 如实过滤，unknown 计数（绝不冒充成功）；
+  ///   - 无字段/空列表（旧数据）→ 空列表，零绑定面板照常展示全部快捷消息。
+  static Map<String, dynamic> resolveBoundQuickMessages(
+      Map<String, dynamic>? persona,
+      List<Map<String, dynamic>> allQuickMessages) {
+    final boundIds = (persona == null ? null : persona['quickMessageIds'])
+            is List
+        ? (persona!['quickMessageIds'] as List)
+            .map((e) => e.toString())
+            .toList()
+        : <String>[];
+    final byId = <String, Map<String, dynamic>>{};
+    for (final m in allQuickMessages) {
+      final id = (m['id'] ?? '').toString();
+      if (id.isNotEmpty) byId[id] = m;
+    }
+    final resolved = <Map<String, dynamic>>[];
+    var unknown = 0;
+    for (final id in boundIds) {
+      final hit = byId[id];
+      if (hit == null) {
+        unknown++; // ghost 绑定如实计数（不静默、不 404）
+      } else {
+        resolved.add(hit);
+      }
+    }
+    return <String, dynamic>{
+      'bound': boundIds,
+      'resolved': resolved,
+      'unknown': unknown,
+    };
   }
 
   // ===================== v1.4.26 高级设置 REST 增量 =====================
