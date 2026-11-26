@@ -305,6 +305,10 @@ class _MainScreenState extends State<MainScreen> {
   // === 角色卡 / 搜索 / 思考深度 / 待发送队列 ===
   Map<String, dynamic>? _activePersona; // 当前角色卡
   bool _searchEnabled = false; // 搜索开关
+  // v1.4.34 审计 v3 #14（第六十五批）：快捷消息面板状态。
+  bool _quickPanelOpen = false; // 聊天输入栏快捷消息面板开关
+  bool _quickLoading = false; // 快捷消息表加载中（打开面板时拉取）
+  String? _quickError; // 拉取失败如实展示（不冒充空列表）
   // v1.4.0：思考深度 6 档（off/low/medium/high/xhigh/max）
   String _effortLevel = 'medium';
   final List<String> _pendingQueue = []; // 长按发送 → 待发送队列
@@ -3215,6 +3219,19 @@ class _MainScreenState extends State<MainScreen> {
                               setState(() => _searchEnabled = !_searchEnabled);
                             },
                           ),
+                          // v1.4.34 审计 v3 #14（第六十五批）：快捷消息入口——
+                          // 当前助手（角色卡）有 quickMessageIds 绑定时优先展示
+                          // 绑定短语（RikkaHub 式每助手独立绑定面板）。
+                          _inputCornerIcon(
+                            Icons.bolt_outlined,
+                            tip: _activePersonaBoundQuickMessages()
+                                    .isNotEmpty
+                                ? tr('快捷消息（当前助手已绑定）')
+                                : tr('快捷消息'),
+                            active:
+                                _quickPanelOpen || _hasActiveQuickBinding,
+                            onTap: () => _showQuickMessagesPanel(),
+                          ),
                           // 思考深度（ 风格面板）
                           // v1.4.0：off 档时按钮"灭掉"（不亮）
                           KeyedSubtree(
@@ -3543,6 +3560,241 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   /// 角色卡按钮（头像 + 名字；点击选择/新建/管理）
+  // ================================================================
+  // v1.4.34 审计 v3 #14（第六十五批）：快捷消息面板（RikkaHub 式
+  // 助手绑定）。当前助手（角色卡）有 quickMessageIds 绑定 → 面板
+  // 优先展示绑定短语；无绑定 → 展示全部快捷消息（零绑定面板同款）。
+  // 短语表来自服务端 /api/quick-phrases（对象模型 {id, content}），
+  // 打开面板时真实拉取；失败如实展示错误，绝不冒充空列表。
+  // ================================================================
+  /// 当前助手绑定的快捷消息解析结果（ghost id 如实过滤；无绑定 = 空表）。
+  List<Map<String, dynamic>> _activePersonaBoundQuickMessages() {
+    final r = AgnApi.resolveBoundQuickMessages(
+        _activePersona, widget.api.quickMessages);
+    return (r['resolved'] as List)
+        .whereType<Map>()
+        .map((m) => Map<String, dynamic>.from(m))
+        .toList();
+  }
+
+  /// 当前助手是否绑定过快捷消息（绑定按钮图标常亮的依据；
+  /// ghost 绑定也视为已配置——如实展示绑定意图）。
+  bool get _hasActiveQuickBinding =>
+      _activePersona != null &&
+      _activePersona!['quickMessageIds'] is List &&
+      (_activePersona!['quickMessageIds'] as List).isNotEmpty;
+
+  void _showQuickMessagesPanel() {
+    if (_quickPanelOpen) {
+      setState(() => _quickPanelOpen = false);
+      return;
+    }
+    setState(() {
+      _quickPanelOpen = true;
+      _quickLoading = true;
+      _quickError = null;
+    });
+    widget.api.loadQuickMessages().then((_) {
+      if (!mounted) return;
+      setState(() => _quickLoading = false);
+    }).catchError((e) {
+      if (!mounted) return;
+      setState(() {
+        _quickLoading = false;
+        _quickError = e.toString();
+      });
+    });
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: AppC.sheet2,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SizedBox(
+          height: 380,
+          child: _buildQuickMessagesSheet(),
+        ),
+      ),
+    ).whenComplete(() {
+      if (mounted) setState(() => _quickPanelOpen = false);
+    });
+  }
+
+  /// 面板骨架：标题（助手绑定态）+ 绑定区（优先）+ 全部快捷消息。
+  Widget _buildQuickMessagesSheet() {
+    final bound = _activePersonaBoundQuickMessages();
+    final unknown =
+        (AgnApi.resolveBoundQuickMessages(
+                _activePersona, widget.api.quickMessages)['unknown']
+            as int?) ??
+        0;
+    final all = widget.api.quickMessages;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          child: Row(
+            children: [
+              Icon(Icons.bolt_outlined, size: 15, color: Brand.primary),
+              const SizedBox(width: 6),
+              Text(tr('快捷消息'),
+                  style: const TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.bold)),
+              const Spacer(),
+              if (bound.isNotEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Brand.primary.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                      trParams('当前助手：{p0}', {
+                        'p0': (_activePersona?['name'] ?? 'default')
+                            .toString()
+                      }),
+                      style: TextStyle(
+                          fontSize: 10, color: Brand.primary)),
+                ),
+            ],
+          ),
+        ),
+        if (unknown > 0)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 2),
+            child: Text(
+                trParams('{p0} 条绑定短语已不存在（已如实隐藏）', {'p0': unknown}),
+                style:
+                    TextStyle(fontSize: 10, color: Colors.grey[600])),
+          ),
+        Expanded(
+          child: _quickError != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Text(trParams('快捷消息加载失败：{p0}', {'p0': _quickError}),
+                        textAlign: TextAlign.center,
+                        style:
+                            TextStyle(fontSize: 12, color: AppC.err)),
+                  ),
+                )
+              : _quickLoading
+                  ? const Center(
+                      child: SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    )
+                  : (bound.isEmpty && all.isEmpty)
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(20),
+                            child: Text(
+                                tr('暂无快捷消息，可在「扩展功能 → 快捷消息」添加'),
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.grey[600])),
+                          ),
+                        )
+                      : ListView(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          children: [
+                            if (bound.isNotEmpty) ...[
+                              _quickSheetHeader(tr('本助手绑定')),
+                              for (final m in bound)
+                                _quickSheetItem(m, bound: true),
+                            ],
+                            // 全部快捷消息：零绑定时是主列表；有绑定时折叠为
+                            // 「其他快捷消息」，方便临时取用未绑定的短语。
+                            if (all.isNotEmpty &&
+                                bound.isNotEmpty) ...[
+                              _quickSheetHeader(tr('其他快捷消息')),
+                              for (final m in all)
+                                if (!_isQuickBound(m))
+                                  _quickSheetItem(m, bound: false),
+                            ] else if (bound.isEmpty && all.isNotEmpty) ...[
+                              _quickSheetHeader(tr('全部快捷消息')),
+                              for (final m in all) _quickSheetItem(m, bound: false),
+                            ],
+                          ],
+                        ),
+        ),
+      ],
+    );
+  }
+
+  /// 短语是否已被当前助手绑定。
+  bool _isQuickBound(Map<String, dynamic> m) {
+    return _activePersonaBoundQuickMessages()
+        .any((x) => x['id'] == m['id']);
+  }
+
+  Widget _quickSheetHeader(String label) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+        child: Text(label,
+            style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: Colors.grey[500])),
+      );
+
+  /// 单条快捷消息：点击插入输入框（不自动发送，与全屏输入常用语一致）。
+  Widget _quickSheetItem(Map<String, dynamic> m, {required bool bound}) {
+    final content = (m['content'] ?? '').toString();
+    return InkWell(
+      onTap: () => _insertQuickMessage(content),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+        child: Row(
+          children: [
+            Container(
+              width: 5,
+              height: 5,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: bound
+                    ? Brand.primary
+                    : Colors.grey[600],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(content,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 13,
+                      height: 1.35,
+                      color: AppC.fgSoft)),
+            ),
+            const SizedBox(width: 6),
+            Icon(Icons.north_west_outlined, size: 14, color: Colors.grey[600]),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 点击快捷消息 → 插入输入框光标处（不自动发送；用户确认后手动发送）。
+  void _insertQuickMessage(String content) {
+    final ctrl = _inputCtrl;
+    final sel = ctrl.selection;
+    final pos = ((sel.isValid && sel.baseOffset >= 0)
+            ? sel.baseOffset
+            : ctrl.text.length)
+        .clamp(0, ctrl.text.length);
+    ctrl.text = ctrl.text.replaceRange(pos, pos, content);
+    ctrl.selection =
+        TextSelection.collapsed(offset: (pos + content.length));
+    Navigator.pop(context);
+  }
+
   Widget _buildPersonaButton() {
     final p = _activePersona;
     final name = p != null ? (p['name'] as String) : tr('角色');

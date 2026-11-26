@@ -485,6 +485,21 @@ const Map<String, String> _en = {
   '常用语': 'Snippets',
   '常用语内容…': 'Snippet content…',
   '常用语已添加': 'Snippet added',
+  // v1.4.34 审计 v3 #14（第六十五批）：快捷消息助手绑定。
+  '快捷消息': 'Quick messages',
+  '快捷消息（当前助手已绑定）': 'Quick messages (bound to this assistant)',
+  '当前助手：{p0}': 'Current assistant: {p0}',
+  '{p0} 条绑定短语已不存在（已如实隐藏）':
+      '{p0} bound phrase(s) no longer exist (hidden accordingly)',
+  '快捷消息加载失败：{p0}': 'Failed to load quick messages: {p0}',
+  '暂无快捷消息，可在「扩展功能 → 快捷消息」添加':
+      'No quick messages yet; add them in "More Tools → Quick messages"',
+  '本助手绑定': 'Bound to this assistant',
+  '其他快捷消息': 'Other quick messages',
+  '全部快捷消息': 'All quick messages',
+  '快捷消息绑定': 'Quick message bindings',
+  '勾选后本助手的聊天面板优先展示绑定短语':
+      'When checked, the chat panel of this assistant shows the bound phrases first',
   '广播端口': 'Broadcast port',
   '广播范围': 'Broadcast scope',
   '应用权限': 'App permissions',
@@ -1432,6 +1447,21 @@ const Map<String, String> _ja = {
   '常用语': '定型文',
   '常用语内容…': '定型文の内容…',
   '常用语已添加': '定型文を追加しました',
+  // v1.4.34 审计 v3 #14（第六十五批）：快捷消息助手绑定。
+  '快捷消息': 'クイックメッセージ',
+  '快捷消息（当前助手已绑定）': 'クイックメッセージ（このアシスタントにバインド済み）',
+  '当前助手：{p0}': '現在のアシスタント：{p0}',
+  '{p0} 条绑定短语已不存在（已如实隐藏）':
+      '{p0} 件のバインド済みフレーズは既に存在しません（非表示にしました）',
+  '快捷消息加载失败：{p0}': 'クイックメッセージの読み込みに失敗：{p0}',
+  '暂无快捷消息，可在「扩展功能 → 快捷消息」添加':
+      'クイックメッセージがありません。「拡張機能 → クイックメッセージ」で追加できます',
+  '本助手绑定': 'このアシスタントにバインド',
+  '其他快捷消息': 'その他のクイックメッセージ',
+  '全部快捷消息': 'すべてのクイックメッセージ',
+  '快捷消息绑定': 'クイックメッセージのバインド',
+  '勾选后本助手的聊天面板优先展示绑定短语':
+      'チェックすると、このアシスタントのチャットパネルでバインド済みフレーズを優先表示します',
   '广播端口': 'ブロードキャストポート',
   '广播范围': 'ブロードキャスト範囲',
   '应用权限': 'アプリ権限',

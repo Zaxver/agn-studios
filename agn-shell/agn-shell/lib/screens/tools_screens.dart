@@ -174,11 +174,18 @@ class PersonaManageScreen extends StatefulWidget {
 
 class _PersonaManageScreenState extends State<PersonaManageScreen> {
   String? _activeId;
+  // v1.4.34 审计 v3 #14（第六十五批）：快捷消息绑定多选态（编辑对话框内）。
+  List<String> _qpBound = <String>[];
 
   @override
   void initState() {
     super.initState();
     _activeId = widget.activePersona?['id'] as String?;
+    // 打开管理页时预拉快捷消息表（编辑对话框绑定区数据源；失败静默——
+    // 对话框内仍可编辑其余字段，绑定区仅不展示）。
+    widget.api.loadQuickMessages().then((_) {
+      if (mounted) setState(() {});
+    }).catchError((_) {});
   }
 
   List<Map<String, dynamic>> get _personas => widget.api.personas;
@@ -189,6 +196,13 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
   Future<void> _editDialog([Map<String, dynamic>? p]) async {
     // v1.4.34 审计 R3：删去 emoji 头像功能，头像只从相册选择
     var avatar = (p?['avatar'] as String?) ?? '';
+    // v1.4.34 审计 v3 #14：快捷消息绑定初值（对话框内可增删；保存时提交）。
+    _qpBound = (p?['quickMessageIds'] is List)
+        ? (p!['quickMessageIds'] as List)
+            .map((e) => e.toString())
+            .where((e) => e.isNotEmpty)
+            .toList()
+        : <String>[];
     final nameCtrl = TextEditingController(text: p?['name'] as String? ?? '');
     final descCtrl = TextEditingController(text: p?['desc'] as String? ?? '');
     final promptCtrl =
@@ -309,6 +323,21 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
                   maxLines: 3),
               _dlgField(tr('标记（备注，如：测试中）'), marksCtrl),
               _dlgField(tr('标签（逗号分隔，如：助手,写作）'), tagsCtrl),
+              const SizedBox(height: 12),
+              // v1.4.34 审计 v3 #14（第六十五批）：快捷消息绑定多选区
+              // （RikkaHub 式每助手独立绑定）。
+              if (widget.api.quickMessages.isNotEmpty) ...[
+                Text(tr('快捷消息绑定'),
+                    style: const TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 4),
+                Text(tr('勾选后本助手的聊天面板优先展示绑定短语'),
+                    style: TextStyle(
+                        fontSize: 10.5, color: Colors.grey[600])),
+                const SizedBox(height: 6),
+                _buildQuickBindingChips(
+                    p, (ids) => _qpBound = ids),
+              ],
               const SizedBox(height: 20),
             ],
           ),
@@ -338,6 +367,8 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
       'advanced_custom_prompt': advCtrl.text,
       'marks': marksCtrl.text,
       'tags': tags,
+      // v1.4.34 审计 v3 #14（第六十五批）：快捷消息助手绑定。
+      'quickMessageIds': _qpBound,
     };
     bool done;
     if (p == null) {
@@ -356,6 +387,12 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
       if (created != null && avatar.isNotEmpty) {
         await widget.api.updatePersona(created['id'] as String,
             {'avatar': avatar});
+      }
+      // v1.4.34 审计 v3 #14：新建卡同法补写快捷消息绑定
+      //（addPersona 走白名单 POST，不透传该字段——用 PATCH 补写）。
+      if (created != null && _qpBound.isNotEmpty) {
+        await widget.api.updatePersona(
+            created['id'] as String, {'quickMessageIds': _qpBound});
       }
       done = created != null;
     } else {
@@ -568,6 +605,58 @@ class _PersonaManageScreenState extends State<PersonaManageScreen> {
             onPressed: () => Navigator.pop(ctx),
             child: Text(tr('关闭')),
           ),
+        ],
+      ),
+    );
+  }
+
+  /// 编辑对话框内：快捷消息绑定多选 chips（v3 #14 第六十五批）。
+  /// [p] 为 null = 新建；[onChanged] 回写编辑态（保存时随其余字段一并提交）。
+  Widget _buildQuickBindingChips(Map<String, dynamic>? p,
+      ValueChanged<List<String>> onChanged) {
+    final all = widget.api.quickMessages;
+    // 现值：角色卡已绑定 id（ghost id 同样保留展示——绑定意图如实可见）。
+    var bound = (p?['quickMessageIds'] is List)
+        ? (p!['quickMessageIds'] as List).map((e) => e.toString()).toList()
+        : <String>[];
+    return StatefulBuilder(
+      builder: (ctx, setChips) => Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (final m in all)
+            FilterChip(
+              selected: bound.contains(m['id']?.toString()),
+              label: Text(
+                ((m['content'] ?? '') as String).trim().isEmpty
+                    ? (m['id']?.toString() ?? '')
+                    : (m['content'] as String).trim().length > 14
+                        ? '${(m['content'] as String).trim().substring(0, 14)}…'
+                        : (m['content'] as String).trim(),
+                style: TextStyle(
+                    fontSize: 11,
+                    color: bound.contains(m['id']?.toString())
+                        ? Colors.black
+                        : Colors.grey[400]),
+              ),
+              backgroundColor: AppC.field,
+              selectedColor: Brand.primary.withValues(alpha: 0.6),
+              showCheckmark: false,
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onSelected: (v) {
+                setChips(() {
+                  final id = m['id']?.toString();
+                  if (id == null) return;
+                  if (v) {
+                    if (!bound.contains(id)) bound = [...bound, id];
+                  } else {
+                    bound = bound.where((x) => x != id).toList();
+                  }
+                  onChanged(bound);
+                });
+              },
+            ),
         ],
       ),
     );

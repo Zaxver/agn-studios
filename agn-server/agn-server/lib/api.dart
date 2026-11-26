@@ -629,6 +629,13 @@ class Api {
         'marks': body['marks'] ?? '',
         'tags': (body['tags'] as List?)?.map((e) => e.toString()).toList() ?? <String>[],
         'is_default': body['is_default'] == true,
+        // v1.4.34 审计 v3 #14（第六十五批）：快捷消息助手绑定。
+        // quickMessageIds = 本助手（角色卡）专属快捷消息（服务端快捷消息表的 id
+        // 引用）；旧数据无该字段 → 默认空数组（向后兼容，PATCH 合并同样安全）。
+        'quickMessageIds': (body['quickMessageIds'] as List?)
+                ?.map((e) => e.toString())
+                .toList() ??
+            <String>[],
       };
       store.personas.add(Map<String, dynamic>.from(p));
       store.markDirty();

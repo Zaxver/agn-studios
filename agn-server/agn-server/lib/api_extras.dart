@@ -762,17 +762,87 @@ class ApiExtras {
   }
 
   // ---------------- 快捷消息 ----------------
-
-  Response _getQuickPhrases(Request req) => _json({
-        'items': (_extras()['quick_phrases'] as List?) ?? const [],
-      });
-
+  /// v1.4.34 审计 v3 #14（第六十五批）：快捷消息升级为带 id 的对象模型。
+  ///
+  /// 旧存储是纯字符串数组（extras.quick_phrases = ['你好', '继续']），
+  /// 助手绑定（personas.quickMessageIds）需要按 id 引用，纯字符串无 id。
+  /// 升级为对象数组：{id: 'qp-1', content: '你好'}；读取兼容三种形态：
+  ///   - 旧字符串数组（GET 时逐条迁移成对象，迁移结果即时落盘）；
+  ///   - 旧/新对象数组（新缺 id 时现场补齐 qpm-<ts>-<i> 并落盘）；
+  ///   - 旧 extras.quick_phrases 命名（沿用，不另立新键，零数据迁移成本）。
+  static Map<String, dynamic> _qpItem(dynamic v, int i, String ts) {
+    if (v is Map) {
+      final m = Map<String, dynamic>.from(v);
+      final id = (m['id'] ?? '').toString().trim();
+      if (id.isEmpty) m['id'] = 'qpm-$ts-$i';
+      m['content'] = (m['content'] ?? '').toString();
+      return m;
+    }
+    return <String, dynamic>{
+      'id': 'qpm-$ts-$i',
+      'content': v?.toString() ?? '',
+    };
+  }
+  List<Map<String, dynamic>> _loadQuickPhrases() {
+    final e = _extras();
+    final raw = e['quick_phrases'];
+    if (raw is! List) return <Map<String, dynamic>>[];
+    final ts = DateTime.now().millisecondsSinceEpoch.toString();
+    var changed = false;
+    final items = <Map<String, dynamic>>[];
+    for (var i = 0; i < raw.length; i++) {
+      final v = raw[i];
+      // 旧字符串条目：原样转对象（id 现场生成）。
+      if (v is! Map) {
+        items.add(_qpItem(v, i, ts));
+        changed = true;
+        continue;
+      }
+      final m = Map<String, dynamic>.from(v);
+      if ((m['id'] ?? '').toString().trim().isEmpty) {
+        items.add(_qpItem(m, i, ts));
+        changed = true;
+      } else {
+        items.add(m);
+      }
+    }
+    // 旧格式 → 新格式：迁移结果即时落盘（幂等；二次读取零迁移）。
+    if (changed) {
+      e['quick_phrases'] = items;
+      _writeExtras(e);
+    }
+    return items;
+  }
+  Response _getQuickPhrases(Request req) {
+    final items = _loadQuickPhrases();
+    return _json({'items': items, 'total': items.length});
+  }
   Future<Response> _setQuickPhrases(Request req) async {
     final body = await _body(req);
     final e = _extras();
-    final items = body['items'] is List
-        ? List<dynamic>.from(body['items'] as List)
-        : <dynamic>[];
+    final raw = body['items'];
+    final ts = DateTime.now().millisecondsSinceEpoch.toString();
+    // 保存兼容：条目可为字符串（旧客户端原样提交）或对象（新客户端带 id），
+    // 统一规范成对象；items 非 List 或存在「非字符串/非对象」的非法条目
+    // 直接 400（不静默丢弃、不猜测修复）。
+    final list = raw ?? const <dynamic>[];
+    if (list is! List) {
+      return _json({
+        'ok': false,
+        'error': 'items must be an array of strings or {id, content} objects',
+      }, 400);
+    }
+    for (final v in list) {
+      if (v is! String && v is! Map) {
+        return _json({
+          'ok': false,
+          'error': 'items must be an array of strings or {id, content} objects',
+        }, 400);
+      }
+    }
+    final items = <Map<String, dynamic>>[
+      for (var i = 0; i < list.length; i++) _qpItem(list[i], i, ts),
+    ];
     e['quick_phrases'] = items;
     if (body['mode_injections'] is List) {
       e['mode_injections'] = List<dynamic>.from(body['mode_injections'] as List);
