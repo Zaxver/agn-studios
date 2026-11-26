@@ -424,6 +424,8 @@ const Map<String, String> _en = {
   '已切换到工作区：{p0}': 'Switched to workspace: {p0}',
   '已创建 {p0}': 'Created {p0}',
   '已创建分支（含前 {p0} 条消息）': 'Branch created (with the first {p0} messages)',
+  // v3 报告 B7（第六十一批）：fork 附件复制提示。
+  '（附件已复制 {p0} 个）': ' ({p0} attachments copied)',
   '已创建并绑定工作区：{p0}': 'Workspace created and bound: {p0}',
   '已删除': 'Deleted',
   '已删除 {p0}': 'Deleted {p0}',
@@ -1369,6 +1371,8 @@ const Map<String, String> _ja = {
   '已切换到工作区：{p0}': 'ワークスペースを切り替えました：{p0}',
   '已创建 {p0}': '{p0} を作成しました',
   '已创建分支（含前 {p0} 条消息）': 'ブランチを作成しました（先頭 {p0} 件のメッセージを含む）',
+  // v3 报告 B7（第六十一批）：fork 附件复制提示。
+  '（附件已复制 {p0} 个）': '（添付ファイル {p0} 件をコピーしました）',
   '已创建并绑定工作区：{p0}': 'ワークスペースを作成してバインドしました：{p0}',
   '已删除': '削除しました',
   '已删除 {p0}': '{p0} を削除しました',

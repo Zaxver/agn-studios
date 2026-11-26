@@ -73,7 +73,11 @@ class Api {
     // POST /branches/select：切换到指定快照（原内容入快照列表，可切回）。
     // v1.4.34 审计 L2（上游同款实现）：会话分叉——从指定消息
     // （含该消息）fork 出新会话，只保留截断后的消息前缀，原会话不动。
-    // 附件引用一并复制（文件本体共享，不重复占空间）。
+    // v3 审计 B7（第六十一批）：附件文件本体随 fork 复制（此前引用共享，
+    // 删原会话附件后 fork 会话引用失效——对标 RikkaHub fork copyFile）。
+    // 复制规则：uploads/<name> → uploads/<name 新时间戳前缀>，消息内
+    // attachments 引用同步替换；源文件不存在的引用如实保留并计数上报
+    // （missing_files），不静默丢弃。
     r.post('/conversations/<id>/fork', (req, id) async {
       final c = store.convById(id);
       if (c == null) return _json({'error': 'not found'}, 404);
@@ -90,6 +94,47 @@ class Api {
       if (idx < 0) {
         return _json({'error': 'message not found: $upTo'}, 404);
       }
+      // B7：fork 附件本体复制。workspaceRoot 与 exec.dart 同源逻辑
+      //（config.workspace.bind_path 优先，缺省 $dataDir/workspace）。
+      final bindPath = ((store.config['workspace'] ?? const {})
+              ['bind_path'] ??
+          '') as String;
+      final wsRoot = (bindPath.isNotEmpty && Directory(bindPath).existsSync())
+          ? bindPath
+          : '${store.dataDir}/workspace';
+      var copiedFiles = 0;
+      var missingFiles = 0;
+      final ts = DateTime.now().millisecondsSinceEpoch;
+      for (final m in msgs.sublist(0, idx + 1)) {
+        final atts = m['attachments'];
+        if (atts is! List || atts.isEmpty) continue;
+        final newAtts = <String>[];
+        for (final a in atts) {
+          final name = a.toString();
+          final src = File('$wsRoot/uploads/$name');
+          if (!src.existsSync()) {
+            // 源文件已不在（原会话附件被清理过）：保留原引用，如实计数。
+            newAtts.add(name);
+            missingFiles++;
+            continue;
+          }
+          // 新名：up-<fork ts>-fork-<原名去旧时间戳前缀>，防与本体同名冲突。
+          final base = name.startsWith('up-') && name.contains('-', 3)
+              ? name.substring(name.indexOf('-', 3) + 1)
+              : name;
+          final newName = 'up-$ts-fork-$base';
+          try {
+            await src.copy('$wsRoot/uploads/$newName');
+            newAtts.add(newName);
+            copiedFiles++;
+          } catch (_) {
+            // 复制失败（磁盘满等）：保留原引用，如实计数。
+            newAtts.add(name);
+            missingFiles++;
+          }
+        }
+        m['attachments'] = newAtts;
+      }
       // 复制会话骨架 + 截断消息前缀（0..idx 含端点）
       final forked = <String, dynamic>{
         ...Map<String, dynamic>.from(c),
@@ -103,11 +148,17 @@ class Api {
       forked.remove('branch_snapshots');
       store.conversations.add(forked);
       store.markDirty();
+      if (copiedFiles > 0 || missingFiles > 0) {
+        store.log('info', 'fork',
+            '分叉复制附件 $copiedFiles 个（缺失引用 $missingFiles 个保留）');
+      }
       return _json({
         'ok': true,
         'forked_id': forked['id'],
         'kept_messages': idx + 1,
         'title': forked['title'],
+        'copied_files': copiedFiles,
+        'missing_files': missingFiles,
       });
     });
     r.get('/conversations/<id>/messages/<mid>/branches', (req, id, mid) {

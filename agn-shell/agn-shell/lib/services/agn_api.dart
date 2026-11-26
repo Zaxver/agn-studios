@@ -1231,6 +1231,22 @@ class AgnApi {
     return _convFromRemote(d);
   }
 
+  /// v3 报告 B7（第六十一批）：REST 会话分叉——从指定消息（含）截断前缀
+  /// fork 新会话。后端复制附件文件本体（删源附件 fork 引用不失效），
+  /// 前端零旁路直连（此前 _branchFromMessage 逐条 appendMessage 旁路
+  /// 丢附件引用 + 丢工具调用）。返回 fork 后的完整会话。
+  Future<Conversation> forkConversation(
+      String convId, String upToMsgId) async {
+    _ensure();
+    final d = await _http('POST', '/api/conversations/$convId/fork',
+        {'up_to_msg_id': upToMsgId}) as Map<String, dynamic>;
+    if (d['ok'] != true) {
+      throw Exception('fork failed: ${d['error'] ?? 'unknown'}');
+    }
+    final forkedId = (d['forked_id'] ?? '') as String;
+    return getConversation(forkedId);
+  }
+
   Future<Conversation> getConversation(String id) async {
     _ensure();
     try {

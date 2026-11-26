@@ -2851,18 +2851,17 @@ class _MainScreenState extends State<MainScreen> {
     _snack(tr('已回滚，此消息之后的内容已删除'));
   }
 
-  /// 创建分支：从该消息处分叉，复制前序消息到新会话并打开
+  /// 创建分支：从该消息处分叉，复制前序消息到新会话并打开。
+  /// v3 B7（第六十一批）：改走后端 REST fork——附件文件本体随 fork 复制
+  /// （删源附件后分支引用不失效）；此前前端逐条 appendMessage 旁路
+  /// 丢附件引用+丢工具调用+慢（N 次请求）。
   Future<void> _branchFromMessage(ChatMessage msg) async {
     final conv = _currentConv;
     if (conv == null) return;
     final idx = conv.messages.indexWhere((m) => m.id == msg.id);
     if (idx < 0) return;
     try {
-      final branch =
-          await widget.api.createConversation(trParams('分支：{p0}', {'p0': conv.title}));
-      for (final m in conv.messages.sublist(0, idx + 1)) {
-        await widget.api.appendMessage(branch.id, m);
-      }
+      final branch = await widget.api.forkConversation(conv.id, msg.id);
       if (!mounted) return;
       setState(() {
         _conversations.insert(0, branch);
@@ -2870,7 +2869,10 @@ class _MainScreenState extends State<MainScreen> {
         _currentConv = branch;
         _pendingText = '';
       });
-      _snack(trParams('已创建分支（含前 {p0} 条消息）', {'p0': idx + 1}));
+      final copied =
+          branch.messages.take(idx + 1).where((m) => m.attachments != null && m.attachments!.isNotEmpty).length;
+      _snack(trParams('已创建分支（含前 {p0} 条消息）', {'p0': branch.messages.length}) +
+          (copied > 0 ? trParams('（附件已复制 {p0} 个）', {'p0': copied}) : ''));
     } catch (e) {
       if (mounted) _snack(trParams('创建分支失败: {p0}', {'p0': e}));
     }
