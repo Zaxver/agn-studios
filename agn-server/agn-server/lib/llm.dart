@@ -716,6 +716,17 @@ class LlmService {
         workspaceDir: workspaceBound ? workspaceDir : '',
         userName: _transformerVars()['user_name'] ?? 'user',
         charName: persona?['name']?.toString() ?? 'assistant',
+        // v3 审计不完整#22（第六十七批）：RikkaHub 占位符 12 变量全集接线
+        // transformers 模板链——值来自前端 clientEnv 快照 + 当前模型。
+        deviceId: (clientEnv['device_id'] ?? '').toString(),
+        deviceModel: (clientEnv['device_model'] ?? '').toString(),
+        systemVersion: (clientEnv['system_version'] ?? '').toString(),
+        locale: (clientEnv['locale'] ?? '').toString(),
+        timezone: (clientEnv['timezone'] ?? '').toString(),
+        batteryLevel: (clientEnv['battery_level'] ?? '').toString(),
+        modelId: model ?? '',
+        modelName: model ?? '',
+        nickname: (clientEnv['nickname'] ?? 'user').toString(),
         vars: _transformerVars(),
       ),
     );

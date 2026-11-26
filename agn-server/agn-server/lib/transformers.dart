@@ -21,16 +21,34 @@ class TransformContext {
   final String workspaceDir;
   final String userName;
   final String charName;
+  // v3 审计不完整#22（第六十七批）：RikkaHub 占位符变量全集 12 个。
+  // 设备/模型/用户信息字段——未注入时如实空串（模板渲染为空，不伪造）。
+  final String deviceId;
+  final String deviceModel;
+  final String systemVersion;
+  final String locale;
+  final String timezone;
+  final String batteryLevel;
+  final String modelId;
+  final String modelName;
+  final String nickname;
   final Map<String, String> vars;
-
   const TransformContext({
     DateTime? now,
     this.workspaceDir = '',
     this.userName = 'user',
     this.charName = 'assistant',
+    this.deviceId = '',
+    this.deviceModel = '',
+    this.systemVersion = '',
+    this.locale = '',
+    this.timezone = '',
+    this.batteryLevel = '',
+    this.modelId = '',
+    this.modelName = '',
+    this.nickname = '',
     this.vars = const <String, String>{},
   }) : _nowOverride = now;
-
   /// 变换参考时间；未注入时取系统本地当前时间。
   DateTime get now => _nowOverride ?? DateTime.now();
 }
@@ -40,12 +58,24 @@ class TransformContext {
 const List<String> _kWeekdayCn = <String>['一', '二', '三', '四', '五', '六', '日'];
 
 /// 内置模板变量名；单独调用 resolveTemplateVars 且 vars 未提供时按空串处理。
+/// v3 审计不完整#22（第六十七批）：扩到 RikkaHub 12 变量全集——
+/// cur_date/model_id/model_name/locale/timezone/system_version/device_info/
+/// battery_level/nickname/char/user + 既有 date/time/weekday/user/char。
 const Set<String> _kBuiltinKeys = <String>{
   'date',
   'time',
   'weekday',
   'user',
   'char',
+  'cur_date',
+  'model_id',
+  'model_name',
+  'locale',
+  'timezone',
+  'system_version',
+  'device_info',
+  'battery_level',
+  'nickname',
 };
 
 final RegExp _kTplVar = RegExp(r'\{\{\s*([A-Za-z0-9_]+)\s*\}\}');
@@ -65,12 +95,26 @@ String _weekday(DateTime t) => '周${_kWeekdayCn[t.weekday - 1]}';
 /// 内置变量由 ctx 提供（自定义 vars 在调用处覆盖）。
 Map<String, String> _builtinVars(TransformContext ctx) {
   final t = ctx.now; // 单条链内只读一次，避免跨毫秒不一致
+  // v3 审计不完整#22（第六十七批）：RikkaHub 12 变量全集。device_info 为
+  // 组合视图（品牌 型号 · 系统版本）；未注入字段如实空串。
   return <String, String>{
     'date': _date(t),
     'time': _time(t),
     'weekday': _weekday(t),
     'user': ctx.userName,
     'char': ctx.charName,
+    'cur_date': '${_date(t)} ${_time(t)}',
+    'model_id': ctx.modelId,
+    'model_name': ctx.modelName,
+    'locale': ctx.locale,
+    'timezone': ctx.timezone,
+    'system_version': ctx.systemVersion,
+    'device_info': (ctx.deviceModel.isEmpty && ctx.systemVersion.isEmpty)
+        ? ''
+        : '${ctx.deviceId.isEmpty ? '' : '${ctx.deviceId} '}${ctx.deviceModel}${ctx.systemVersion.isEmpty ? '' : ' · ${ctx.systemVersion}'}'
+            .trim(),
+    'battery_level': ctx.batteryLevel,
+    'nickname': ctx.nickname,
   };
 }
 
