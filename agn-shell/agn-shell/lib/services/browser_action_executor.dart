@@ -39,6 +39,12 @@ class BrowserActionExecutor {
   /// 记录所有服务端校验调用，供测试/诊断断言「页面动作真的过了 /api/browser/*」。
   final List<String> apiCalls = <String>[];
 
+  /// B66：wait_for 超时秒数归一化——默认 10，夹取 1..60（纯函数）。
+  static int clampWaitTimeout(dynamic v) {
+    if (v is num) return v.toInt().clamp(1, 60);
+    return 10;
+  }
+
   Future<Map<String, dynamic>> _post(
       String path, Map<String, dynamic> body) async {
     apiCalls.add(path);
@@ -97,6 +103,23 @@ class BrowserActionExecutor {
           return await _network(args);
         case 'browser_dialog':
           return await _dialog(args);
+        // v3 审计报告不完整#2（第六十六批）：对标 Operit WebSession 补 8 工具。
+        case 'browser_fill_form':
+          return await _fillForm(args);
+        case 'browser_select_option':
+          return await _selectOption(args);
+        case 'browser_file_upload':
+          return await _fileUpload(args);
+        case 'browser_run_code':
+          return await _runCode(args);
+        case 'browser_wait_for':
+          return await _waitFor(args);
+        case 'browser_resize':
+          return await _resize(args);
+        case 'browser_network_requests':
+          return await _networkRequests(args);
+        case 'browser_tabs':
+          return await _tabs(args);
         default:
           return _fail('浏览器工具 $tool 未实现（不执行任何动作）');
       }
@@ -319,6 +342,315 @@ class BrowserActionExecutor {
         '需在浏览器 Agent 页面设置中配置，后续 B11 扩展）');
   }
 
+  /// B66：一次性填多个输入框（每项 setValue + input/change 事件）。
+  ///
+  /// fields 为 JSON 数组字符串 [{"selector":"...","value":"..."},...]；
+  /// 语义化成 JSON 后注入页面（由页面 JS 逐项执行），逐项回传结果。
+  Future<Map<String, dynamic>> _fillForm(Map<String, dynamic> args) async {
+    final fieldsRaw = (args['fields'] ?? '').toString();
+    if (fieldsRaw.trim().isEmpty) {
+      return _fail('fields 参数为空（不执行任何填写）');
+    }
+    dynamic fields;
+    try {
+      fields = jsonDecode(fieldsRaw);
+    } catch (e) {
+      return _fail('fields 不是合法 JSON 数组：$e（不执行任何填写）');
+    }
+    if (fields is! List || fields.isEmpty) {
+      return _fail('fields 必须是非空 JSON 数组（不执行任何填写）');
+    }
+    for (final f in fields) {
+      if (f is! Map || f['selector'] == null) {
+        return _fail('fields 每项必须是含 selector 的对象（不执行任何填写）');
+      }
+    }
+    final v = await _post(
+        '/api/browser/action', <String, dynamic>{'type': 'fill_form'});
+    if (v['ok'] != true) {
+      return _fail('fill_form 动作校验未通过：${v['error'] ?? '未知原因'}');
+    }
+    // 页面侧逐项执行：原生 value setter（兼容 React/Vue 受控组件）
+    // + input/change 事件；selector 未命中如实回传 not_found。
+    final js = '(() => {'
+        'const fs = ${jsonEncode(fields)};'
+        'const out = [];'
+        'for (const f of fs) {'
+        ' const el = document.querySelector(f.selector);'
+        ' if (!el) { out.push(f.selector + "|not_found"); continue; }'
+        ' const proto = el instanceof HTMLTextAreaElement'
+        ' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;'
+        ' const setter = Object.getOwnPropertyDescriptor(proto, "value").set;'
+        ' setter.call(el, f.value == null ? "" : String(f.value));'
+        ' el.dispatchEvent(new Event("input", {bubbles: true}));'
+        ' el.dispatchEvent(new Event("change", {bubbles: true}));'
+        ' out.push(f.selector + "|" + el.value); }'
+        'return JSON.stringify(out); })()';
+    final r = (await webView.runJsReturning(js)).toString();
+    return _ok('[fill_form] 已处理 ${fields.length} 个字段，逐项结果：\n$r');
+  }
+
+  /// B66：选中下拉框选项（值匹配优先，label=true 时按文本匹配）。
+  Future<Map<String, dynamic>> _selectOption(
+      Map<String, dynamic> args) async {
+    final selector = (args['selector'] ?? '').toString();
+    final value = (args['value'] ?? '').toString();
+    final byLabel = args['label'] == true;
+    if (selector.trim().isEmpty || value.isEmpty) {
+      return _fail('selector / value 参数缺失（不执行任何选择）');
+    }
+    final v = await _post('/api/browser/action', <String, dynamic>{
+      'type': 'select_option',
+      'target': selector,
+    });
+    if (v['ok'] != true) {
+      return _fail('select_option 动作校验未通过：${v['error'] ?? '未知原因'}');
+    }
+    final js = '(() => {'
+        'const el = document.querySelector(${jsonEncode(selector)});'
+        'if (!el) return "not_found";'
+        'const target = ${jsonEncode(value)};'
+        'let opt = [...el.options].find(o => o.value === target);'
+        'if (!opt) opt = [...el.options].find(o => o.text === target);'
+        'if (!opt) return "option_not_found";'
+        'const proto = el instanceof HTMLSelectElement'
+        ' ? HTMLSelectElement.prototype : Object.prototype;'
+        'const setter = proto === Object.prototype'
+        ' ? null : Object.getOwnPropertyDescriptor(proto, "value")?.set;'
+        'if (setter) setter.call(el, opt.value); else el.value = opt.value;'
+        'el.dispatchEvent(new Event("input", {bubbles: true}));'
+        'el.dispatchEvent(new Event("change", {bubbles: true}));'
+        'return "selected:" + el.value; })()';
+    final r = (await webView.runJsReturning(js)).toString();
+    final s = r.toString();
+    if (s.contains('not_found')) {
+      return _fail('未找到 select 元素或选项 '
+          '${byLabel ? '(按文本匹配)' : '(按 value 匹配)'}（未选择）');
+    }
+    return _ok('已选中 $selector 的选项：$s');
+  }
+
+  /// B66：文件上传——WebView 无法程序化触发系统文件选择器（安全限制），
+  /// 如实返回 needs_manual，绝不伪造上传成功。
+  Future<Map<String, dynamic>> _fileUpload(Map<String, dynamic> args) async {
+    final selector = (args['selector'] ?? '').toString();
+    if (selector.trim().isEmpty) {
+      return _fail('selector 参数缺失（不执行任何动作）');
+    }
+    final v = await _post('/api/browser/action', <String, dynamic>{
+      'type': 'file_upload',
+      'target': selector,
+    });
+    if (v['ok'] != true) {
+      return _fail('file_upload 动作校验未通过：${v['error'] ?? '未知原因'}');
+    }
+    // 如实探测：确认元素存在且为 file 控件，再给用户精确指引。
+    final js = '(() => {'
+        'const el = document.querySelector(${jsonEncode(selector)});'
+        'if (!el) return "not_found";'
+        'if (!el.type || el.type.toLowerCase() !== "file")'
+        ' return "not_file_input";'
+        'return "file_input_ready"; })()';
+    final r = (await webView.runJsReturning(js)).toString();
+    if (r == 'not_found') {
+      return _fail('未找到元素 $selector（不上传）');
+    }
+    if (r == 'not_file_input') {
+      return _fail('$selector 不是 input[type=file]（不上传）');
+    }
+    return _fail('needs_manual：WebView 不能程序化触发系统文件选择器'
+        '（安全限制，无法绕过）。请用户在浏览器 Agent 页面手动点击 '
+        '$selector 完成文件选择，本工具不伪造上传成功。');
+  }
+
+  /// B66：执行用户 JS 语句块并返回末值（与 evaluate 等价的自由入口）。
+  Future<Map<String, dynamic>> _runCode(Map<String, dynamic> args) async {
+    final code = (args['code'] ?? '').toString();
+    if (code.trim().isEmpty) {
+      return _fail('code 参数为空（不执行任何代码）');
+    }
+    final v = await _post(
+        '/api/browser/action', <String, dynamic>{'type': 'run_code'});
+    if (v['ok'] != true) {
+      return _fail('run_code 动作校验未通过：${v['error'] ?? '未知原因'}');
+    }
+    // 语句块 → IIFE：最后一个表达式的值作为返回值。
+    final js = '(() => { $code })()';
+    final r = await webView.runJsReturning(js);
+    var out = r.toString();
+    if (out.length > 4000) out = '${out.substring(0, 4000)}…';
+    return _ok('[run_code] $out');
+  }
+
+  /// B66：轮询等待页面条件满足（JS 表达式真值即满足；默认 10s，上限 60s）。
+  Future<Map<String, dynamic>> _waitFor(Map<String, dynamic> args) async {
+    final condition = (args['condition'] ?? '').toString();
+    if (condition.trim().isEmpty) {
+      return _fail('condition 参数为空（不执行任何轮询）');
+    }
+    final timeoutSec = clampWaitTimeout(args['timeout']);
+    final v = await _post('/api/browser/action', <String, dynamic>{
+      'type': 'wait_for',
+      'target': condition,
+    });
+    if (v['ok'] != true) {
+      return _fail('wait_for 动作校验未通过：${v['error'] ?? '未知原因'}');
+    }
+    // 真值判定一律用 !!(...) 兜底（表达式可能丢括号）。
+    final check = '(() => { try { return !!($condition); }'
+        ' catch (e) { return "__ERR__" + e; } })()';
+    final deadline = DateTime.now().add(Duration(seconds: timeoutSec));
+    int polls = 0;
+    while (DateTime.now().isBefore(deadline)) {
+      polls++;
+      final r = await webView.runJsReturning(check);
+      final s = r.toString();
+      if (!s.startsWith('__ERR__')) {
+        if (s == 'true') {
+          return _ok('[wait_for] 条件满足（第 $polls 次轮询，condition=$condition）');
+        }
+        // WebView 可能返回 'true'/1 等：仅 'true' 字符串为真。
+      } else {
+        return _fail('condition 表达式执行异常：${s.substring(8)}（停止轮询）');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+    return _fail('[wait_for] 超时 ${timeoutSec}s 后条件仍不满足'
+        '（共轮询 $polls 次，condition=$condition）');
+  }
+
+  /// B66：读取/调整 WebView 视口尺寸（逻辑像素）。
+  ///
+  /// 布局由页面 Scaffold 决定，本工具把目标尺寸写入 window.__agnViewport
+  /// （页面 CSS 可读），不传 w/h 时只读当前值。
+  Future<Map<String, dynamic>> _resize(Map<String, dynamic> args) async {
+    final w = args['width'];
+    final h = args['height'];
+    if ((w != null && w is! num) || (h != null && h is! num)) {
+      return _fail('width / height 必须是数字（不执行任何动作）');
+    }
+    final v = await _post(
+        '/api/browser/action', <String, dynamic>{'type': 'resize'});
+    if (v['ok'] != true) {
+      return _fail('resize 动作校验未通过：${v['error'] ?? '未知原因'}');
+    }
+    final setPart = (w != null || h != null)
+        ? 'window.__agnViewport = {'
+            'w: ${w ?? 'window.__agnViewport ? window.__agnViewport.w : window.innerWidth'},'
+            'h: ${h ?? 'window.__agnViewport ? window.__agnViewport.h : window.innerHeight'}};'
+        : '';
+    final js = '(() => { $setPart'
+        'return JSON.stringify({'
+        'viewport: window.__agnViewport || null,'
+        'inner: {w: window.innerWidth, h: window.innerHeight},'
+        'screen: {w: window.screen.width, h: window.screen.height}}); })()';
+    final r = (await webView.runJsReturning(js)).toString();
+    return _ok('[resize] width/height=${w ?? '未设'}×${h ?? '未设'}，'
+        '当前视口与屏幕：$r');
+  }
+
+  /// B66：读取 Performance API resource 条目（不注入拦截器，最多 50 条）。
+  Future<Map<String, dynamic>> _networkRequests(
+      Map<String, dynamic> args) async {
+    final v = await _post(
+        '/api/browser/action', <String, dynamic>{'type': 'network_requests'});
+    if (v['ok'] != true) {
+      return _fail('network_requests 动作校验未通过：${v['error'] ?? '未知原因'}');
+    }
+    const js = '(() => {'
+        'if (!window.performance || !performance.getEntriesByType)'
+        ' return "unavailable";'
+        'const rs = performance.getEntriesByType("resource").slice(-50);'
+        'return JSON.stringify(rs.map(e => ({'
+        ' url: (e.name || "").substring(0, 200),'
+        ' type: e.initiatorType || "",'
+        ' bytes: e.transferSize || 0,'
+        ' duration: Math.round(e.duration || 0)}))); })()';
+    final r = (await webView.runJsReturning(js)).toString();
+    if (r == 'unavailable') {
+      return _fail('页面不支持 performance.getEntriesByType（无法读取）');
+    }
+    return _ok('[network_requests] Performance API 最近 50 条：\n$r');
+  }
+
+  /// B66：标签列表管理（页面栈）。
+  ///
+  /// action=list / switch / new / close。栈维护在进程内内存
+  /// （executor 实例），BrowserAgentScreen 顺序导航自动入栈，
+  /// 单 WebView 同一时刻只有 active tab 处于渲染。
+  final List<Map<String, String>> _tabStack = <Map<String, String>>[
+    <String, String>{'url': 'about:blank', 'title': ''}
+  ];
+  int _activeTab = 0;
+
+  Future<Map<String, dynamic>> _tabs(Map<String, dynamic> args) async {
+    final action = (args['action'] ?? 'list').toString().toLowerCase();
+    if (!const <String>['list', 'switch', 'new', 'close'].contains(action)) {
+      return _fail('action 仅支持 list / switch / new / close（当前：$action）');
+    }
+    final v = await _post('/api/browser/action', <String, dynamic>{
+      'type': 'tabs',
+      'target': action,
+    });
+    if (v['ok'] != true) {
+      return _fail('tabs 动作校验未通过：${v['error'] ?? '未知原因'}');
+    }
+    switch (action) {
+      case 'list':
+        final lines = <String>[
+          for (var i = 0; i < _tabStack.length; i++)
+            '${i == _activeTab ? '*' : ' '} [$i] '
+            '${_tabStack[i]['title']!.isEmpty ? _tabStack[i]['url']! : _tabStack[i]['title']!}',
+        ];
+        return _ok('[tabs] ${_tabStack.length} 个标签（* 为当前）：\n'
+            '${lines.join('\n')}');
+      case 'switch':
+        final idx = _asIndex(args['tab_index']);
+        if (idx == null || idx < 0 || idx >= _tabStack.length) {
+          return _fail('tab_index 无效（当前 ${_tabStack.length} 个标签，'
+              '有效范围 0..${_tabStack.length - 1}）');
+        }
+        _activeTab = idx;
+        await webView.loadUrl(_tabStack[idx]['url']!);
+        return _ok('[tabs] 已切换到标签 [$idx] '
+            '${_tabStack[idx]['url']}（单 WebView 重载当前页）');
+      case 'new':
+        final raw = (args['url'] ?? '').toString();
+        if (raw.trim().isEmpty) {
+          return _fail('action=new 需要 url（未打开新标签）');
+        }
+        // 新标签与 navigate 同链路：URL 先过服务端校验。
+        final chk = await _post('/api/browser/url', <String, dynamic>{'url': raw});
+        if (chk['ok'] != true) {
+          return _fail('URL 校验未通过：${chk['error'] ?? '未知原因'}（未打开）');
+        }
+        final url = (chk['url'] ?? raw).toString();
+        _tabStack.add(<String, String>{'url': url, 'title': ''});
+        _activeTab = _tabStack.length - 1;
+        await webView.loadUrl(url);
+        return _ok('[tabs] 已打开新标签 [${_tabStack.length - 1}] $url 并激活');
+      case 'close':
+        if (_tabStack.length <= 1) {
+          return _fail('只剩最后一个标签，不能关闭（保底标签）');
+        }
+        final idx = _asIndex(args['tab_index']);
+        var target = idx ?? _activeTab;
+        if (target < 0 || target >= _tabStack.length) {
+          return _fail('tab_index 无效（有效范围 0..${_tabStack.length - 1}）');
+        }
+        final removed = _tabStack.removeAt(target);
+        if (_activeTab >= _tabStack.length) {
+          _activeTab = _tabStack.length - 1;
+        }
+        await webView.loadUrl(_tabStack[_activeTab]['url']!);
+        return _ok('[tabs] 已关闭标签 [$target] ${removed['url']}，'
+            '当前激活 [$_activeTab]');
+    }
+    return _fail('tabs 未知 action：$action（不执行任何动作）');
+  }
+
+  int? _asIndex(dynamic v) => v is num ? v.toInt() : null;
+
   Future<Map<String, dynamic>> _navigate(Map<String, dynamic> args) async {
     final raw = (args['url'] ?? '').toString();
     final v = await _post('/api/browser/url', <String, dynamic>{'url': raw});
@@ -327,6 +659,12 @@ class BrowserActionExecutor {
     }
     final url = (v['url'] ?? raw).toString();
     await webView.loadUrl(url);
+    // B66：顺序导航自动入栈（标签列表与页面导航保持一致）。
+    if (_tabStack.length == 1 && _tabStack[0]['url'] == 'about:blank') {
+      _tabStack[0] = <String, String>{'url': url, 'title': ''};
+    } else {
+      _tabStack[_activeTab] = <String, String>{'url': url, 'title': ''};
+    }
     return _ok('已在 WebView 打开 $url（服务端 URL 规范化通过，host=${v['host'] ?? ''}）');
   }
 

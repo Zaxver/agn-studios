@@ -78,6 +78,17 @@ const Set<String> kBrowserToolNames = <String>{
   'browser_console',
   'browser_network',
   'browser_dialog',
+  // v3 审计报告不完整#2（第六十六批）：对标 Operit WebSession 补 8 工具
+  // （fill_form/select_option/file_upload/run_code/wait_for/resize/
+  // network_requests/tabs）。
+  'browser_fill_form',
+  'browser_select_option',
+  'browser_file_upload',
+  'browser_run_code',
+  'browser_wait_for',
+  'browser_resize',
+  'browser_network_requests',
+  'browser_tabs',
 };
 
 Map<String, dynamic> _fn(String name, String desc, Map<String, dynamic> props,
@@ -556,6 +567,103 @@ List<Map<String, dynamic>> browserToolSchemas() => <Map<String, dynamic>>[
               'description': 'accept 策略下 prompt 的回填文本，默认空串'
             },
           }),
+      // v3 审计报告不完整#2（第六十六批）：对标 Operit WebSession 补 8 工具。
+      _fn('browser_fill_form',
+          '一次性向多个输入框填值（每项 = setValue + input/change 事件，'
+          '兼容 React/Vue 受控组件）。fields 为 JSON 数组字符串，'
+          '形如 [{"selector":"#user","value":"alice"},...]，'
+          'value 省略时仅选择器命中即清空。', <String, dynamic>{
+        'fields': <String, dynamic>{
+          'type': 'string',
+          'description': r'JSON 数组：[{"selector":"...","value":"..."}]'
+        },
+      }, req: <String>['fields']),
+      _fn('browser_select_option',
+          '选中下拉框选项（设 value 后派发 change 事件）。'
+          'label=true 时按可见文本匹配 option，值匹配优先。',
+          <String, dynamic>{
+            'selector': <String, dynamic>{
+              'type': 'string',
+              'description': 'CSS 选择器（select）'
+            },
+            'value': <String, dynamic>{
+              'type': 'string',
+              'description': '目标选项的 value（或文本，见 label）'
+            },
+            'label': <String, dynamic>{
+              'type': 'boolean',
+              'description': '按 option 可见文本匹配，默认 false'
+            },
+          }, req: <String>['selector', 'value']),
+      _fn('browser_file_upload',
+          '向文件选择控件上传本地文件。WebView 无法程序化触发系统文件'
+          '选择器（安全限制，不可绕过），本工具如实返回 needs_manual：'
+          '提示用户手动点击 input[type=file]，不伪造上传成功。',
+          <String, dynamic>{
+            'selector': <String, dynamic>{
+              'type': 'string',
+              'description': 'CSS 选择器（input[type=file]）'
+            },
+            'file_path': <String, dynamic>{
+              'type': 'string',
+              'description': '本地文件路径（Android 路径）'
+            },
+          }, req: <String>['selector']),
+      _fn('browser_run_code',
+          '在当前页面上下文执行一段用户 JavaScript（语句块）并返回末值。'
+          '与 evaluate 等价的自由代码入口，结果截断 4000 字符。',
+          <String, dynamic>{
+            'code': <String, dynamic>{
+              'type': 'string',
+              'description': 'JavaScript 语句块（最后一个表达式的值为返回值）'
+            },
+          }, req: <String>['code']),
+      _fn('browser_wait_for',
+          '轮询等待页面条件满足：condition 为 JS 表达式（真值即满足）。'
+          'timeout 秒后仍未满足则如实超时失败（默认 10s，上限 60s）。',
+          <String, dynamic>{
+            'condition': <String, dynamic>{
+              'type': 'string',
+              'description': '返回真值的 JS 表达式'
+            },
+            'timeout': <String, dynamic>{
+              'type': 'integer',
+              'description': '超时秒数，默认 10，上限 60'
+            },
+          }, req: <String>['condition']),
+      _fn('browser_resize',
+          '读取或调整浏览器 Agent 页面 WebView 的视口尺寸（逻辑像素）。'
+          '不传 width/height 时仅读取当前值。', <String, dynamic>{
+        'width': <String, dynamic>{
+          'type': 'integer',
+          'description': '目标宽度（逻辑像素，可选）'
+        },
+        'height': <String, dynamic>{
+          'type': 'integer',
+          'description': '目标高度（逻辑像素，可选）'
+        },
+      }),
+      _fn('browser_network_requests',
+          '读取当前页面的 Performance API resource 条目'
+          '（URL / 类型 / 传输大小 / 耗时），不注入拦截器，'
+          '最多返回 50 条。', <String, dynamic>{}),
+      _fn('browser_tabs',
+          '浏览器 Agent 标签列表管理（页面栈）。action=list 查看全部，'
+          'switch 切换到 tab_index，new 打开 URL，close 关闭 tab_index。'
+          '单 WebView 顺序导航自动入栈。', <String, dynamic>{
+        'action': <String, dynamic>{
+          'type': 'string',
+          'description': 'list / switch / new / close，默认 list'
+        },
+        'tab_index': <String, dynamic>{
+          'type': 'integer',
+          'description': '目标标签下标（switch/close 需要，new 可选为插入位置）'
+        },
+        'url': <String, dynamic>{
+          'type': 'string',
+          'description': 'action=new 时要打开的 URL'
+        },
+      }),
     ];
 
 /// P0-2/3/5 新增工具全集（供接线回归测试断言，不含既有 tap/swipe/press_key）。

@@ -638,6 +638,11 @@ const Set<String> kBrowserActionTypes = <String>{
   // v1.4.34 审计 B10：深度动作类型（evaluate/type/hover/drag/
   // console/network/dialog），与 browser_* 工具族一一对应。
   'evaluate', 'type', 'hover', 'drag', 'console', 'network', 'dialog',
+  // v3 审计报告不完整#2（第六十六批）：补 8 个动作类型
+  // （fill_form/select_option/file_upload/run_code/wait_for/resize/
+  // network_requests/tabs）。
+  'fill_form', 'select_option', 'file_upload', 'run_code', 'wait_for',
+  'resize', 'network_requests', 'tabs',
 };
 
 /// 浏览器动作指令规范化（只校验、不执行）。
