@@ -36,6 +36,7 @@ import 'extras_screen.dart';
 import 'advanced_screen.dart';
 import 'native_capabilities_screen.dart';
 import 'orchestration_screen.dart';
+import 'message_favorites_screen.dart';
 import '../services/render_config.dart' show RenderConfig;
 import '../widgets/configurable_content_view.dart'
     show ConfigurableContentView;
@@ -2762,6 +2763,8 @@ class _MainScreenState extends State<MainScreen> {
       ('summary', tr('生成总结')),
       ('multiselect', tr('多选')),
       if (!isUser) ('quote', tr('引用')),
+      // v3 报告 B8（第六十批）：消息收藏（跨会话收藏 + 备注，REST 已有）。
+      ('favorite', tr('收藏')),
     ];
     showMenu(
       context: context,
@@ -2811,8 +2814,27 @@ class _MainScreenState extends State<MainScreen> {
             _multiSelect = true;
             _selectedMsgIds.clear();
           });
+        case 'favorite':
+          // v3 报告 B8（第六十批）：跨会话收藏（幂等，已收藏时如实提示）。
+          _favoriteMessage(msg);
       }
     });
+  }
+
+  /// v3 报告 B8（第六十批）：收藏消息（跨会话）。
+  Future<void> _favoriteMessage(ChatMessage msg) async {
+    final conv = _currentConv;
+    if (conv == null) {
+      _snack(tr('当前无会话，无法收藏'));
+      return;
+    }
+    final r = await widget.api.addMessageFavorite(conv.id, msg.id);
+    if (!mounted) return;
+    if (!r.ok) {
+      _snack(tr('收藏失败（服务端未就绪或消息已删除）'));
+      return;
+    }
+    _snack(r.already ? tr('已在收藏夹中') : tr('已收藏'));
   }
 
   /// 回滚到某条消息：删除该消息之后的全部消息（本地 + 服务端同步）
@@ -4518,6 +4540,16 @@ for (final p in widget.api.personas)
                         os('代码 Diff'),
                     () => Navigator.push(context, MaterialPageRoute(
                         builder: (_) => OrchestrationScreen(api: widget.api))),
+                  ),
+                  const SizedBox(height: 6),
+                  // v3 报告 B8（第六十批）：消息收藏夹（跨会话收藏 + 备注）。
+                  _drawerStripButton(
+                    Icons.star_border,
+                    tr('收藏夹'),
+                    tr('长按消息收藏 · 跨会话 · 可备注'),
+                    () => Navigator.push(context, MaterialPageRoute(
+                        builder: (_) =>
+                            MessageFavoritesScreen(api: widget.api))),
                   ),
                 ],
               ),

@@ -98,7 +98,7 @@ void main() {
       expect(first['label'], 'old-z', reason: '999+999=1998 最大排第一');
       expect(first['value'], 1998);
       expect(
-        (data as List).any((e) => (e as Map)['label'] == '(未知)'),
+        data.any((e) => (e as Map)['label'] == '(未知)'),
         isTrue,
       );
     });

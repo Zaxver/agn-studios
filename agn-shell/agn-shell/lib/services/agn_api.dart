@@ -2041,6 +2041,54 @@ class AgnApi {
     ];
   }
 
+  // ===================== 消息收藏（v3 报告 B8：REST 已有、补前端）=====================
+  /// 收藏列表（可按 conv_id / role 过滤）。
+  Future<List<Map<String, dynamic>>> listMessageFavorites(
+      {String? convId, String? role}) async {
+    _ensure();
+    final qs = <String>[
+      if (convId != null && convId.isNotEmpty) 'conv_id=$convId',
+      if (role != null && role.isNotEmpty) 'role=$role',
+    ];
+    final path =
+        qs.isEmpty ? '/api/message-favorites' : '/api/message-favorites?${qs.join('&')}';
+    final d = await _http('GET', path) as Map<String, dynamic>;
+    final list = (d['favorites'] as List?) ?? const [];
+    return list
+        .whereType<Map>()
+        .map((m) => Map<String, dynamic>.from(m))
+        .toList();
+  }
+
+  /// 收藏一条消息（幂等：同 conv+msg 已收藏返回 already=true）。
+  /// 返回 (ok, already)——ok=false 表示会话/消息不存在（如实失败不伪造）。
+  Future<({bool ok, bool already})> addMessageFavorite(
+      String convId, String msgId, {String note = ''}) async {
+    _ensure();
+    try {
+      final d = await _http('POST', '/api/message-favorites', {
+        'conv_id': convId,
+        'msg_id': msgId,
+        if (note.isNotEmpty) 'note': note,
+      }) as Map<String, dynamic>;
+      return (ok: d['ok'] == true, already: d['already'] == true);
+    } catch (_) {
+      return (ok: false, already: false);
+    }
+  }
+
+  /// 删除收藏（返回 false = 不存在）。
+  Future<bool> deleteMessageFavorite(String favId) async {
+    _ensure();
+    try {
+      final d = await _http('DELETE', '/api/message-favorites/$favId')
+          as Map<String, dynamic>;
+      return d['ok'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   // ===================== 统计 =====================
   Future<Map<String, dynamic>> getStats() async {
     _ensure();
