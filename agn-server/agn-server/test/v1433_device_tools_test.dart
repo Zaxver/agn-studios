@@ -46,7 +46,7 @@ void main() {
   group('T. 工具声明', () {
     test('T1 deviceToolSchemas 15 项结构合法且名称唯一', () {
       final s = deviceToolSchemas();
-      expect(s.length, 35, reason: '15 基础 + 10 BLE（B5）+ 3 系统工具（I6）+ 4 后台 Shell（M3+C1部分）+ 2 圈选识屏（B12）+ 1 本地 OCR（K3）');
+      expect(s.length, 41, reason: '15 基础 + 10 BLE（B5）+ 3 系统工具（I6）+ 4 后台 Shell（M3+C1部分）+ 2 圈选识屏（B12）+ 1 本地 OCR（K3）+ 6 音乐控制（v3 第六十二批）');
       assertSchemaShape(s);
       expect(schemaNames(s), kDeviceToolNames);
     });
@@ -68,7 +68,7 @@ void main() {
               ((s['function'] as Map)['parameters'] as Map)
                   .cast<String, dynamic>(),
       };
-      expect(byName.length, 47, reason: '29 设备 + 12 浏览器（B10 +7、B5 +10、I6 +3、M3 +3、C1部分 +1、B12 +2、K3 +1）');
+      expect(byName.length, 53, reason: '29 设备 + 12 浏览器（B10 +7、B5 +10、I6 +3、M3 +3、C1部分 +1、B12 +2、K3 +1、音乐 +6（v3 第六十二批））');
       expect((byName['ui_click_text']!['required'] as List),
           contains('text'));
       expect((byName['js_eval']!['required'] as List), contains('code'));

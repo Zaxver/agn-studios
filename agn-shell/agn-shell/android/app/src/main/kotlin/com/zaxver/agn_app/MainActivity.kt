@@ -768,6 +768,24 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                    // v3 审计报告（第六十二批）：音乐播放控制工具族
+                    //（music_status/play/pause/seek/queue/volume，MediaSession）。
+                    "music_status", "music_play", "music_pause",
+                    "music_seek", "music_queue", "music_volume" -> {
+                        val r = MusicChannel.dispatch(tool, args)
+                        Pair(
+                            if (r["ok"] == true)
+                                buildString {
+                                    append(r["state_text"] ?: "")
+                                    r["error"]?.let { append(it) }
+                                    r["sessions"]?.let { s ->
+                                        append("活跃媒体会话 ${ (s as? List<*>)?.size ?: 0 } 个")
+                                    }
+                                    r["title"]?.let { append(" · $it") }
+                                }
+                            else "音乐控制失败: ${r["error"]}",
+                            r["ok"] == true)
+                    }
                     else -> Pair("未知桥接工具: $tool", false)
                 }
             } catch (e: Exception) {

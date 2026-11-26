@@ -4008,6 +4008,14 @@ String relevantMemories(String? query) {
         'ble_subscribe': 'ble_subscribe',
         'ble_unsubscribe': 'ble_unsubscribe',
         'ble_notifications': 'ble_notifications',
+        // v3 审计报告（第六十二批）：音乐播放控制工具族，前端路由到
+        // agn/system.bridgeTool（Kotlin MusicChannel，MediaSession）。
+        'music_status': 'music_status',
+        'music_play': 'music_play',
+        'music_pause': 'music_pause',
+        'music_seek': 'music_seek',
+        'music_queue': 'music_queue',
+        'music_volume': 'music_volume',
       };
       if (bridged.containsKey(name)) {
         return _clipResult(await _bridgeTool(bridged[name]!, args));

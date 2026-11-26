@@ -53,6 +53,13 @@ const Set<String> kDeviceToolNames = <String>{
   'ble_subscribe',
   'ble_unsubscribe',
   'ble_notifications',
+  // v3 审计报告（第六十二批）：音乐播放控制工具族（MediaSession）。
+  'music_status',
+  'music_play',
+  'music_pause',
+  'music_seek',
+  'music_queue',
+  'music_volume',
 };
 
 /// 浏览器 Agent 工具（需前端有活跃的 WebView 页面，否则如实不可用）。
@@ -392,6 +399,34 @@ List<Map<String, dynamic>> deviceToolSchemas() => <Map<String, dynamic>>[
           '断开时清空）。用 ble_subscribe 开始订阅。', <String, dynamic>{
         'device_id': <String, dynamic>{'type': 'string', 'description': '设备地址'},
       }, req: <String>['device_id']),
+      // ── v3 审计报告（第六十二批）：音乐播放控制工具族（MediaSession）──
+      _fn('music_status',
+          '查询当前活跃的媒体会话（全部或指定 App）：播放状态/曲目/专辑/'
+          '进度。不指定 package 返回全部活跃会话。', <String, dynamic>{
+        'package': <String, dynamic>{'type': 'string', 'description': '目标 App 包名（可选，缺省返回全部）'},
+      }),
+      _fn('music_play',
+          '恢复媒体播放（对目标 App 的媒体会话发送 play）。', <String, dynamic>{
+        'package': <String, dynamic>{'type': 'string', 'description': '目标 App 包名（可选，缺省取正在播放/第一个会话）'},
+      }),
+      _fn('music_pause',
+          '暂停媒体播放（对目标 App 的媒体会话发送 pause）。', <String, dynamic>{
+        'package': <String, dynamic>{'type': 'string', 'description': '目标 App 包名（可选）'},
+      }),
+      _fn('music_seek',
+          '跳转到指定播放位置（毫秒）。', <String, dynamic>{
+        'package': <String, dynamic>{'type': 'string', 'description': '目标 App 包名（可选）'},
+        'position_ms': <String, dynamic>{'type': 'integer', 'description': '目标位置（毫秒）'},
+      }, req: <String>['position_ms']),
+      _fn('music_queue',
+          '读取目标会话的播放队列（曲目列表，部分 App 不暴露队列）。', <String, dynamic>{
+        'package': <String, dynamic>{'type': 'string', 'description': '目标 App 包名（可选）'},
+      }),
+      _fn('music_volume',
+          '查询或设置系统媒体音量（STREAM_MUSIC）。不传 set 查询；'
+          '传 set 设置（自动夹取 0..max）。', <String, dynamic>{
+        'set': <String, dynamic>{'type': 'integer', 'description': '目标音量（可选，缺省查询）'},
+      }),
     ];
 
 /// 12 个浏览器 Agent 工具声明。全部经 /api/browser/* 校验后由前端 WebView 执行。

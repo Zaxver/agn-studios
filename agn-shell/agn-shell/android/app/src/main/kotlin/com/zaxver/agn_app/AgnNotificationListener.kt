@@ -45,21 +45,39 @@ class AgnNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         sConnected = true
+        instance = this
     }
 
     override fun onListenerDisconnected() {
         sConnected = false
+        if (instance === this) instance = null
     }
-
     companion object {
         private val buffer = ArrayDeque<Map<String, Any>>()
         private val bufferLock = Any()
         @Volatile
         private var sConnected: Boolean = false
+        // v3 审计（第六十二批）：服务实例引用——音乐控制（MediaSession）与
+        // 音量调节需要 Context（getActiveSessions / AudioManager），服务
+        // 连接时自存、断开置空（与 sConnected 同步生命周期）。
+        @Volatile
+        var instance: AgnNotificationListener? = null
+            private set
 
         /** 通知读取是否可用（组件已启用 + 服务已连接）。 */
         fun isGranted(): Boolean = sConnected
-
+        // v3 审计（第六十二批）：媒体会话列表——NotificationListenerService
+        // 的官方 API（getActiveSessions），音乐控制（music_* 工具族）经此
+        // 拿到其他 App 的 MediaController。未授权返回空列表。
+        fun activeMediaSessions(): List<android.media.session.MediaController> {
+            val s = instance ?: return emptyList()
+            return try {
+                s.getActiveSessions(
+                    android.content.ComponentName(s, AgnNotificationListener::class.java))
+            } catch (e: Exception) {
+                emptyList()
+            }
+        }
         /** 最近 [limit] 条通知（新到旧）。 */
         fun recent(limit: Int): List<Map<String, Any>> {
             synchronized(bufferLock) {
