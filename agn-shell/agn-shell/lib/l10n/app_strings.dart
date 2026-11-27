@@ -1032,6 +1032,14 @@ const Map<String, String> _en = {
   '导入失败：{p0}': 'Import failed: {p0}',
   '暂无角色卡可导出': 'No card to export',
   '导出为 JSON（PNG 内嵌导出暂不支持）': 'Export as JSON (PNG embed not yet supported)',
+  // v3 审计 §7.5（第七十三批）：工具确认门授权卡。
+  '本任务不再询问': "Don't ask again for this task",
+  '已允许': 'Allowed',
+  '已拒绝': 'Denied',
+  '已允许（本任务不再询问）': 'Allowed (no more prompts this task)',
+  '确认超时，已自动拒绝': 'Timed out, auto-denied',
+  '{p0} 秒后自动拒绝': 'Auto-deny in {p0} s',
+  '答复回传失败：{p0}': 'Failed to send answer: {p0}',
 };
 
 const Map<String, String> _ja = {
@@ -2020,4 +2028,12 @@ const Map<String, String> _ja = {
   '导入失败：{p0}': 'インポート失敗：{p0}',
   '暂无角色卡可导出': 'エクスポートできるカードがありません',
   '导出为 JSON（PNG 内嵌导出暂不支持）': 'JSON でエクスポート（PNG 埋め込みは未対応）',
+  // v3 审计 §7.5（第七十三批）：工具确认门授权卡。
+  '本任务不再询问': 'このタスクでは尋ねない',
+  '已允许': '許可しました',
+  '已拒绝': '拒否しました',
+  '已允许（本任务不再询问）': '許可しました（このタスクでは尋ねません）',
+  '确认超时，已自动拒绝': '確認がタイムアウト、自動拒否しました',
+  '{p0} 秒后自动拒绝': '{p0} 秒後に自動拒否',
+  '答复回传失败：{p0}': '回答の送信に失敗：{p0}',
 };

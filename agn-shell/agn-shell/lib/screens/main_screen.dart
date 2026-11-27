@@ -17,6 +17,8 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:photo_manager/photo_manager.dart';
 import '../models/agn_models.dart';
+// v3 审计 §7.5（第七十三批）：授权卡纯函数层（决策映射 + 倒计时）。
+import '../models/confirm_card.dart';
 import '../services/agn_api.dart';
 import '../services/agn_theme.dart';
 import '../services/brand.dart';
@@ -259,6 +261,39 @@ class _MainScreenState extends State<MainScreen> {
       ),
     ).then((r) => r ?? 'deny').timeout(const Duration(seconds: 60),
         onTimeout: () => 'deny');
+  }
+
+  /// v3 审计 §7.5（第七十三批）：授权卡气泡答复回传——
+  /// 点击 允许 / 本任务不再询问 / 拒绝 → POST /api/chat/confirm
+  /// {convId, id, decision}；失败如实提示（后端按超时=拒绝兜底，不阻塞生成）。
+  void _answerConfirmRequest(ConfirmCardState s, ConfirmChoice choice) {
+    // 已决定的卡不再重复回传（按钮防抖）。
+    if (s.settled) return;
+    // 本地即时更新气泡状态（后端到达前先定格 UI）。
+    setState(() {
+      for (final p in _streamParts) {
+        if (p['kind'] == 'confirm') {
+          final cur = p['state'];
+          if (cur is ConfirmCardState && cur.id == s.id) {
+            p['state'] = cur.copyWith(choice: choice);
+          }
+        }
+      }
+    });
+    unawaited(() async {
+      try {
+        await widget.api.httpPost('/api/chat/confirm', body: {
+          'convId': s.convId,
+          'id': s.id,
+          'decision': confirmChoiceName(choice),
+        });
+      } catch (e) {
+        // 回传失败如实提示（不伪造成功；后端 30s 超时按拒绝兜底）。
+        if (mounted) {
+          _snack(trParams('答复回传失败：{p0}', {'p0': '$e'}), warn: true);
+        }
+      }
+    }());
   }
   /// v1.4.0：刷新工作区/终端绑定状态（设置变化后调用）
   Future<void> _refreshWorkspaceState() async {
@@ -868,6 +903,17 @@ class _MainScreenState extends State<MainScreen> {
       case 'bridge':
         // v1.4.0：原生能力桥接（后端工具请求 → MethodChannel 执行 → 回传）
         _handleBridge(data);
+        break;
+      case 'confirm_request':
+        // v3 审计 §7.5（第七十三批）：工具确认门（授权卡气泡）——
+        // 会话隔离同工具事件；插入时序块流渲染（kind:'confirm'），
+        // 三按钮答复经 POST /api/chat/confirm 回传。
+        if (_evForHiddenConv(data)) break;
+        setState(() {
+          _firstChunkAt ??= DateTime.now();
+          _streamParts.add({'kind': 'confirm', 'state': ConfirmCardState.fromEvent(data)});
+        });
+        _scrollToBottom();
         break;
       case 'memory_changed':
         // v1.4.13：AI 通过 save_memory 工具写入记忆 → 刷新前端记忆缓存，
@@ -2574,6 +2620,18 @@ class _MainScreenState extends State<MainScreen> {
         final c = items[i]['call'];
         if (c is ToolCall) {
           widgets.add(_ToolCallsCard(calls: [c]));
+          widgets.add(const SizedBox(height: 8));
+          sawAny = true;
+        }
+        i++;
+      } else if (kind == 'confirm') {
+        // v3 审计 §7.5（第七十三批）：授权卡气泡块（三按钮 + 30s 倒计时）。
+        final s = items[i]['state'];
+        if (s is ConfirmCardState) {
+          widgets.add(_ConfirmCard(
+            state: s,
+            onDecide: (choice) => _answerConfirmRequest(s, choice),
+          ));
           widgets.add(const SizedBox(height: 8));
           sawAny = true;
         }
@@ -5820,4 +5878,197 @@ class _GenStats {
     required this.totalMs,
     required this.tps,
   });
+}
+
+/// v3 审计 §7.5（第七十三批）：授权卡「允许」按钮字体（顶层 const，
+/// l10n tr() 非 const——样式抽离保 const 语义，零 analyze 新增）。
+const TextStyle _kAllowBtnStyle =
+    TextStyle(fontSize: 12, color: Colors.black);
+
+/// v3 审计 §7.5（第七十三批）：工具确认门授权卡气泡。
+///
+/// - 三按钮：允许 / 本任务不再询问（allow_always）/ 拒绝；
+/// - 倒计时进度条 + 秒文案（后端事件 timeout_sec 初始化，1s 刷新）；
+/// - 超时自动变拒绝态（本地倒计时到 0；后端同时按超时=拒绝兜底——
+///   即使本地错过（息屏/卡顿），后端 30s 无回传也会如实拒绝，不阻塞生成）；
+/// - 已决定后按钮禁用（防重复回传）。
+class _ConfirmCard extends StatefulWidget {
+  final ConfirmCardState state;
+  final void Function(ConfirmChoice) onDecide;
+  const _ConfirmCard({required this.state, required this.onDecide});
+  @override
+  State<_ConfirmCard> createState() => _ConfirmCardState2();
+}
+
+class _ConfirmCardState2 extends State<_ConfirmCard> {
+  late int _remainingMs;
+  Timer? _ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    _remainingMs = widget.state.remainingMs;
+    _ticker = Timer.periodic(const Duration(milliseconds: 250), (t) {
+      if (!mounted || widget.state.settled) {
+        t.cancel();
+        return;
+      }
+      setState(() => _remainingMs -= 250);
+      if (_remainingMs <= 0) {
+        // 前端本地超时定格为拒绝态（后端同口径兜底）。
+        setState(() => _remainingMs = 0);
+        t.cancel();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.state;
+    final settled = s.settled || _remainingMs <= 0;
+    final total = s.remainingMs <= 0 ? 1 : s.remainingMs;
+    final prog = progressValue(_remainingMs, total);
+    // 参数摘要（首 4 项，每项截 60 字——与既有确认弹窗同口径）。
+    final argDesc = s.args.entries.take(4).map((e) {
+      final v = e.value.toString();
+      return '${e.key}: ${v.length > 60 ? '${v.substring(0, 60)}…' : v}';
+    }).join('\n');
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: AppC.card2,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+            color: s.timedOut || s.choice == ConfirmChoice.deny
+                ? AppC.err
+                : AppC.border,
+            width: 0.8),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Icon(Icons.verified_user_outlined,
+                size: 13, color: Brand.primaryDeep),
+            const SizedBox(width: 6),
+            Text(tr('AI 请求执行工具'),
+                style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: AppC.link)),
+            const Spacer(),
+            if (settled)
+              Icon(
+                s.timedOut || s.choice == ConfirmChoice.deny
+                    ? Icons.block_outlined
+                    : Icons.check_circle_outline,
+                size: 13,
+                color: s.timedOut || s.choice == ConfirmChoice.deny
+                    ? AppC.err
+                    : AppC.ok,
+              ),
+          ]),
+          const SizedBox(height: 6),
+          Text(trParams('工具：{p0}', {'p0': s.tool}),
+              style: const TextStyle(
+                  fontSize: 12, fontWeight: FontWeight.w600)),
+          if (argDesc.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: AppC.sheet2,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(argDesc,
+                  style:
+                      TextStyle(fontSize: 11, color: AppC.fg2, height: 1.5)),
+            ),
+          ],
+          const SizedBox(height: 8),
+          if (!settled) ...[
+            // 倒计时进度条 + 秒文案
+            ClipRRect(
+              borderRadius: BorderRadius.circular(3),
+              child: SizedBox(
+                height: 4,
+                width: double.infinity,
+                child: LinearProgressIndicator(
+                  value: prog,
+                  minHeight: 4,
+                  backgroundColor: AppC.sheet2,
+                  valueColor: AlwaysStoppedAnimation(
+                      prog < 0.25 ? AppC.warn : Brand.primary),
+                ),
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              countdownText(_remainingMs, tr),
+              style: TextStyle(fontSize: 10.5, color: AppC.fg2),
+            ),
+            const SizedBox(height: 8),
+            // 三按钮：拒绝 / 本任务不再询问 / 允许
+            Row(children: [
+              Expanded(
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 34),
+                  ),
+                  onPressed: () => widget.onDecide(ConfirmChoice.deny),
+                  child: Text(tr('拒绝'),
+                      style: TextStyle(
+                          fontSize: 12, color: AppC.err)),
+                ),
+              ),
+              Expanded(
+                flex: 2,
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 34),
+                  ),
+                  onPressed: () => widget.onDecide(ConfirmChoice.allowAlways),
+                  child: Text(tr('本任务不再询问'),
+                      style: TextStyle(
+                          fontSize: 11, color: AppC.fg2)),
+                ),
+              ),
+              Expanded(
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                      backgroundColor: Brand.primary,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 34)),
+                  onPressed: () => widget.onDecide(ConfirmChoice.allow),
+                  child: Text(tr('允许'), style: _kAllowBtnStyle),
+                ),
+              ),
+            ]),
+          ] else ...[
+            // 已决定/超时态：状态文案定格
+            Text(
+              s.settled
+                  ? tr(settledStateTextKey(s))
+                  : tr('确认超时，已自动拒绝'),
+              style: TextStyle(
+                  fontSize: 11,
+                  color: s.timedOut || s.choice == ConfirmChoice.deny
+                      ? AppC.err
+                      : AppC.ok),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }

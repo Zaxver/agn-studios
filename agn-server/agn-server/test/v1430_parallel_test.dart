@@ -63,12 +63,13 @@ void main() {
       expect(identical(c.terminalLogger, logger), isTrue);
     });
 
-    test('3 toJson 不含 terminalLogger（键集合固定 5 项）', () {
+    test('3 toJson 不含 terminalLogger（键集合固定 6 项）', () {
       void logger(String cmd, String out) {}
       final j = LlmRequestContext(terminalLogger: logger).toJson();
       expect(j.containsKey('terminalLogger'), isFalse);
       expect(j.containsKey('terminal_logger'), isFalse);
       expect(j.keys.toSet(), <String>{
+        'conv_id',
         'debug_level',
         'client_env',
         'workspace_bound',

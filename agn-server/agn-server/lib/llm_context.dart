@@ -15,6 +15,7 @@ import 'dart:async';
 /// 一次 chat 请求专属的状态快照（替代 LlmService 单例上的全局可变字段）。
 class LlmRequestContext {
   const LlmRequestContext({
+    this.convId = '',
     this.debugLevel = 'normal',
     this.clientEnv = const <String, dynamic>{},
     this.workspaceBound = false,
@@ -23,6 +24,9 @@ class LlmRequestContext {
     this.terminalLogger,
   });
 
+  /// v3 审计 §7.5（第七十三批）：本请求所属会话 id（确认门会话级
+  /// allow_always 记忆与 confirm_request 事件回传用；空 = 无 Zone 旧路径）。
+  final String convId;
   final String debugLevel;
   final Map<String, dynamic> clientEnv;
   final bool workspaceBound;
@@ -33,6 +37,7 @@ class LlmRequestContext {
   /// 供日志 / REST 自检使用。terminalLogger 是函数句柄，既不可 JSON 序列化、
   /// 也属进程内回调，因此刻意不写入（契约要求）。
   Map<String, dynamic> toJson() => <String, dynamic>{
+        'conv_id': convId,
         'debug_level': debugLevel,
         'client_env': clientEnv,
         'workspace_bound': workspaceBound,
