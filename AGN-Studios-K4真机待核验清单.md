@@ -19,10 +19,10 @@
 | 9 | 67 | 不完整#22 占位符变量 12 个 | ✅ 已推 |
 | 10 | 68 | 不完整#24 QR 扫码导入 Provider | ✅ 已推 |
 | 11 | 69 | 不完整#13 用量逐次记录（tag/provider/params/usage） | ✅ 已推 |
-| 12 | 70 | 不完整#3 QuickJS Tools 代理+fetch 注入 | ⬜ |
-| 13 | 71 | 不完整#8 免费渲染兜底（Firecrawl 模式） | ⬜ |
-| 14 | 72 | 第七章 7.4 模型级配置 | ⬜ |
-| 15 | 73 | 第七章 7.5 提问卡/授权卡 | ⬜ |
+| 12 | 70 | 不完整#3 QuickJS Tools 代理+fetch 注入 | ✅ 已推 |
+| 13 | 71 | 不完整#8 免费渲染兜底（Firecrawl 模式） | ✅ 已推 |
+| 14 | 72 | 第七章 7.4 模型级配置 | ✅ 已推 |
+| 15 | 73 | 第七章 7.5 提问卡/授权卡 | ✅ 已推 |
 | 16 | 74 | 第七章 7.6 应用名单精细权限 | ✅ 已推 |
 | 17 | 75 | 第七章 7.7 A11yKeeper + 7.8 不打扰模式 | ✅ 已推 |
 | 18 | — | 第七章 7.1 WebUI 完整版（量级大，单列） | ⬜ |
@@ -70,6 +70,10 @@
 | 64 | OAuth vault 断链核验 | ChatGPT/Grok 官方账号授权（设置页 OAuth 授权入口）→ 换到的 token 落 oauthTokenVault → llm.dart _effectiveApiKey 直取；v1431 换 token 后续请求免手动填 Key |
 | 65 | 快捷消息绑定助手面板 | 助手设置绑定快捷消息（quickMessageIds）→ 聊天页优先展示绑定列表；未绑定助手走全局短语（兼容）；非存在短语 id 如实跳过 |
 | 66 | 浏览器 Agent 8 新工具 | BrowserAgentScreen 内 browser_fill_form 表单填充 / browser_select_option 下拉选择 / browser_file_upload（如实 needs_manual）/ browser_run_code JS / browser_wait_for 等待 / browser_resize 视口 / browser_network_requests 请求列表 / browser_tabs 多标签；v1433 byName=62（75 批 +A11yKeeper） |
+| 70 | QuickJS Tools 代理+fetch 注入 | js_eval sandbox=tools 时注入 fetch（10s 超时/仅 http(s)/256KB 截断）+ Tools.Files（realPath 工作区根内强制/写≤1MB）；sandbox=pure 默认零回归；tool_pkg_runtime 文案升级 |
+| 71 | 免费渲染兜底 | web_scraper：已配 Key 走付费通道 → 无 Key 走 r.jina.ai 免费层（free_tier 标注）→ 都失败 rendered:false 如实；免费通道 URL 可注入参数（mock 可测） |
+| 72 | 模型级配置 | ①设置页模型编辑：max_output（32K-1M）/input_types/thinking_level 字段；②POST /api/models/fetch {prov} 按提供商拉上游模型列表（免手填 base）；③新对话默认策略 general.new_chat_model = last|default:id；④l10n 三语 |
+| 73 | 提问卡/授权卡 | ①config.extras.tool_confirm {enabled,tools} 确认门：名单内工具挂起等人工；②前端授权卡气泡三按钮（允许/本任务不再询问/拒绝）+倒计时；③30 秒超时=拒绝如实落库；④allow_always 会话级记忆；⑤POST /api/chat/confirm 回传 |
 | 74 | 应用名单精细权限 | 扩展功能页（工具权限 tab 底部）：①按包名添加应用 + 三态策略（不碰/每一步都确认/照常）；②从「不碰」放宽（含删除）弹「我知道风险，仍然修改」确认；③保存后策略推送 Kotlin 无障碍策略门：前台 App 为 block 时 ui_* 操作返回 blocked_by_policy；④confirm 态当前如实拦截提示需人工（73 批确认协议接入后升级）；⑤策略持久化 config.extras.app_policies，App 重启进扩展页自动重推 |
 | 75 | A11yKeeper + 不打扰模式 | 扩展功能页（工具权限 tab 底部，Android 14+ 才显示）：①特权通道四态（Shizuku/Sui/Root/自连 ADB）检测展示（建议 Shizuku，不替用户选）；②「保持通道」开关：开启后 2 秒 tick 查无障碍连接态，断连自动经 Shizuku/su 写 secure.enabled_accessibility_services 重绑（remove 1 秒后 add）；③a11y_keep 工具（AI 可查 status/主动 heal）；④无特权通道时如实报错不伪造；⑤连续 3 次自愈失败自动停手（防刷 settings put），恢复即清零 |
 
