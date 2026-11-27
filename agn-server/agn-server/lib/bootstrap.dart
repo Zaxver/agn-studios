@@ -116,7 +116,10 @@ class AgnServer {
     final root = Router();
     // v1.4.25：扩展 REST（权限 / FTS / 翻译 / 同步 / 定时 / 预设 / 文档解析），
     // 精确路由注册在 /api/ 通配 mount 之前，避免被吞掉。
-    ApiExtras(store, workspaceDir: workspaceDir).register(root);
+    // v3 审计 §7.5（第七十三批）：注入 chat.llm（工具确认门 /api/chat/confirm
+    // 回传需与挂起侧同一 LlmService.confirmGate 实例）。
+    ApiExtras(store, workspaceDir: workspaceDir, llm: chat.llm)
+        .register(root);
     // v1.4.26：高级设置 REST（transformer / 渲染 / 工具运行时 / 统计 / 任务板 /
     // 深度搜索 / 记忆 / 辅助工具）。同样注册在 /api/ 通配 mount 之前。
     // chat.llm 为同进程单例，统计与任务板与真实工具循环共享。

@@ -29,6 +29,9 @@ import 'migration_rikka_operit.dart'
 import 'theme_presets.dart'
     show kThemePresets, themePresetPatch, parseAssistantPreset;
 import 'ids.dart' show Ids;
+// v3 审计 §7.5（第七十三批）：工具确认门（类型仅用于 /api/chat/confirm）。
+import 'llm.dart' show LlmService;
+import 'tool_confirm_gate.dart' show parseConfirmDecision;
 // v1.4.34 审计 O1：Skills 三路导入（本地 ZIP / 单 Markdown / GitHub URL）。
 import 'skill_importer.dart'
     show importSkillFromGithub, importSkillFromMarkdown, importSkillFromZipBytes;
@@ -41,10 +44,14 @@ import 'userscripts.dart';
 import 'tool_permissions.dart';
 
 class ApiExtras {
-  ApiExtras(this.store, {this.workspaceDir = ''});
+  ApiExtras(this.store, {this.workspaceDir = '', this.llm});
 
   final Store store;
   final String workspaceDir;
+  /// v3 审计 §7.5（第七十三批）：LlmService 单例（confirmGate 注册表所在）。
+  /// 可选注入——bootstrap 传 chat.llm；纯 store 测试不传时
+  /// /api/chat/confirm 如实报「确认门不可用」而非崩溃。
+  final LlmService? llm;
 
   // ---------------- 注册 ----------------
 
@@ -141,6 +148,9 @@ class ApiExtras {
     root.post('/api/documents/parse', _parseDocument);
     root.get('/api/inbox', _getInbox);
     root.post('/api/inbox/read', _markInboxRead);
+    // v3 审计 §7.5（第七十三批）：工具确认门回传——前端授权卡气泡三态答复
+    // （allow / allow_always / deny）经本端点唤醒挂起中的工具执行。
+    root.post('/api/chat/confirm', _chatConfirm);
   }
 
   // ---------------- 通用辅助 ----------------
@@ -1007,6 +1017,52 @@ class ApiExtras {
     e['inbox'] = items;
     _writeExtras(e);
     return _json({'ok': true, 'changed': changed});
+  }
+
+  // ================= v3 审计 §7.5（第七十三批）：工具确认门回传 =================
+  /// POST /api/chat/confirm {convId, id, decision}
+  /// - decision ∈ allow / allow_always / deny（其余 → 400，不静默放行）
+  /// - id 无挂起（迟到/伪造/已超时）→ ok:false 如实告知（不冒充成功回传）
+  /// - convId 校验：挂起事件的会话与回传会话不一致 → 拒绝（防跨会话越权放行）
+  /// - 正常 → 唤醒挂起方，工具执行继续/短路
+  Future<Response> _chatConfirm(Request req) async {
+    final body = await _body(req);
+    final l = llm;
+    if (l == null) {
+      return _json(
+          {'ok': false, 'error': '确认门不可用（后端未注入 LlmService）'}, 503);
+    }
+    final id = (body['id'] ?? '').toString();
+    if (id.isEmpty) {
+      return _json({'ok': false, 'error': '缺少 id（confirm_request 的唯一 id）'}, 400);
+    }
+    final decision = parseConfirmDecision(body['decision']);
+    if (decision == null) {
+      return _json({
+        'ok': false,
+        'error': 'decision 必须是 allow / allow_always / deny',
+      }, 400);
+    }
+    final convId = (body['convId'] ?? body['conv_id'] ?? '').toString();
+    // 会话归属校验：挂起条目登记的 convId 与回传不符 → 拒绝（越权防护）。
+    // 挂起条目查表由 gate 内部完成，这里先经 pendingMap 比对——gate 未登记
+    // 该 id 时 resolve 也会返回 false，两道防线一致。
+    if (!l.confirmGate.hasPending(id, convId)) {
+      return _json({
+        'ok': false,
+        'error': convId.isEmpty
+            ? '确认请求不存在或已结束（迟到/已超时/伪造 id）'
+            : '确认请求不存在、已结束或不属于该会话（迟到/已超时/越权）',
+      }, 404);
+    }
+    final resolved = l.confirmGate.resolve(id, decision);
+    if (!resolved) {
+      // 竞态：查表后恰被超时摘除——如实告知。
+      return _json({'ok': false, 'error': '确认请求刚刚超时，未生效'}, 409);
+    }
+    store.log('info', 'confirm_gate',
+        '回传决定 id=$id decision=${body['decision']} conv=$convId');
+    return _json({'ok': true, 'decision': body['decision']});
   }
 
   // ---------------- 文档解析 ----------------

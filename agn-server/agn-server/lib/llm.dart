@@ -69,6 +69,8 @@ import 'skill_md.dart'
     show SkillDoc, parseSkillMd, parseSkillScripts, skillToolSchemas;
 import 'store.dart';
 import 'stream_journal.dart';
+// v3 审计 §7.5（第七十三批）：工具确认门（提问卡/授权卡挂起-回传）。
+import 'tool_confirm_gate.dart';
 // 审计 2026-11 §三.9：工作流引擎（batch3 已建引擎，本批接线为工具）。
 import 'workflow_engine.dart';
 import 'sub_agent.dart'
@@ -157,11 +159,19 @@ class _NoMockOverrides extends HttpOverrides {
 class LlmService {
   /// v1.4.33 P0-4：可选注入 OAuth token 交换器（默认使用全局内存态 vault）。
   /// 既有 `LlmService(store)` 调用逐字不变，注入仅用于离线集成测试真刷新。
-  LlmService(this.store, {OAuthTokenExchange? oauthExchange})
-      : _oauthExchange = oauthExchange;
+  /// v3 审计 §7.5（第七十三批）：可选注入工具确认门（默认 30s 超时；
+  /// 测试注入短时限防挂死，生产单例语义不变）。
+  LlmService(this.store, {OAuthTokenExchange? oauthExchange,
+      ToolConfirmGate? confirmGate})
+      : _oauthExchange = oauthExchange,
+        confirmGate = confirmGate ?? ToolConfirmGate();
 
   final Store store;
   final OAuthTokenExchange? _oauthExchange;
+  /// v3 审计 §7.5（第七十三批）：工具确认门（提问卡/授权卡挂起-回传）。
+  /// 默认配置 enabled:false 全关 → _runToolWrapped 零回归；REST
+  /// POST /api/chat/confirm 经 ApiExtras 回传到本实例。
+  final ToolConfirmGate confirmGate;
 
   // v1.4.30 · 并行对话（P2 A-4）：以下 6 个请求级可变状态原本是实例字段，
   // 后端 `unawaited(_handleChat(...))` 允许多流并发时会互相串（调试等级、
@@ -788,10 +798,87 @@ class LlmService {
     return true;
   }
 
+/// v3 审计 §7.5（第七十三批）：工具确认门判定 + 挂起等待。
+  ///
+  /// 返回 null = 放行（未启用 / 未命中名单 / 会话级 allow_always 已覆盖），
+  /// 调用方继续原执行链；返回非 null Map = 工具结果（拒绝/超时，如实说明，
+  /// 不伪造成功），调用方直接短路返回。
+  ///
+  /// - 名单来源：`config.extras.tool_confirm = {enabled, tools: [...]}`
+  ///   （默认 enabled:false 全关——零回归保证）。
+  /// - 命中且未放行 → `confirmGate.create(...)` 登记 + 经 [onEvent] 发
+  ///   `confirm_request` 事件（前端授权卡气泡），再 await REST 回传
+  ///   （POST /api/chat/confirm）或超时（默认 30s，超时=拒绝）。
+  /// - `allow_always` → 写入会话级记忆（convId × tool），同会话后续直接放行。
+  /// - convId 取自 Zone 上下文（chat.dart 注入；无 Zone 时按空串记账，
+  ///   allow_always 记忆仍生效于空会话键，不影响既有行为）。
+  Future<Map<String, dynamic>?> _maybeConfirmTool(
+      String name, Map<String, dynamic> args,
+      void Function(Map<String, dynamic>)? onEvent) async {
+    final extras = _cfgMap(store.config['extras']);
+    final tc = _cfgMap(extras['tool_confirm']);
+    if (tc['enabled'] != true) return null; // 默认关 → 零回归
+    final tools = (tc['tools'] as List?)
+            ?.map((e) => e.toString())
+            .where((s) => s.isNotEmpty)
+            .toSet() ??
+        const <String>{};
+    if (tools.isEmpty || !tools.contains(name)) return null;
+    final convId = currentLlmContext()?.convId ?? '';
+    if (convId.isNotEmpty && confirmGate.sessionAllows(convId, name)) {
+      return null; // 会话级 allow_always 已覆盖 → 直接放行
+    }
+    // 登记挂起 + 发 confirm_request 事件（前端授权卡气泡）。
+    final wait = confirmGate.create(ConfirmPending(
+      id: confirmGate.idGen(),
+      tool: name,
+      args: args,
+      convId: convId,
+    ));
+    onEvent?.call(wait.eventPayload());
+    store.log('info', 'confirm_gate',
+        '工具「$name」等待用户确认（conv=$convId id=${wait.pending.id}）');
+    final outcome = await wait.awaitDecision();
+    switch (outcome.decision) {
+      case ConfirmDecision.allowAlways:
+        if (convId.isNotEmpty) confirmGate.allowAlways(convId, name);
+        store.log('info', 'confirm_gate',
+            '用户允许工具「$name」本任务不再询问（conv=$convId）');
+        return null; // 放行
+      case ConfirmDecision.allow:
+        store.log('info', 'confirm_gate', '用户允许执行工具「$name」');
+        return null; // 放行
+      case ConfirmDecision.deny:
+        if (outcome.timedOut) {
+          store.log('warn', 'confirm_gate',
+              '工具「$name」确认超时（${confirmGate.timeout.inSeconds}s）→ 按拒绝处理');
+          return <String, dynamic>{
+            'success': false,
+            'output': '工具「$name」确认超时'
+                '（${confirmGate.timeout.inSeconds} 秒内未收到答复），已按拒绝处理，'
+                '本次未执行。请向用户说明后按用户指示继续。',
+          };
+        }
+        store.log('info', 'confirm_gate', '用户拒绝执行工具「$name」');
+        return <String, dynamic>{
+          'success': false,
+          'output': '用户拒绝了本次「$name」工具执行。请勿重复尝试相同操作。',
+        };
+    }
+  }
+
   /// 工具执行统一包装：pre Hook 改参 → 沙箱校验 → 真实执行 → 统计/任务板
   /// → post Hook 改输出。全部配置缺省时等价于直接调用 _runTool。
+  /// v3 审计 §7.5（第七十三批）：开头插入工具确认门——命中
+  /// config.extras.tool_confirm.tools 名单且 enabled 时挂起等待
+  /// confirm_request 事件的 REST 回传（超时=拒绝，如实落库不伪造）。
+  /// 默认 enabled:false → 门完全关闭，既有行为零回归。
   Future<Map<String, dynamic>> _runToolWrapped(
-      String name, Map<String, dynamic> args) async {
+      String name, Map<String, dynamic> args,
+      {void Function(Map<String, dynamic>)? onEvent}) async {
+    // —— 确认门（§7.5）：名单命中且未被会话级 allow_always 覆盖 → 挂起 ——
+    final gateResult = await _maybeConfirmTool(name, args, onEvent);
+    if (gateResult != null) return gateResult;
     final hooks = _toolHooks();
     final effective = hooks.isEmpty ? args : applyPreHooks(name, args, hooks);
     if (!_sandboxAllows(name, effective)) {
@@ -2025,8 +2112,12 @@ String relevantMemories(String? query) {
         metas,
         // v1.4.26：统一包装层（pre/post Hook、沙箱白名单、统计、后台任务板）。
         // 未配置 advanced 时 _runToolWrapped 等价于直接 _runTool，零回归。
-        (m) => _runToolWrapped(m['name'] as String,
-            (m['arguments'] as Map).cast<String, dynamic>()),
+        // v3 审计 §7.5（第七十三批）：onEvent 透传——确认门挂起时发
+        // confirm_request 事件（前端授权卡气泡）。
+        (m) => _runToolWrapped(
+            m['name'] as String,
+            (m['arguments'] as Map).cast<String, dynamic>(),
+            onEvent: onEvent),
       );
       // 纯函数编排：先依序 emit 全部 tool_call，再依序 emit 全部 tool_result，
       // parts 有序块结构与 tool_call→tool_result 事件顺序保持不变。

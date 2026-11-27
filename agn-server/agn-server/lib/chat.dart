@@ -179,7 +179,10 @@ class ChatService {
 
     // 本请求独立的状态快照：runWithLlmContext 放进 Zone，async/await 链路
     // 自动传播，llm.dart 的 6 个 getter 优先读这里，多流之间零串扰。
+    // v3 审计 §7.5（第七十三批）：convId 一并放进 Zone（工具确认门的
+    // 会话级 allow_always 记忆与 confirm_request 事件归属用）。
     final ctx = LlmRequestContext(
+      convId: convId,
       debugLevel: debugLevel,
       clientEnv: clientEnv,
       workspaceBound: workspaceBound,
