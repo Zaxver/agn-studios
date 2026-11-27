@@ -1,7 +1,10 @@
 /// AGN WebUI v2 —— JS 逻辑模块（H1 模块化拆分，第五十三批）。
 library;
 
-/// 完整页面片段（原样保留既有 Dart 转义）。
+import 'web_ui_tab_admin.dart' show webUiTabAdminJs;
+
+/// 完整页面片段（原样保留既有 Dart 转义）+ 第七十六批管理四 tab 逻辑块
+/// （web_ui_tab_admin.dart：渠道/模型、人格/技能、记忆库、使用统计）。
 const String webUiJsBlock = '''
 
 "use strict";
@@ -614,6 +617,10 @@ function switchTab(tab){
   else if(tab==="inbox") tabInbox();
   else if(tab==="search") tabSearch();
   else if(tab==="translate") tabTranslate();
+  else if(tab==="prov") tabProvModels();
+  else if(tab==="psn") tabPersonasSkills();
+  else if(tab==="mem") tabMemories();
+  else if(tab==="usage") tabUsage();
 }
 function tabPerm(){
   fetchJSON("/api/tool-permissions").then(function(d){
@@ -832,4 +839,4 @@ document.addEventListener("keydown", function(e){
   }
 });
 bootstrap();
-''';
+''' + webUiTabAdminJs;
