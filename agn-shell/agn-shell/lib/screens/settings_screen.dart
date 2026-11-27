@@ -1499,60 +1499,184 @@ class _ModelSettingsPageState extends State<_ModelSettingsPage> with _Cfg {
   }
 
   /// 添加模型对话框（ID / 提供商 / 上下文 / 识图）→ POST /api/models
+  /// v3 报告 7.4（第七十二批）：模型详情编辑——名称（模型 ID）/ 上下文长度
+  /// （32K~1M 范围校验）/ 最大输出 / 输入类型（文本/文本+图片 开关）/
+  /// 思考档位（四档下拉）+「获取模型」按钮（调 /api/models/fetch {prov}
+  /// 拉上游列表供选择）。
   Future<void> _showAddModel() async {
     final idCtrl = TextEditingController();
     final ctxCtrl = TextEditingController(text: '32768');
+    final maxOutCtrl = TextEditingController(text: '8192');
     String prov = (api.providers.isNotEmpty
         ? api.providers.first['name']
         : tr('默认提供商')) as String;
     bool vision = false;
+    String thinkingLevel = 'off';
+    var fetching = false;
+    var fetched = <Map<String, dynamic>>[];
+    String? fetchErr;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
           backgroundColor: AppC.sheet,
           title: Text(tr('添加模型'), style: TextStyle(fontSize: 15)),
-          content: Column(mainAxisSize: MainAxisSize.min, children: [
-            TextField(
-              controller: idCtrl,
-              // v1.4.12：不再自动弹键盘（验收：点进设置模块键盘自动弹出，
-              // 干扰浏览；用户主动点击输入框时才唤起）
-              style: TextStyle(fontSize: 13, color: AppC.fg),
-              decoration: InputDecoration(
-                  hintText: tr('模型 ID（如 my-model-v1）'), isDense: true),
+          content: SizedBox(
+            width: 320,
+            child: SingleChildScrollView(
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                TextField(
+                  controller: idCtrl,
+                  // v1.4.12：不再自动弹键盘（验收：点进设置模块键盘自动弹出，
+                  // 干扰浏览；用户主动点击输入框时才唤起）
+                  style: TextStyle(fontSize: 13, color: AppC.fg),
+                  decoration: InputDecoration(
+                      hintText: tr('模型 ID（如 my-model-v1）'), isDense: true),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  initialValue: prov,
+                  dropdownColor: AppC.sheet,
+                  style: TextStyle(fontSize: 13, color: AppC.fg),
+                  decoration:
+                      InputDecoration(labelText: tr('提供商'), isDense: true),
+                  items: [
+                    for (final p in api.providers)
+                      DropdownMenuItem(
+                          value: p['name'] as String,
+                          child: Text(p['name'] as String)),
+                  ],
+                  onChanged: (v) => setD(() => prov = v ?? prov),
+                ),
+                const SizedBox(height: 8),
+                Row(children: [
+                  Text(tr('从上游获取模型'), style: TextStyle(fontSize: 12, color: AppC.fg2)),
+                  const Spacer(),
+                  SizedBox(
+                    height: 30,
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        textStyle: const TextStyle(fontSize: 11),
+                      ),
+                      onPressed: fetching
+                          ? null
+                          : () async {
+                              setD(() => fetching = true);
+                              Object? err;
+                              try {
+                                fetched =
+                                    await api.fetchUpstreamModelsByProv(prov);
+                              } catch (e) {
+                                err = e;
+                                fetched = [];
+                              }
+                              // 不跨 async gap 使用对话框 context——
+                              // 错误文案直接渲染进对话框（状态驱动，无 toast）
+                              setD(() {
+                                fetching = false;
+                                fetchErr = err == null ? null : '$err';
+                              });
+                            },
+                      icon: fetching
+                          ? const SizedBox(
+                              width: 12,
+                              height: 12,
+                              child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.cloud_download_outlined,
+                              size: 14),
+                      label: Text(tr('获取模型')),
+                    ),
+                  ),
+                ]),
+                if (fetched.isNotEmpty)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 140),
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (final f in fetched.take(30))
+                          InkWell(
+                            onTap: () => setD(() =>
+                                idCtrl.text = f['id'] as String? ?? ''),
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 4),
+                              child: Row(children: [
+                                Icon(Icons.chevron_right,
+                                    size: 14, color: Brand.primary),
+                                const SizedBox(width: 4),
+                                Expanded(
+                                    child: Text(f['id']?.toString() ?? '',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            fontSize: 12, color: AppC.fg))),
+                              ]),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                if (fetchErr != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                        trParams('获取失败：{p0}', {'p0': fetchErr ?? ''}),
+                        style: TextStyle(
+                            fontSize: 11, color: AppC.err)),
+                  ),
+                if (fetched.isEmpty && fetchErr == null && fetching)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(tr('正在获取模型列表…'),
+                        style: TextStyle(
+                            fontSize: 11, color: AppC.fg3)),
+                  ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: ctxCtrl,
+                  keyboardType: TextInputType.number,
+                  style: TextStyle(fontSize: 13, color: AppC.fg),
+                  decoration: InputDecoration(
+                      labelText: tr('上下文长度（tokens，每模型独立，32768~1048576）'),
+                      isDense: true),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: maxOutCtrl,
+                  keyboardType: TextInputType.number,
+                  style: TextStyle(fontSize: 13, color: AppC.fg),
+                  decoration: InputDecoration(
+                      labelText: tr('最大输出 tokens（模型级，可选）'), isDense: true),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: Text(tr('支持识图（vision）'),
+                      style: TextStyle(fontSize: 13)),
+                  value: vision,
+                  onChanged: (v) => setD(() => vision = v),
+                ),
+                // 思考档位：四档下拉（off/low/medium/high）
+                DropdownButtonFormField<String>(
+                  initialValue: thinkingLevel,
+                  dropdownColor: AppC.sheet,
+                  style: TextStyle(fontSize: 13, color: AppC.fg),
+                  decoration: InputDecoration(
+                      labelText: tr('思考档位（模型级）'), isDense: true),
+                  items: [
+                    DropdownMenuItem(
+                        value: 'off', child: Text(tr('关闭（不发送推理等级）'))),
+                    DropdownMenuItem(value: 'low', child: Text(tr('低'))),
+                    DropdownMenuItem(value: 'medium', child: Text(tr('中'))),
+                    DropdownMenuItem(value: 'high', child: Text(tr('高'))),
+                  ],
+                  onChanged: (v) => setD(() => thinkingLevel = v ?? 'off'),
+                ),
+              ]),
             ),
-            const SizedBox(height: 10),
-            DropdownButtonFormField<String>(
-              initialValue: prov,
-              dropdownColor: AppC.sheet,
-              style: TextStyle(fontSize: 13, color: AppC.fg),
-              decoration:
-                  InputDecoration(labelText: tr('提供商'), isDense: true),
-              items: [
-                for (final p in api.providers)
-                  DropdownMenuItem(
-                      value: p['name'] as String,
-                      child: Text(p['name'] as String)),
-              ],
-              onChanged: (v) => setD(() => prov = v ?? prov),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: ctxCtrl,
-              keyboardType: TextInputType.number,
-              style: TextStyle(fontSize: 13, color: AppC.fg),
-              decoration: InputDecoration(
-                  labelText: tr('上下文长度（tokens，每模型独立）'), isDense: true),
-            ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              title: Text(tr('支持识图（vision）'),
-                  style: TextStyle(fontSize: 13)),
-              value: vision,
-              onChanged: (v) => setD(() => vision = v),
-            ),
-          ]),
+          ),
           actions: [
             TextButton(
                 onPressed: () => Navigator.pop(ctx, false),
@@ -1567,15 +1691,36 @@ class _ModelSettingsPageState extends State<_ModelSettingsPage> with _Cfg {
     if (ok != true) return;
     final id = idCtrl.text.trim();
     if (id.isEmpty) {
+      if (!mounted) return;
       TopToast.show(context, tr('模型 ID 不能为空'));
+      return;
+    }
+    // v3 报告 7.4：上下文 32K~1M 范围校验（越界拒绝，不静默吞）
+    final ctxLen = int.tryParse(ctxCtrl.text.trim()) ?? 32768;
+    if (ctxLen < 32768 || ctxLen > 1048576) {
+      if (!mounted) return;
+      TopToast.show(context, tr('上下文长度须在 32768~1048576 之间'));
+      return;
+    }
+    final maxOut = int.tryParse(maxOutCtrl.text.trim());
+    final err = AgnApi.validateModelConfig(
+        maxOutput: maxOut,
+        inputTypes: vision ? ['text', 'image'] : null,
+        thinkingLevel: thinkingLevel);
+    if (err != null) {
+      if (!mounted) return;
+      TopToast.show(context, err, error: true);
       return;
     }
     final added = await api.addModel(
         id: id,
         prov: prov,
         effort: true,
-        ctx: int.tryParse(ctxCtrl.text.trim()) ?? 32768,
-        vision: vision);
+        ctx: ctxLen,
+        vision: vision,
+        maxOutput: maxOut,
+        inputTypes: vision ? ['text', 'image'] : null,
+        thinkingLevel: thinkingLevel);
     if (!mounted) return;
     TopToast.show(context, added ? trParams('已添加 {p0}（{p1}）', {'p0': id, 'p1': prov}) : tr('添加失败（后端未连接或已存在）'));
     if (added) setState(() {});
@@ -1787,6 +1932,49 @@ class _ModelSettingsPageState extends State<_ModelSettingsPage> with _Cfg {
           _chips(
               [for (final m in models) (m['id'] as String, api.modelLabel(m['id'] as String))],
               model, (v) => patch({'agent': {'selected_model': v}})),
+          // v3 报告 7.4（第七十二批）：新对话默认模型策略——
+          // 'last'（沿用上次，缺省）| 'default:<模型id>'（固定默认）
+          _secLabel(tr('新对话默认模型')),
+          Builder(builder: (_) {
+            final raw = (cfg(['general', 'new_chat_model'], 'last') as String)
+                .trim();
+            final mode = raw.startsWith('default:') && raw.length > 8
+                ? 'default'
+                : 'last';
+            final fixedId = mode == 'default' ? raw.substring(8) : model;
+            return Column(children: [
+              _chips(
+                  [
+                    ('last', tr('沿用上次选择')),
+                    ('default', tr('固定默认模型')),
+                  ],
+                  mode,
+                  (v) {
+                    if (v == 'default') {
+                      patch({
+                        'general': {
+                          'new_chat_model':
+                              AgnApi.serializeNewChatModel('default', model),
+                        }
+                      });
+                    } else {
+                      patch({'general': {'new_chat_model': 'last'}});
+                    }
+                  }),
+              if (mode == 'default')
+                _chips(
+                    [
+                      for (final m in models)
+                        (m['id'] as String, api.modelLabel(m['id'] as String)),
+                    ],
+                    fixedId,
+                    (v) => patch({
+                      'general': {
+                        'new_chat_model': AgnApi.serializeNewChatModel('default', v),
+                      }
+                    })),
+            ]);
+          }),
           _secLabel(tr('生成参数')),
           _numberField('Temperature（0~2）', temp.toStringAsFixed(2), (v) {
             final n = double.tryParse(v);

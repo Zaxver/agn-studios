@@ -12,6 +12,7 @@ import 'package:shelf_router/shelf_router.dart';
 import 'balance.dart';
 import 'ids.dart';
 import 'installer.dart';
+import 'model_config.dart';
 import 'skill_repo.dart';
 import 'store.dart';
 import 'version.dart';
@@ -520,15 +521,51 @@ class Api {
       });
     });
     // ---- 模型自动获取（OOBE/网关：带 apikey 去上游拉 /models 列表）----
+    // v3 报告 7.4（第七十二批）：双入口——
+    //   1) 旧入口：body 传 {base, key}（OOBE / 前端 _fetchModels 沿用，兼容不破坏）；
+    //   2) 新入口：body 传 {prov} ——按 provider 名取 store.providers 的 base +
+    //      任一可用 Key（status=available）拉上游，不再要求前端手填 base。
     r.post('/models/fetch', (req) async {
       final b = await _body(req);
-      final base = ((b['base'] ?? '') as String).replaceAll(RegExp(r'/+$'), '');
-      final key = (b['key'] ?? '') as String;
-      if (base.isEmpty) return _json({'error': 'base url 不能为空'}, 400);
+      var base = ((b['base'] ?? '') as String).replaceAll(RegExp(r'/+$'), '');
+      var key = (b['key'] ?? '') as String;
+      // 新入口：{prov} → 从 provider 表与 Key 池解析 base / key
+      if (base.isEmpty || key.isEmpty) {
+        final provName = ((b['prov'] ?? '') as String).trim();
+        if (provName.isEmpty) {
+          return _json({'error': 'base url / key / prov 至少提供一个'}, 400);
+        }
+        final prov = store.providers
+            .where((p) => (p['name'] ?? p['id']) == provName)
+            .firstOrNull;
+        if (prov == null) {
+          return _json({'error': '提供商 $provName 不存在'}, 404);
+        }
+        if (base.isEmpty) {
+          base = ((prov['base'] ?? '') as String)
+              .replaceAll(RegExp(r'/+$'), '');
+          if (base.isEmpty) {
+            return _json({'error': '提供商 $provName 未配置 base 地址'}, 400);
+          }
+        }
+        if (key.isEmpty) {
+          // 任一可用 Key（available）；无 Key / 全冷却如实报错，不伪造
+          final k = store.keys
+              .where((k) =>
+                  k['prov'] == provName && k['status'] == 'available')
+              .firstOrNull;
+          if (k == null) {
+            return _json(
+                {'error': '提供商 $provName 无可用 Key（全部冷却中或未添加）'},
+                400);
+          }
+          key = (k['realKey'] ?? '') as String;
+        }
+      }
       try {
         final client = HttpClient()
           ..connectionTimeout = const Duration(seconds: 10);
-        final uri = Uri.parse('$base/models');
+        final uri = Uri.parse('$base/v1/models');
         final r2 = await client.openUrl('GET', uri);
         r2.headers.set('authorization', 'Bearer $key');
         final res = await r2.close().timeout(const Duration(seconds: 15));
@@ -557,7 +594,7 @@ class Api {
               }
             else if (e is String) {'id': e, 'vision': _guessVision(e)}
         ];
-        return _json({'models': out});
+        return _json({'ok': true, 'models': out});
       } catch (e) {
         return _json({'error': '获取失败: $e'}, 502);
       }
@@ -570,6 +607,12 @@ class Api {
       if (store.models.any((m) => m['id'] == id)) {
         return _json({'error': '模型 $id 已存在'}, 409);
       }
+      // v3 报告 7.4（第七十二批）：模型级配置新字段——校验 + 规范化；
+      // 缺席字段走既有缺省（零破坏旧调用方）
+      final (cfgFields, cfgErrors) = normalizeModelConfigFields(b);
+      if (cfgErrors.isNotEmpty) {
+        return _json({'error': cfgErrors.join('；')}, 400);
+      }
       final m = <String, dynamic>{
         'id': id,
         'prov': (b['prov'] ?? '未知').toString(),
@@ -579,6 +622,7 @@ class Api {
         'rpm_limit': (b['rpm_limit'] is num) ? (b['rpm_limit'] as num).toInt() : 0,
         'tpm_limit': (b['tpm_limit'] is num) ? (b['tpm_limit'] as num).toInt() : 0,
         'alias': (b['alias'] as List?)?.map((e) => e.toString()).toList() ?? <String>[],
+        ...cfgFields,
       };
       store.models.add(m);
       store.markDirty();

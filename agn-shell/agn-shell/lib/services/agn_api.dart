@@ -1148,16 +1148,29 @@ class AgnApi {
   }
 
   /// 添加自定义模型（POST /api/models，v1.2.0）
+  /// v3 报告 7.4（第七十二批）：模型级配置新字段（max_output / input_types /
+  /// thinking_level，全部可选，缺席走后端缺省 → 零破坏旧调用方）。
   Future<bool> addModel(
       {required String id,
       required String prov,
       bool effort = false,
       bool vision = false,
-      int ctx = 32768}) async {
+      int ctx = 32768,
+      int? maxOutput,
+      List<String>? inputTypes,
+      String? thinkingLevel}) async {
     _ensure();
     try {
-      await _http('POST', '/api/models',
-          {'id': id, 'prov': prov, 'effort': effort, 'vision': vision, 'ctx': ctx});
+      await _http('POST', '/api/models', {
+        'id': id,
+        'prov': prov,
+        'effort': effort,
+        'vision': vision,
+        'ctx': ctx,
+        if (maxOutput != null) 'max_output': maxOutput,
+        if (inputTypes != null) 'input_types': inputTypes,
+        if (thinkingLevel != null) 'thinking_level': thinkingLevel,
+      });
       await syncGateway();
       return true;
     } catch (_) {
@@ -1464,6 +1477,60 @@ class AgnApi {
     return ((d['models'] as List?) ?? const [])
         .map((e) => Map<String, dynamic>.from(e as Map))
         .toList();
+  }
+  /// v3 报告 7.4（第七十二批）：按提供商拉上游模型列表（POST /api/models/fetch
+  /// {prov}）。后端从 provider 表取 base + 任一可用 Key；无 Key / 上游失败
+  /// 如实抛错（不伪造）。用于模型编辑对话框的「获取模型」按钮。
+  Future<List<Map<String, dynamic>>> fetchUpstreamModelsByProv(
+      String prov) async {
+    _ensure();
+    final d = await _http('POST', '/api/models/fetch',
+        {'prov': prov}) as Map<String, dynamic>;
+    if (d['error'] != null) throw Exception(d['error']);
+    return ((d['models'] as List?) ?? const [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  }
+  /// 模型级配置规范化（前端镜像 model_config.dart 纯函数；供编辑对话框校验）。
+  /// max_output：1~1000000；input_types：text/image 子集（image 隐含 text）；
+  /// thinking_level：off/low/medium/high。返回 null = 合法。
+  static String? validateModelConfig({
+    int? maxOutput,
+    List<String>? inputTypes,
+    String? thinkingLevel,
+  }) {
+    if (maxOutput != null && (maxOutput < 1 || maxOutput > 1000000)) {
+      return '最大输出须在 1~1000000 之间';
+    }
+    if (inputTypes != null) {
+      if (inputTypes.isEmpty) return '输入类型不能为空';
+      for (final t in inputTypes) {
+        if (t != 'text' && t != 'image') return '输入类型只支持文本/图片';
+      }
+    }
+    if (thinkingLevel != null &&
+        !['off', 'low', 'medium', 'high'].contains(thinkingLevel)) {
+      return '思考档位只支持 关闭/低/中/高';
+    }
+    return null;
+  }
+  /// 新对话默认模型策略解析（镜像后端 resolveNewChatModel）：
+  /// 'last' | '' → null（沿用上次）；'default:<id>' → 固定模型 id。
+  static String? resolveNewChatModel(String? setting) {
+    final s = (setting ?? '').trim();
+    if (s == 'last' || s.isEmpty) return null;
+    if (s.startsWith('default:')) {
+      final id = s.substring(8).trim();
+      return id.isEmpty ? null : id;
+    }
+    return null;
+  }
+  /// 新对话默认模型策略序列化。
+  static String serializeNewChatModel(String mode, [String modelId = '']) {
+    if (mode == 'default' && modelId.trim().isNotEmpty) {
+      return 'default:${modelId.trim()}';
+    }
+    return 'last';
   }
 
   /// v1.4.0：消息落库（alts / branch_snapshots 持久化）

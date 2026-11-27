@@ -82,6 +82,11 @@ class Store {
           'waifu': false,
           'enter_to_send': true,
           'stream': true,
+          // v3 报告 7.4（第七十二批）：新对话默认模型策略。
+          // 'last'（缺省，沿上次）| 'default:<模型id>'（固定默认）。
+          // 不预置键——按既有约定（v1.4.23 起新键不预置），读取方缺省兜底，
+          // PATCH /api/config 深合并落盘，旧数据文件零迁移。
+          // 'new_chat_model': 'last',
         },
         'waifu': <String, dynamic>{
           'appearance_desc': '',
