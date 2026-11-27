@@ -32,6 +32,15 @@ import 'memory_graph.dart' show MemoryGraph;
 // detectFormat 由 parseSessions('auto', …) 内部调用（库内未直接引用）。
 import 'migration_importer.dart'
     show kMaxImportJsonChars, parseSessions;
+import 'plugin_runtime.dart'
+    show
+        PluginSettingItem,
+        parsePluginSettings,
+        pluginInvoke,
+        PluginScriptStore,
+        PluginSettingsGate,
+        normalizePluginMounts,
+        normalizePluginRisk;
 import 'models_dev_catalog.dart'
     show
         builtinModelCatalog,
@@ -91,6 +100,10 @@ class ApiV1428 {
     root.post('/api/tool-pkgs/install', _toolPkgInstall);
     root.delete('/api/tool-pkgs/<name>', _toolPkgUninstall);
     root.get('/api/tool-pkgs/runtime', _toolPkgRuntimeSummary);
+    // —— v3 审计报告 7.2（第七十八批）：插件生态 AGNP v1 ——
+    root.get('/api/plugins/<name>/settings', _pluginSettingsGet);
+    root.post('/api/plugins/<name>/settings', _pluginSettingsSet);
+    root.post('/api/plugins/<name>/invoke', _pluginInvoke);
     // —— HTTP 代理（P2-1）——
     root.get('/api/proxy/config', _getProxy);
     root.post('/api/proxy/config', _setProxy);
@@ -625,9 +638,9 @@ class ApiV1428 {
         'warnings': v['warnings'],
       }, 422);
     }
-    final m = (manifest is Map<String, dynamic>
+    final m = manifest is Map<String, dynamic>
         ? manifest
-        : <String, dynamic>{}) as Map<String, dynamic>;
+        : <String, dynamic>{};
     final granted = ((body['granted'] as List?) ?? const [])
         .map((x) => x.toString())
         .toList();
@@ -639,6 +652,24 @@ class ApiV1428 {
     // 持久化已安装列表到 config extras
     if (result['ok'] == true) {
       _v28()['tool_pkgs_installed'] = toolPkgRuntime.toJsonList();
+      // —— v3 报告 7.2（第七十八批）：登记插件脚本（AGNP v1）——
+      // scripts: {tool名: {source, sha256}}；摘要 FNV-1a 变体（防意外改动，
+      // 非密码学，防篡改见 manifest 校验红线 + 安装包来源）。
+      final name = m['name']?.toString().trim() ?? '';
+      final ex = store.config['extras'] is Map<String, dynamic>
+          ? Map<String, dynamic>.from(
+              store.config['extras'] as Map<String, dynamic>)
+          : <String, dynamic>{};
+      final scripts = <String, String>{};
+      final raw = m['scripts'];
+      if (raw is Map) {
+        for (final e in raw.entries) {
+          final k = e.key.toString().trim();
+          final src = e.value?.toString() ?? '';
+          if (k.isNotEmpty && src.isNotEmpty) scripts[k] = src;
+        }
+      }
+      store.config['extras'] = PluginScriptStore.putPackage(ex, name, scripts);
       _persist();
     }
     return _json(result, result['ok'] == true ? 200 : 422);
@@ -646,11 +677,186 @@ class ApiV1428 {
   Response _toolPkgUninstall(Request req, String name) {
     final result = toolPkgRuntime.uninstall(name);
     _v28()['tool_pkgs_installed'] = toolPkgRuntime.toJsonList();
+    // —— v3 报告 7.2（第七十八批）：同步清理插件脚本与设置（AGNP v1）——
+    final ex = store.config['extras'] is Map<String, dynamic>
+        ? Map<String, dynamic>.from(
+            store.config['extras'] as Map<String, dynamic>)
+        : <String, dynamic>{};
+    store.config['extras'] = PluginScriptStore.removePackage(ex, name);
+    _pluginSettingsStore().remove(name);
     _persist();
     return _json(result);
   }
   Response _toolPkgRuntimeSummary(Request req) {
     return _json(toolPkgRuntime.summary());
+  }
+  // ---------------- v3 审计报告 7.2（第七十八批）：插件生态 AGNP v1 ----------------
+  /// GET /api/plugins/<name>/settings —— 设置 schema + 当前值 + missing。
+  Response _pluginSettingsGet(Request req, String name) {
+    final pkg = _findInstalledPkg(name);
+    if (pkg == null) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': '插件包「$name」未安装',
+      }, 404);
+    }
+    final manifest = _pkgManifestOf(name);
+    final parsed = parsePluginSettings(manifest['settings']);
+    final gate = PluginSettingsGate(parsed['items'] as List<PluginSettingItem>);
+    final values = _pluginSettingsValues(name);
+    final cfgOk = gate.checkConfigured(values);
+    return _json(<String, dynamic>{
+      'ok': true,
+      'name': name,
+      'version': pkg.version,
+      'items': (parsed['items'] as List<PluginSettingItem>)
+          .map((i) => i.toJson())
+          .toList(),
+      'values': values,
+      'missing': cfgOk['missing'],
+      'warnings': parsed['warnings'],
+      'mounts': normalizePluginMounts(manifest['mounts']),
+      'risk': normalizePluginRisk(manifest['risk']),
+    });
+  }
+
+  /// POST /api/plugins/<name>/settings —— 保存设置值（类型归一化 + 白名单）。
+  Future<Response> _pluginSettingsSet(Request req, String name) async {
+    final pkg = _findInstalledPkg(name);
+    if (pkg == null) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': '插件包「$name」未安装',
+      }, 404);
+    }
+    final body = await _body(req);
+    final raw = body['values'] is Map
+        ? Map<String, dynamic>.from(body['values'] as Map)
+        : <String, dynamic>{};
+    final manifest = _pkgManifestOf(name);
+    final parsed = parsePluginSettings(manifest['settings']);
+    final gate = PluginSettingsGate(parsed['items'] as List<PluginSettingItem>);
+    final norm = gate.normalizeValues(raw);
+    final errors = norm['errors'] as List;
+    if (errors.isNotEmpty) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': '设置值校验失败',
+        'errors': errors,
+      }, 422);
+    }
+    final ps = _pluginSettingsStore();
+    ps[name] = norm['values'];
+    _persist();
+    final cfgOk = gate.checkConfigured(_pluginSettingsValues(name));
+    return _json(<String, dynamic>{
+      'ok': true,
+      'values': norm['values'],
+      'missing': cfgOk['missing'],
+    });
+  }
+
+  /// POST /api/plugins/<name>/invoke —— 工具执行（AGNP v1 invoke schema）。
+  Future<Response> _pluginInvoke(Request req, String name) async {
+    final pkg = _findInstalledPkg(name);
+    if (pkg == null) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': '插件包「$name」未安装',
+      }, 404);
+    }
+    final body = await _body(req);
+    final tool = (body['tool'] ?? '').toString().trim();
+    if (tool.isEmpty) {
+      return _json(<String, dynamic>{'ok': false, 'error': '缺少 tool'}, 400);
+    }
+    if (!pkg.tools.contains(tool)) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': '工具「$tool」不在包「$name」的 tools 清单内',
+      }, 404);
+    }
+    final args = body['args'] is Map
+        ? Map<String, dynamic>.from(body['args'] as Map)
+        : <String, dynamic>{};
+    final manifest = _pkgManifestOf(name);
+    final parsed = parsePluginSettings(manifest['settings']);
+    // 权限门：已授予集合 = 安装时 granted（持久化在 tool_pkgs_installed）。
+    final granted = <String>{
+      for (final p in pkg.grantedPermissions)
+        if (p.trim().isNotEmpty) p.trim(),
+    };
+    final requiredPerms = <String>{
+      for (final p in (manifest['permissions'] is List
+          ? manifest['permissions'] as List
+          : const <String>[]))
+        p.toString(),
+    };
+    // jsEval 桥：经 llm.dart 既有 _bridgeTool('js_eval') 通道（前端
+    // WS 在线时真实执行；离线时桥返回不可用，如实失败）。
+    final llmSvc = llm;
+    if (llmSvc == null) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': '插件执行需要 LLM 服务（js_eval 桥）在线',
+      }, 503);
+    }
+    final extras = store.config['extras'] is Map<String, dynamic>
+        ? store.config['extras'] as Map<String, dynamic>
+        : <String, dynamic>{};
+    final r = await pluginInvoke(
+      pkg: name,
+      tool: tool,
+      args: args,
+      extras: extras,
+      granted: granted,
+      requiredPerms: requiredPerms,
+      settingsItems: parsed['items'] as List<PluginSettingItem>,
+      jsEval: (bridgeArgs) async {
+        final out = await llmSvc.bridgeToolPublic('js_eval', bridgeArgs);
+        return out;
+      },
+      workspace: workspaceDir,
+    );
+    return _json(r, r['ok'] == true ? 200 : 422);
+  }
+
+  /// 已安装包查找（toolPkgRuntime.registered）。
+  dynamic _findInstalledPkg(String name) {
+    for (final p in toolPkgRuntime.installed) {
+      if (p.name == name) return p;
+    }
+    return null;
+  }
+
+  /// 安装时登记的完整 manifest（settings/mounts/risk 等扩展字段的真源）。
+  Map<String, dynamic> _pkgManifestOf(String name) {
+    final list = _v28()['tool_pkgs_installed'];
+    if (list is List) {
+      for (final e in list) {
+        if (e is Map && (e['name'] ?? '') == name) {
+          final m = e['manifest'];
+          return m is Map<String, dynamic> ? m : <String, dynamic>{};
+        }
+      }
+    }
+    return <String, dynamic>{};
+  }
+
+  /// plugin_settings 存储区（extras 顶层）。
+  Map<String, dynamic> _pluginSettingsStore() {
+    final e = store.config['extras'];
+    final m = e is Map<String, dynamic> ? e : <String, dynamic>{};
+    if (e is! Map<String, dynamic>) store.config['extras'] = m;
+    final ps = m['plugin_settings'];
+    final r = ps is Map<String, dynamic> ? ps : <String, dynamic>{};
+    if (ps is! Map<String, dynamic>) m['plugin_settings'] = r;
+    return r;
+  }
+
+  Map<String, dynamic> _pluginSettingsValues(String name) {
+    final v = _pluginSettingsStore()[name];
+    return v is Map<String, dynamic> ? v : <String, dynamic>{};
   }
 
   // ---------------- HTTP 代理（P2-1）----------------

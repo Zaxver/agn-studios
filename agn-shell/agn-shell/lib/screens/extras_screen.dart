@@ -9,6 +9,7 @@
 ///   AskUser 卡纯本地、密钥存后端配置非密码学安全存储。
 library;
 import 'dart:async' show unawaited;
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -61,9 +62,28 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
     'prefix': 'extras_sync_prefix',
     'interval': 'extras_backup_interval',
   };
-
   bool _loading = true;
   String? _error;
+
+  // v3 审计报告 7.2（第七十八批）：插件生态 AGNP v1（panel 挂载位）。
+  // 已安装插件列表 + 每插件设置面板（四型 schema）+ 工具调用测试。
+  List<Map<String, dynamic>> _plugins = <Map<String, dynamic>>[];
+  bool _pluginsLoaded = false;
+  String? _pluginsError;
+  final Map<String, List<Map<String, dynamic>>> _pluginSchema =
+      <String, List<Map<String, dynamic>>>{};
+  final Map<String, Map<String, dynamic>> _pluginValues =
+      <String, Map<String, dynamic>>{};
+  final Map<String, String?> _pluginSaveMsg = <String, String?>{};
+  final Map<String, Map<String, TextEditingController>> _pluginCtrls =
+      <String, Map<String, TextEditingController>>{};
+  String? _invokePlugin;
+  String? _invokeTool;
+  final TextEditingController _invokeArgsCtrl =
+      TextEditingController(text: '{}');
+  String _invokeResult = '';
+  bool _invoking = false;
+
 
   // ① 工具权限
   String _defaultPolicy = 'ask';
@@ -198,6 +218,13 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
       c.dispose();
     }
     _pkgCtrl.dispose();
+    // v3 报告 7.2（第七十八批）：插件 tab 的 controllers。
+    for (final m in _pluginCtrls.values) {
+      for (final c in m.values) {
+        c.dispose();
+      }
+    }
+    _invokeArgsCtrl.dispose();
     super.dispose();
   }
 
@@ -470,7 +497,7 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 6,
+      length: 7,
       child: Scaffold(
         backgroundColor: AgC.bg,
         appBar: AppBar(
@@ -501,6 +528,8 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
               Tab(text: tr('extras_tab_translate')),
               Tab(text: tr('extras_tab_quick')),
               Tab(text: tr('extras_tab_sync')),
+              // v3 审计报告 7.2（第七十八批）：插件生态 AGNP v1。
+              Tab(text: tr('extras_tab_plugins')),
             ],
           ),
         ),
@@ -522,6 +551,7 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
         _buildTranslateTab(),
         _buildQuickTab(),
         _buildSyncTab(),
+        _buildPluginsTab(),
       ],
     );
   }
@@ -1529,6 +1559,387 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
       if (!mounted) return;
       _snack('${tr('extras_failed')}: $e');
     }
+  }
+
+
+  // ===================== ⑦ 插件（AGNP v1）====================
+  // v3 审计报告 7.2（第七十八批）：插件生态 panel 挂载位。
+  // 已安装列表（tool-pkgs REST）+ 每插件设置面板（/api/plugins/<n>/settings）
+  // + 工具调用测试（/api/plugins/<n>/invoke）。挂载位/风险分级如实展示。
+  Future<void> _loadPlugins() async {
+    setState(() {
+      _pluginsLoaded = false;
+      _pluginsError = null;
+    });
+    try {
+      final r = await _api.listToolPkgs();
+      final list = r['installed'] is List
+          ? List<Map<String, dynamic>>.from(
+              (r['installed'] as List).whereType<Map>())
+          : <Map<String, dynamic>>[];
+      setState(() {
+        _plugins = list;
+        _pluginsLoaded = true;
+      });
+    } catch (e) {
+      setState(() {
+        _pluginsError = e.toString();
+        _pluginsLoaded = true;
+      });
+    }
+  }
+
+  Future<void> _loadPluginSettings(String name) async {
+    try {
+      final r = await _api.pluginSettingsGet(name);
+      if (r['ok'] == true) {
+        final items = (r['items'] as List? ?? const [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        final values = Map<String, dynamic>.from(
+            (r['values'] as Map?) ?? <String, dynamic>{});
+        // text 型用 TextEditingController
+        final ctrls = <String, TextEditingController>{};
+        for (final it in items) {
+          if (it['type'] == 'text') {
+            final k = it['key']?.toString() ?? '';
+            ctrls[k] = TextEditingController(
+                text: values[k]?.toString() ?? '');
+          }
+        }
+        setState(() {
+          _pluginSchema[name] = items;
+          _pluginValues[name] = values;
+          _pluginCtrls[name] = ctrls;
+        });
+      }
+    } catch (_) {
+      // 面板加载失败不致命：保持既有状态，主列表还可见。
+    }
+  }
+
+  Future<void> _savePluginSettings(String name) async {
+    final vals = <String, dynamic>{};
+    final items = _pluginSchema[name] ?? const [];
+    for (final it in items) {
+      final k = it['key']?.toString() ?? '';
+      if (k.isEmpty) continue;
+      final type = it['type']?.toString() ?? 'text';
+      if (type == 'text') {
+        final c = _pluginCtrls[name]?[k];
+        if (c != null) vals[k] = c.text;
+      } else {
+        final v = _pluginValues[name]?[k];
+        if (v != null) vals[k] = v;
+      }
+    }
+    try {
+      final r = await _api.pluginSettingsSet(name, vals);
+      if (!mounted) return;
+      setState(() {
+        _pluginSaveMsg[name] = r['ok'] == true
+            ? tr('extras_saved')
+            : '${tr('extras_failed')}: ${r['error'] ?? ''}';
+      });
+      if (r['ok'] == true) await _loadPluginSettings(name);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _pluginSaveMsg[name] = '${tr('extras_failed')}: $e';
+      });
+    }
+  }
+
+  Future<void> _invokePluginTool() async {
+    final pkg = _invokePlugin;
+    final tool = _invokeTool;
+    if (pkg == null || tool == null) return;
+    setState(() {
+      _invoking = true;
+      _invokeResult = '';
+    });
+    try {
+      dynamic args = <String, dynamic>{};
+      try {
+        args = jsonDecode(_invokeArgsCtrl.text);
+      } catch (_) {}
+      final r = await _api.pluginInvoke(
+          pkg, tool, args is Map ? Map<String, dynamic>.from(args) : <String, dynamic>{});
+      setState(() {
+        _invoking = false;
+        _invokeResult = const JsonEncoder.withIndent('  ').convert(r);
+      });
+    } catch (e) {
+      setState(() {
+        _invoking = false;
+        _invokeResult = '调用异常：$e';
+      });
+    }
+  }
+
+  Widget _buildPluginsTab() {
+    if (!_pluginsLoaded) {
+      _loadPlugins();
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_pluginsError != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(tr('extras_load_error'),
+                  style: TextStyle(fontSize: 13, color: AgC.errText)),
+              const SizedBox(height: 8),
+              _btn(tr('extras_retry'), _loadPlugins),
+            ],
+          ),
+        ),
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        _note(tr('插件说明：本地安装包（tool-pkg）的设置与调用。挂载位声明与风险分级在安装时登记；设置四型（开关/单选/文本/数字）；必填项未配置时调用将被拒绝。')),
+        if (_plugins.isEmpty)
+          _note(tr('暂无已安装插件。通过 POST /api/tool-pkgs/install 安装。')),
+        for (final p in _plugins)
+          ExpansionTile(
+            key: ValueKey('plugin-${p['name']}'),
+            title: Text(
+              '${p['name']} v${p['version']}',
+              style: TextStyle(fontSize: 13, color: AgC.textPrimary),
+            ),
+            subtitle: Text(
+              '${p['description'] ?? ''}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11, color: AgC.textSecondary),
+            ),
+            childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            children: [
+              _buildPluginPanel(p),
+            ],
+          ),
+      ],
+    );
+  }
+
+  Widget _buildPluginPanel(Map<String, dynamic> p) {
+    final name = p['name']?.toString() ?? '';
+    final schema = _pluginSchema[name];
+    if (schema == null) {
+      _loadPluginSettings(name);
+      return const Padding(
+        padding: EdgeInsets.all(8),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    final items = <Widget>[
+      // 挂载位/风险/必填等 schema 元信息（原样展示）。
+    ];
+    for (final it in schema) {
+      final k = it['key']?.toString() ?? '';
+      final type = it['type']?.toString() ?? 'text';
+      final label = it['label']?.toString().isNotEmpty == true
+          ? '${it['label']}'
+          : k;
+      final required = it['required'] == true;
+      Widget field;
+      switch (type) {
+        case 'toggle':
+          field = SwitchListTile(
+            dense: true,
+            title: Text(label,
+                style: TextStyle(fontSize: 12, color: AgC.textPrimary)),
+            value: (_pluginValues[name]?[k] ?? it['default']) == true,
+            onChanged: (v) {
+              setState(() {
+                _pluginValues[name]?[k] = v;
+              });
+            },
+          );
+          break;
+        case 'select':
+          final options = (it['options'] as List? ?? const [])
+              .map((e) => e.toString())
+              .toList();
+          final rawSel = _pluginValues[name]?[k]?.toString();
+          final sel = options.contains(rawSel)
+              ? rawSel
+              : (options.isNotEmpty ? options.first : null);
+          field = Row(
+            children: [
+              Expanded(
+                child: Text(label,
+                    style: TextStyle(fontSize: 12, color: AgC.textPrimary)),
+              ),
+              DropdownButton<String>(
+                value: sel,
+                items: options
+                    .map((o) => DropdownMenuItem<String>(
+                          value: o,
+                          child: Text(o,
+                              style: TextStyle(
+                                  fontSize: 12, color: AgC.textPrimary)),
+                        ))
+                    .toList(),
+                onChanged: (v) {
+                  if (v == null) return;
+                  setState(() {
+                    _pluginValues[name]?[k] = v;
+                  });
+                },
+              ),
+            ],
+          );
+          break;
+        case 'number':
+          field = Row(
+            children: [
+              Expanded(
+                child: Text(label,
+                    style: TextStyle(fontSize: 12, color: AgC.textPrimary)),
+              ),
+              SizedBox(
+                width: 120,
+                child: TextField(
+                  controller: _pluginCtrls[name]?[k] ??
+                      TextEditingController(),
+                  keyboardType: TextInputType.number,
+                  style: _fieldStyle,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: '0',
+                    hintStyle:
+                        TextStyle(fontSize: 12, color: AgC.textTertiary),
+                  ),
+                ),
+              ),
+            ],
+          );
+          break;
+        default: // text
+          final c = _pluginCtrls[name]?[k];
+          field = c == null
+              ? const SizedBox.shrink()
+              : TextField(
+                  controller: c,
+                  style: _fieldStyle,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    labelText: required ? '$label *' : label,
+                    labelStyle:
+                        TextStyle(fontSize: 12, color: AgC.textSecondary),
+                  ),
+                );
+      }
+      items.add(field);
+      items.add(const SizedBox(height: 4));
+    }
+    items.add(Row(
+      children: [
+        _btn(tr('extras_save'), () => _savePluginSettings(name)),
+        const SizedBox(width: 8),
+        if (_pluginSaveMsg[name] != null)
+          Expanded(
+            child: Text(
+              _pluginSaveMsg[name] ?? '',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11, color: AgC.textSecondary),
+            ),
+          ),
+      ],
+    ));
+    // 工具调用测试区。
+    final tools = (p['tools'] as List? ?? const [])
+        .map((e) => e.toString())
+        .toList();
+    items.add(const SizedBox(height: 12));
+    items.add(Text(tr('插件工具调用测试'),
+        style: TextStyle(fontSize: 12, color: AgC.textPrimary)));
+    items.add(const SizedBox(height: 4));
+    if (tools.isEmpty) {
+      items.add(_note(tr('该包未声明工具。')));
+    } else {
+      items.add(Row(
+        children: [
+          Text('Tool:',
+              style: TextStyle(fontSize: 12, color: AgC.textSecondary)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: DropdownButton<String>(
+              isExpanded: true,
+              value: _invokePlugin == name
+                  ? (_invokeTool != null && tools.contains(_invokeTool)
+                      ? _invokeTool
+                      : tools.first)
+                  : tools.first,
+              items: tools
+                  .map((t) => DropdownMenuItem<String>(
+                        value: t,
+                        child: Text(t,
+                            style: TextStyle(
+                                fontSize: 12, color: AgC.textPrimary)),
+                      ))
+                  .toList(),
+              onChanged: (v) {
+                if (v == null) return;
+                setState(() {
+                  _invokePlugin = name;
+                  _invokeTool = v;
+                });
+              },
+            ),
+          ),
+        ],
+      ));
+      items.add(const SizedBox(height: 4));
+      items.add(TextField(
+        controller: _invokeArgsCtrl,
+        style: _fieldStyle,
+        maxLines: 3,
+        decoration: InputDecoration(
+          isDense: true,
+          hintText: tr('调用参数（JSON，如 {}）'),
+          hintStyle: TextStyle(fontSize: 11, color: AgC.textTertiary),
+        ),
+      ));
+      items.add(const SizedBox(height: 4));
+      items.add(Row(
+        children: [
+          _btn(tr('调用'), _invokePluginTool),
+          const SizedBox(width: 8),
+          if (_invoking)
+            const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+        ],
+      ));
+      if (_invokeResult.isNotEmpty) {
+        items.add(Container(
+          margin: const EdgeInsets.only(top: 8),
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: AgC.card,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: SelectableText(
+            _invokeResult,
+            style: TextStyle(fontSize: 11, color: AgC.textSecondary),
+          ),
+        ));
+      }
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: items,
+    );
   }
 
   Future<void> _deleteTrigger(String id) async {

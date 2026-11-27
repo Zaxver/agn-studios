@@ -1238,6 +1238,18 @@ String relevantMemories(String? query) {
   // device_tool_router._platformCall 兜底注入（quickjsWorkspaceDir
   // 静态字段）。本节方法供离线回归与前端联调注入测试使用。
   // -----------------------------------------------------------------------
+  // -----------------------------------------------------------------------
+  // v3 审计报告 7.2（第七十八批）：插件执行桥（公开）。
+  // api_v1428._pluginInvoke 经本方法下发 QuickJS 沙箱脚本；不绕过
+  // _bridgeTool 的 Zone 感知（并行流）与离线如实失败语义。
+  // -----------------------------------------------------------------------
+  /// js_eval 桥公开版（插件运行时 / REST 工具测试器用）：返回
+  /// `_bridgeTool` 原始形态 {success, output}（output 为字符串）。
+  Future<Map<String, dynamic>> bridgeToolPublic(
+      String tool, Map<String, dynamic> args) {
+    return _bridgeTool(tool, args);
+  }
+
   /// js_eval 桥接参数构造器（离线测试可断言的纯函数）：
   /// sandbox='tools' 时透传 sandbox + workspace（工作区根目录）；
   /// 其他值不透传（保持 pure 零回归）。

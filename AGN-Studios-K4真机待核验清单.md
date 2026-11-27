@@ -26,7 +26,7 @@
 | 16 | 74 | 第七章 7.6 应用名单精细权限 | ✅ 已推 |
 | 17 | 75 | 第七章 7.7 A11yKeeper + 7.8 不打扰模式 | ✅ 已推 |
 | 18 | — | 第七章 7.1 WebUI 完整版（量级大，单列） | ⬜ |
-| 19 | — | 第七章 7.2 插件生态（调研+渐进） | ⬜ |
+| 19 | 78 | 第七章 7.2 插件生态（调研+渐进） | ✅ 已推 |
 | 20 | — | 第七章 7.3 订阅登录完整链路 | ⬜ |
 | 21 | — | 7.9 终端连接（已确认无需）/ 7.10 PhoneSkill（备查） | ➖ 排除 |
 
@@ -76,6 +76,7 @@
 | 73 | 提问卡/授权卡 | ①config.extras.tool_confirm {enabled,tools} 确认门：名单内工具挂起等人工；②前端授权卡气泡三按钮（允许/本任务不再询问/拒绝）+倒计时；③30 秒超时=拒绝如实落库；④allow_always 会话级记忆；⑤POST /api/chat/confirm 回传 |
 | 74 | 应用名单精细权限 | 扩展功能页（工具权限 tab 底部）：①按包名添加应用 + 三态策略（不碰/每一步都确认/照常）；②从「不碰」放宽（含删除）弹「我知道风险，仍然修改」确认；③保存后策略推送 Kotlin 无障碍策略门：前台 App 为 block 时 ui_* 操作返回 blocked_by_policy；④confirm 态当前如实拦截提示需人工（73 批确认协议接入后升级）；⑤策略持久化 config.extras.app_policies，App 重启进扩展页自动重推 |
 | 75 | A11yKeeper + 不打扰模式 | 扩展功能页（工具权限 tab 底部，Android 14+ 才显示）：①特权通道四态（Shizuku/Sui/Root/自连 ADB）检测展示（建议 Shizuku，不替用户选）；②「保持通道」开关：开启后 2 秒 tick 查无障碍连接态，断连自动经 Shizuku/su 写 secure.enabled_accessibility_services 重绑（remove 1 秒后 add）；③a11y_keep 工具（AI 可查 status/主动 heal）；④无特权通道时如实报错不伪造；⑤连续 3 次自愈失败自动停手（防刷 settings put），恢复即清零 |
+| 78 | 插件生态 AGNP v1 | 扩展功能页新「插件」tab（第 7 个）：①已安装插件列表（GET /api/tool-pkgs）+ 展开式设置面板（GET /api/plugins/<名>/settings）：四型控件（toggle 开关/select 下拉/text 文本/number 数字）+ 保存（POST settings）；②工具调用测试区：选 tool + JSON 参数 + 调用（POST /api/plugins/<名>/invoke）+ 结果 JSON 展示；③执行链（后端 REST → llm.bridgeToolPublic → 前端 WS bridge → QuickJS sandbox:'tools'）：前端在线时真实执行，离线如实报「桥不可用」；④必填设置未配置时 invoke 被 settings_gate 拒绝（错误文案含缺哪项）；⑤安装（POST /api/tool-pkgs/install 带 scripts 字段）后脚本登记 extras.plugin_scripts，篡改源码后 invoke 报 integrity_check；⑥卸载自动清脚本+设置 |
 
 ## 四、构建后核验流程
 

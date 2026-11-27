@@ -345,6 +345,24 @@ class AgnApi {
     return await _http('POST', '/api/tool-pkgs/install-plan',
         {'manifest': manifest}) as Map<String, dynamic>;
   }
+  // —— v3 报告 7.2（第七十八批）：插件生态 AGNP v1 ——
+  Future<Map<String, dynamic>> pluginSettingsGet(String name) async {
+    _ensure();
+    return await _http('GET', '/api/plugins/$name/settings')
+        as Map<String, dynamic>;
+  }
+  Future<Map<String, dynamic>> pluginSettingsSet(
+      String name, Map<String, dynamic> values) async {
+    _ensure();
+    return await _http('POST', '/api/plugins/$name/settings',
+        {'values': values}) as Map<String, dynamic>;
+  }
+  Future<Map<String, dynamic>> pluginInvoke(
+      String name, String tool, Map<String, dynamic> args) async {
+    _ensure();
+    return await _http('POST', '/api/plugins/$name/invoke',
+        {'tool': tool, 'args': args}) as Map<String, dynamic>;
+  }
 
   Future<Map<String, dynamic>> getProxyConfigV28() async {
     _ensure();
