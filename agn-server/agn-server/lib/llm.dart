@@ -1038,6 +1038,18 @@ String relevantMemories(String? query) {
     return null;
   }
 
+  /// v3 审计不完整#8（第七十一批）：读取渲染服务配置
+  /// （config.extras.render_service：provider / api_key / endpoint / free_prefix）。
+  /// 未配置时返回空 Map → 付费通道不发请求，仅走免费兜底层，行为如实。
+  Map<String, dynamic> _renderServiceCfg() {
+    final e = store.config['extras'];
+    if (e is! Map) return const <String, dynamic>{};
+    final rc = e['render_service'];
+    if (rc is Map<String, dynamic>) return rc;
+    if (rc is Map) return Map<String, dynamic>.from(rc);
+    return const <String, dynamic>{};
+  }
+
   /// v1.4.24 / v1.4.33 P1-12：联网搜索委托 search_service.performSearch
   /// （12 家 provider，含 9 家 API 型 + 失败可见）；本层只负责技能门控、
   /// 配置读取与失败事件回传。searchExecutor 可注入仅供离线回归，默认逐字
@@ -2742,6 +2754,9 @@ thinkingMs: ttftMs,
       fn('scrape_web', '抓取指定网页的正文文本（自动去除脚本/样式/导航），用于阅读搜索结果原文', {
         'url': {'type': 'string', 'description': 'http/https 网页地址'},
         'max_chars': {'type': 'integer', 'description': '最多返回字符数，默认 12000'},
+        'rendered': {'type': 'boolean', 'description': '是否请求 JS 渲染抓取（默认 false 本地静态抽取）；'
+            'true 时走渲染兜底链：已配置 render_service.api_key 走付费通道，失败或无 Key '
+            '自动回退 Jina Reader 免费层（无 Key、有速率限制），全部失败如实返回未渲染'},
       }, req: ['url']),
       // —— v1.4.25：文档 / 视觉 / 检索 / 翻译 ——
       fn('parse_document', '解析工作区里的文档附件（PDF/DOCX/PPTX/EPUB/ODT/文本），'
@@ -4609,7 +4624,29 @@ thinkingMs: ttftMs,
                   12000)
               .clamp(500, 50000)
               .toInt();
-          final scraped = await scrapeWebPage(url, maxChars: mc);
+          // v3 审计不完整#8（第七十一批）：rendered:true 走渲染兜底链——
+          // 已配置 render_service.api_key 付费通道优先，失败/无 Key 回退
+          // Jina Reader 免费层（无 Key、有速率限制），全部失败如实返回未渲染。
+          // 默认（未传/false）仍走本地静态抽取，行为逐字与 v1.4.33 P1-12 一致。
+          final wantRendered = args['rendered'] == true ||
+              (args['rendered'] is String &&
+                  (args['rendered'] as String).toLowerCase() == 'true');
+          final ScrapeResult scraped;
+          if (wantRendered) {
+            final rc = _renderServiceCfg();
+            scraped = await renderScrapeWebPage(
+              url,
+              maxChars: mc,
+              provider: rc['provider']?.toString() ?? 'firecrawl',
+              apiKey: rc['api_key']?.toString() ?? '',
+              endpoint: rc['endpoint']?.toString() ?? '',
+              freePrefix: rc['free_prefix']?.toString() ??
+                  kDefaultFreeRenderPrefix,
+              log: (level, msg) => store.log(level, 'render', msg),
+            );
+          } else {
+            scraped = await scrapeWebPage(url, maxChars: mc);
+          }
           // v1.4.33 P1-12：如实标注「本地静态抽取、未执行 JS 渲染」边界，
           // 绝不把本地抓取冒充服务端渲染结果。
           return {
@@ -4620,6 +4657,7 @@ thinkingMs: ttftMs,
             '_render': <String, dynamic>{
               'rendered': scraped.rendered,
               'render_note': scraped.renderNote,
+              'render_tier': scraped.renderTier,
             },
           };
         // ============ v1.4.25：文档 / 视觉 / 检索 / 翻译 ============
