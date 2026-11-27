@@ -60,6 +60,8 @@ const Set<String> kDeviceToolNames = <String>{
   'music_seek',
   'music_queue',
   'music_volume',
+  // v3 审计报告 7.7（第七十五批）：A11yKeeper 无障碍自愈。
+  'a11y_keep',
 };
 
 /// 浏览器 Agent 工具（需前端有活跃的 WebView 页面，否则如实不可用）。
@@ -437,6 +439,19 @@ List<Map<String, dynamic>> deviceToolSchemas() => <Map<String, dynamic>>[
           '查询或设置系统媒体音量（STREAM_MUSIC）。不传 set 查询；'
           '传 set 设置（自动夹取 0..max）。', <String, dynamic>{
         'set': <String, dynamic>{'type': 'integer', 'description': '目标音量（可选，缺省查询）'},
+      }),
+      // v3 审计报告 7.7（第七十五批）：A11yKeeper 无障碍自愈——查询/
+      // 恢复无障碍服务绑定。status 查连接态；heal 经 Shizuku/su 写
+      // secure.enabled_accessibility_services（remove 1 秒后 add 重绑）。
+      _fn('a11y_keep',
+          'A11yKeeper 无障碍自愈：查询或恢复无障碍服务绑定。'
+          'action=status（默认）查连接态；action=heal 在断连时经 Shizuku/su '
+          '写 secure.enabled_accessibility_services 重新启用'
+          '（remove 1 秒后 add 重绑语义）。无特权通道时如实报错。', <String, dynamic>{
+        'action': <String, dynamic>{
+          'type': 'string',
+          'description': 'status（查连接态，默认）/ heal（断连自愈重绑）'
+        },
       }),
     ];
 

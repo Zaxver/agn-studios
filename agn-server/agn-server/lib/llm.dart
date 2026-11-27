@@ -4044,6 +4044,10 @@ thinkingMs: ttftMs,
         'music_seek': 'music_seek',
         'music_queue': 'music_queue',
         'music_volume': 'music_volume',
+        // v3 审计报告 7.7（第七十五批）：A11yKeeper 无障碍自愈——
+        // 查询/恢复无障碍服务绑定（status 查连接态；heal 经 Shizuku/su
+        // 写 enabled_accessibility_services，remove 1 秒后 add 重绑）。
+        'a11y_keep': 'a11y_keep',
       };
       if (bridged.containsKey(name)) {
         return _clipResult(await _bridgeTool(bridged[name]!, args));

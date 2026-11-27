@@ -119,6 +119,17 @@ class SystemChannel {
     }
     return {'output': tr('桥接不可用（当前环境无原生通道）'), 'success': false};
   }
+  // v3 审计报告 7.8（第七十五批）：不打扰模式——特权通道四态检测
+  //（Shizuku / Sui / Root / 自连 ADB + Android 14+ 门槛）。
+  // 返回 {shizuku, sui, root, adb, root_manager, sdk_int, android_14_plus}；
+  // 通道不可用（桌面/测试环境）时如实返回空 Map。
+  static Future<Map<String, dynamic>> channelStatus() async {
+    final r = await _safe(() => _ch.invokeMethod<dynamic>('channel_status'));
+    if (r is Map) {
+      return Map<String, dynamic>.from(r);
+    }
+    return <String, dynamic>{};
+  }
 
   /// v1.4.0：Dhizuku 式 Device Owner 激活——用 root（su -c dpm set-device-owner）
   /// 把本 app 提升为设备管理员。返回 null=成功，否则为错误说明。

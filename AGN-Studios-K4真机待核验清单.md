@@ -5,7 +5,7 @@
 > 用途：构建恢复后（APK 构建环境当前叫停中），按本清单逐项真机测试并 debug。
 > 状态标记：`待核验`（代码+单测已过，等真机）/ `已知风险`（环境依赖，可能需修）
 
-## 〇、总路线图（全量推进，进度 12/20）
+## 〇、总路线图（全量推进，进度 13/20）
 | # | 批 | 内容 | 状态 |
 |---|---|---|---|
 | 1 | 55-59 | P0+P1（B1/B2/401/搜索/Mermaid/图表/统计页） | ✅ 已推 |
@@ -24,7 +24,7 @@
 | 14 | 72 | 第七章 7.4 模型级配置 | ⬜ |
 | 15 | 73 | 第七章 7.5 提问卡/授权卡 | ⬜ |
 | 16 | 74 | 第七章 7.6 应用名单精细权限 | ✅ 已推 |
-| 17 | 75 | 第七章 7.7 A11yKeeper + 7.8 不打扰模式 | ⬜ |
+| 17 | 75 | 第七章 7.7 A11yKeeper + 7.8 不打扰模式 | ✅ 已推 |
 | 18 | — | 第七章 7.1 WebUI 完整版（量级大，单列） | ⬜ |
 | 19 | — | 第七章 7.2 插件生态（调研+渐进） | ⬜ |
 | 20 | — | 第七章 7.3 订阅登录完整链路 | ⬜ |
@@ -69,8 +69,9 @@
 | 63 | Tasker 集成 | POST /api/tasker/trigger {event, data?} 落收件箱（source=tasker 同构 external trigger）；Tasker 侧 HTTP Request 动作配置该端点即可触发 |
 | 64 | OAuth vault 断链核验 | ChatGPT/Grok 官方账号授权（设置页 OAuth 授权入口）→ 换到的 token 落 oauthTokenVault → llm.dart _effectiveApiKey 直取；v1431 换 token 后续请求免手动填 Key |
 | 65 | 快捷消息绑定助手面板 | 助手设置绑定快捷消息（quickMessageIds）→ 聊天页优先展示绑定列表；未绑定助手走全局短语（兼容）；非存在短语 id 如实跳过 |
-| 66 | 浏览器 Agent 8 新工具 | BrowserAgentScreen 内 browser_fill_form 表单填充 / browser_select_option 下拉选择 / browser_file_upload（如实 needs_manual）/ browser_run_code JS / browser_wait_for 等待 / browser_resize 视口 / browser_network_requests 请求列表 / browser_tabs 多标签；v1433 byName=61 |
+| 66 | 浏览器 Agent 8 新工具 | BrowserAgentScreen 内 browser_fill_form 表单填充 / browser_select_option 下拉选择 / browser_file_upload（如实 needs_manual）/ browser_run_code JS / browser_wait_for 等待 / browser_resize 视口 / browser_network_requests 请求列表 / browser_tabs 多标签；v1433 byName=62（75 批 +A11yKeeper） |
 | 74 | 应用名单精细权限 | 扩展功能页（工具权限 tab 底部）：①按包名添加应用 + 三态策略（不碰/每一步都确认/照常）；②从「不碰」放宽（含删除）弹「我知道风险，仍然修改」确认；③保存后策略推送 Kotlin 无障碍策略门：前台 App 为 block 时 ui_* 操作返回 blocked_by_policy；④confirm 态当前如实拦截提示需人工（73 批确认协议接入后升级）；⑤策略持久化 config.extras.app_policies，App 重启进扩展页自动重推 |
+| 75 | A11yKeeper + 不打扰模式 | 扩展功能页（工具权限 tab 底部，Android 14+ 才显示）：①特权通道四态（Shizuku/Sui/Root/自连 ADB）检测展示（建议 Shizuku，不替用户选）；②「保持通道」开关：开启后 2 秒 tick 查无障碍连接态，断连自动经 Shizuku/su 写 secure.enabled_accessibility_services 重绑（remove 1 秒后 add）；③a11y_keep 工具（AI 可查 status/主动 heal）；④无特权通道时如实报错不伪造；⑤连续 3 次自愈失败自动停手（防刷 settings put），恢复即清零 |
 
 ## 四、构建后核验流程
 

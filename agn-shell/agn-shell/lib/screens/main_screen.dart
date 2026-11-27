@@ -27,6 +27,7 @@ import '../services/foreground_service_channel.dart';
 import '../services/bridge_dispatch.dart' show BridgeDispatcher;
 import '../services/system_channel.dart';
 import '../services/message_queue.dart';
+import '../services/a11y_keeper.dart';
 import 'settings_screen.dart';
 import 'gateway_screen.dart';
 import 'workspace_screen.dart';
@@ -446,7 +447,18 @@ class _MainScreenState extends State<MainScreen> {
   /// v1.2.4：开局快速重连——心跳间隔可能长达数十秒，刚启动等不起
   Timer? _fastReconnectTimer;
   int _fastRetries = 0;
-
+  // v3 审计报告 7.7（第七十五批）：A11yKeeper 无障碍自愈——常驻看守器
+  //（2 秒 tick 查连接态 + 断连自动重绑）。开关由扩展页「保持通道」控制
+  //（config.extras.a11y_keep），页面打开时读取并同步 keeper.enabled。
+  void _startA11yKeeper() {
+    widget.api.getConfig().then((cfg) {
+      if (!mounted) return;
+      final extras =
+          Map<String, dynamic>.from((cfg['extras'] ?? <String, dynamic>{}) as Map);
+      globalA11yKeeper.enabled = extras['a11y_keep'] == true;
+      globalA11yKeeper.start();
+    }).catchError((_) {});
+  }
   void initState() {
     super.initState();
     _inputCtrl.addListener(() {
@@ -455,6 +467,9 @@ class _MainScreenState extends State<MainScreen> {
       widget.api.saveDraft(_inputCtrl.text);
     });
     _initData();
+    // v3 审计报告 7.7（第七十五批）：A11yKeeper 常驻看守启动
+    //（App 启动时检查一次 + 2 秒 tick 断连自愈）。
+    _startA11yKeeper();
     // v1.4.30：加载渲染配置（失败保持默认，后端就绪后由 _onBackendReady 重试）
     _loadRenderConfig();
     // v1.4.0：环境快照 + 工作区/终端状态（工具调用可用性）

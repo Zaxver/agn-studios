@@ -18,6 +18,8 @@ import '../models/agn_models.dart' show Conversation;
 import '../services/agn_api.dart';
 import '../services/agn_theme.dart';
 import '../services/device_tool_router.dart' show DeviceToolExecutor;
+import '../services/system_channel.dart' show SystemChannel;
+import '../services/a11y_keeper.dart' show globalA11yKeeper;
 
 class ExtrasScreen extends StatefulWidget {
   const ExtrasScreen({super.key});
@@ -72,6 +74,10 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
   Map<String, String> _appPolicies = <String, String>{};
   final TextEditingController _pkgCtrl = TextEditingController();
   String _addAppPolicy = 'block';
+  // v3 审计报告 7.7/7.8（第七十五批）：A11yKeeper「保持通道」开关 +
+  // 特权通道四态（Shizuku/Sui/Root/自连 ADB）+ Android 14+ 门槛。
+  bool _a11yKeep = false;
+  Map<String, dynamic> _channelStatus = <String, dynamic>{};
 
   // ② 消息搜索
   List<dynamic> _searchHits = <dynamic>[];
@@ -270,6 +276,15 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
             appPolicies[k.toString()] = s;
           }
         });
+      }
+      // v3 审计报告 7.7/7.8（第七十五批）：A11yKeeper「保持通道」开关
+      //（config.extras.a11y_keep）——断连自动重绑 + 特权通道四态展示。
+      if (mounted) {
+        setState(() {
+          _a11yKeep = extras['a11y_keep'] == true;
+        });
+        // 通道四态检测（native 检测非 HTTP，独立刷新——失败不影响本页）。
+        unawaited(_refreshChannelStatus());
       }
 
       // 会话扩展元数据：兼容字段挂在顶层或 meta 子对象两种形态。
@@ -633,6 +648,53 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
                 ),
               ],
             ),
+          // ================ v3 审计报告 7.7/7.8（第七十五批）================
+          // A11yKeeper 无障碍自愈「保持通道」开关 + 特权通道四态展示。
+          // Android 14+ 才展示（低版本如实隐藏——不打扰模式不可用）。
+          if (_channelStatus['android_14_plus'] == true) ...[
+            const SizedBox(height: 20),
+            _note(tr('保持通道说明：开启后每 2 秒检查无障碍服务连接态，断连时经特权通道自动重绑（需 Shizuku 授权 / Sui / Root / 自连 ADB 任一通道）。建议通道：Shizuku（免 root 授权即可，最简单）。')),
+            SwitchListTile(
+              value: _a11yKeep,
+              onChanged: _toggleA11yKeep,
+              title: Text(tr('保持通道（无障碍自愈）'),
+                  style: TextStyle(fontSize: 13, color: AgC.textPrimary)),
+              dense: true,
+              controlAffinity: ListTileControlAffinity.leading,
+            ),
+            const SizedBox(height: 6),
+            // 特权通道四态（标出但不替用户选——只检测展示）。
+            _note(tr('特权通道（仅展示，不自动选择）：')),
+            for (final e in const [
+              MapEntry('shizuku', 'Shizuku（免 root 提权）'),
+              MapEntry('sui', 'Sui（KernelSU/APatch 附加模块）'),
+              MapEntry('root', 'Root（Magisk/KernelSU/APatch）'),
+              MapEntry('adb', '自连 ADB（无线调试 5555）'),
+            ])
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(e.value,
+                        style: TextStyle(
+                            fontSize: 12, color: AgC.textPrimary)),
+                  ),
+                  Icon(
+                    _channelStatus[e.key] == true
+                        ? Icons.check_circle
+                        : Icons.remove_circle_outline,
+                    size: 14,
+                    color: _channelStatus[e.key] == true
+                        ? Colors.green
+                        : AgC.textTertiary,
+                  ),
+                ],
+              ),
+            const SizedBox(height: 6),
+            TextButton(
+              onPressed: _refreshChannelStatus,
+              child: Text(tr('刷新通道状态'), style: const TextStyle(fontSize: 13)),
+            ),
+          ],
         ],
       );
 
@@ -758,6 +820,33 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
     } catch (e) {
       if (!mounted) return;
       _snack('${tr('extras_failed')}: $e');
+    }
+  }
+  // v3 审计报告 7.7/7.8（第七十五批）：A11yKeeper「保持通道」开关——
+  // PATCH config.extras.a11y_keep + 同步运行中的 globalA11yKeeper.enabled
+  //（2 秒 tick 看守器在 main_screen 启动，开关即时生效）。
+  Future<void> _toggleA11yKeep(bool v) async {
+    setState(() => _a11yKeep = v);
+    try {
+      await _api.patchConfig(<String, dynamic>{
+        'extras': <String, dynamic>{'a11y_keep': v},
+      });
+      globalA11yKeeper.enabled = v;
+      if (!mounted) return;
+      _snack(tr('extras_saved'));
+    } catch (e) {
+      if (mounted) setState(() => _a11yKeep = !v);
+      if (!mounted) return;
+      _snack('${tr('extras_failed')}: $e');
+    }
+  }
+  // v3 审计报告 7.8（第七十五批）：特权通道四态刷新（Shizuku/Sui/Root/
+  // 自连 ADB + Android 14+ 门槛）。桌面/测试环境返回空 Map——如实展示
+  //「检测不可用」，绝不冒充。
+  Future<void> _refreshChannelStatus() async {
+    final st = await SystemChannel.channelStatus();
+    if (mounted) {
+      setState(() => _channelStatus = st);
     }
   }
   // ===================== ② 消息全文搜索 =====================

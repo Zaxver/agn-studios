@@ -113,6 +113,10 @@ class MainActivity : FlutterActivity() {
                     }
                     "runSuCommand" -> result.success(
                         runSuCommand(call.arguments<String>() ?: ""))
+                    // v3 审计报告 7.8（第七十五批）：特权通道四态检测——
+                    // Shizuku / Sui / Root / 自连 ADB（页面标出建议通道，
+                    // 不替用户选；Android 14+ 才展示，低版本如实隐藏）。
+                    "channel_status" -> result.success(privilegeChannels())
                     // v1.4.0：AI 工具调用桥接（后端 → 前端原生执行 → 回传）
                     "bridgeTool" -> {
                         val m = call.arguments as? Map<*, *>
@@ -318,7 +322,50 @@ class MainActivity : FlutterActivity() {
     } catch (e: Exception) {
         false
     }
-
+    // ---------- v3 审计报告 7.8（第七十五批）：特权通道四态检测 ----------
+    // 四通道：Shizuku / Sui / Root / 自连 ADB。返回 Map（键小写）：
+    //   shizuku: Shizuku binder 存活且本应用已授权（免 root 提权）。
+    //   sui: Sui 是 KernelSU/APatch 的附加模块（uid 2000 壳进程）。检测 =
+    //     提权通道执行 ls /data/adb/sui 非空（Sui 安装目录特征）。
+    //   root: rootManagerType() 非 null（Magisk/KernelSU/APatch 已安装）
+    //     且 runSuCommand("id") 含 uid=0。
+    //   adb: 本机 5555 端口可连（无线调试自连 adb —— adb shell 级别）。
+    // 页面据此标出建议通道（标出但不替用户选）。
+    private fun privilegeChannels(): Map<String, Any> {
+        val rootMgr = rootManagerType()
+        val shizuku = shizukuPermissionGranted()
+        val root = hasRoot()
+        // Sui：经任一提权通道探测安装目录（无通道时如实 false——
+        // Sui 本身需要 KernelSU/APatch 环境，检测不到即不可用）。
+        val sui = try {
+            val out = runSuCommand("ls /data/adb/sui 2>/dev/null")
+            out != null && out.isNotBlank() &&
+                rootMgr != null // Sui 依赖 KernelSU/APatch 宿主
+        } catch (e: Exception) {
+            false
+        }
+        // 自连 ADB：127.0.0.1:5555 可达（无线调试配对后 adb connect
+        // 的典型端口）。200ms 短超时探测，不可达如实 false。
+        val adb = try {
+            java.net.Socket().use { s ->
+                s.connect(java.net.InetSocketAddress("127.0.0.1", 5555), 200)
+                true
+            }
+        } catch (e: Exception) {
+            false
+        }
+        return mapOf(
+            "shizuku" to shizuku,
+            "sui" to sui,
+            "root" to root,
+            "adb" to adb,
+            "root_manager" to (rootMgr != null),
+            // v3 7.8：Android 14+ 门槛（SDK 34）。低版本如实告知不可用，
+            // 前端据此隐藏「不打扰模式」区（不冒充支持）。
+            "sdk_int" to android.os.Build.VERSION.SDK_INT,
+            "android_14_plus" to (android.os.Build.VERSION.SDK_INT >= 34),
+        )
+    }
     // ---------- v1.4.4：Shizuku / Dhizuku 授权弹窗 ----------
     // 调 Shizuku.requestPermission → Shizuku 弹"是否允许 xxx 使用 Shizuku"
     // 系统对话框 → 监听用户选择回传 Dart。回调只投递一次，防止重复 reply。
@@ -623,6 +670,49 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                    // v3 审计报告 7.7（第七十五批）：A11yKeeper 无障碍自愈——
+                    // 查询/恢复无障碍服务绑定（对标 dsh-go A11yKeeper）。
+                    // action: "status"（默认，查连接态）| "heal"
+                    //（断连时经 Shizuku/su 写 secure.enabled_accessibility_services
+                    //  重新启用；remove 1 秒后 add 的语义 = 先移除再追加）。
+                    "a11y_keep" -> {
+                        val action = args["action"]?.toString() ?: "status"
+                        val connected = AgnAccessibilityService.isConnected
+                        when (action) {
+                            "status" -> Pair(
+                                if (connected) "无障碍服务已连接" else "无障碍服务未连接",
+                                connected)
+                            "heal" -> {
+                                if (connected) Pair("无障碍服务已连接，无需自愈", true)
+                                else {
+                                    // 本服务的 ComponentName flatten：包名/类名。
+                                    val cn = "com.zaxver.agn_app/" +
+                                        "com.zaxver.agn_app.AgnAccessibilityService"
+                                    // 现值读取（settings get secure）。
+                                    val cur = runSuCommand(
+                                        "settings get secure enabled_accessibility_services")
+                                        ?.trim() ?: ""
+                                    // remove 1 秒后 add：先从列表移除（幂等），再追加。
+                                    val removed = cur.replace(cn, "").replace("::", ":")
+                                        .trim(':').trim()
+                                    runSuCommand(
+                                        "settings put secure enabled_accessibility_services " +
+                                            "'$removed'")
+                                    Thread.sleep(1000)
+                                    val newv = if (removed.isBlank()) cn else "$removed:$cn"
+                                    val esc = newv.replace("'", "'\\''")
+                                    val out = runSuCommand(
+                                        "settings put secure enabled_accessibility_services " +
+                                            "'$esc'")
+                                    if (out != null) Pair(
+                                        "已写入自愈命令（约 1 秒生效）；若仍断连请手动检查无障碍开关", true)
+                                    else Pair(
+                                        "自愈失败：需要 Shizuku（已授权）或 root 通道", false)
+                                }
+                            }
+                            else -> Pair("action 需为 status/heal", false)
+                        }
+                    }
                     "list_installed_apps" -> {
                         val pm = packageManager
                         val apps = pm.getInstalledApplications(0)
@@ -638,11 +728,24 @@ class MainActivity : FlutterActivity() {
                         val key = args["key"]?.toString() ?: ""
                         val value = args["value"]?.toString() ?: ""
                         if (key.isBlank()) Pair("缺少 key", false)
+                        else if (!key.startsWith("global.") && !key.startsWith("system.") &&
+                            !key.startsWith("secure.")) Pair("key 需带 global./system./secure. 前缀", false)
+                        // v3 审计报告 7.7（第七十五批）：secure. 前缀经
+                        // Shizuku/su 通道写（WRITE_SECURE_SETTINGS 是签名级
+                        // 权限，普通 App 无法直接获得——如实走特权通道）。
+                        else if (key.startsWith("secure.")) {
+                            val sk = key.removePrefix("secure.")
+                            // 值中的空格/引号 shell 转义（settings put 三段式）。
+                            val escVal = value.replace("'", "'\\''")
+                            val cmd = "settings put secure $sk '$escVal'"
+                            val out = runSuCommand(cmd)
+                            if (out != null) Pair("已写入 $key（Shizuku/su 通道）", true)
+                            else Pair(
+                                "secure. 写入需要 Shizuku（已授权）或 root：请先在调试页连接 Shizuku", false)
+                        }
                         else if (!Settings.System.canWrite(this)) Pair(
                             "未授予「修改系统设置」权限：请到 设置→应用→AGN Studios→"
                                 + "修改系统设置 打开开关", false)
-                        else if (!key.startsWith("global.") && !key.startsWith("system."))
-                            Pair("key 需带 global./system. 前缀（secure_ 只读不支持）", false)
                         else try {
                             if (key.startsWith("global.")) {
                                 Settings.Global.putString(contentResolver,
