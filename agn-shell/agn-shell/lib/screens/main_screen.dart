@@ -677,7 +677,19 @@ class _MainScreenState extends State<MainScreen> {
         });
         _pushWidgetSessions(); // v1.4.34 审计 H2：小组件同步
         if (_selectedModel == null && models.isNotEmpty) {
-          setState(() => _selectedModel = models.first.id);
+          // v3 报告 7.4（第七十二批）：新对话默认模型策略——
+          // 'default:<id>' 固定默认模型优先；'last'（缺省）沿上次 → 首个启用模型
+          final setting = ((widget.api.configSnapshot['general'] ??
+                  <String, dynamic>{}) as Map)['new_chat_model'];
+          final fixed = AgnApi.resolveNewChatModel(setting?.toString());
+          final fixedModel = fixed != null && models.any((m) => m.id == fixed)
+              ? models.firstWhere((m) => m.id == fixed)
+              : null;
+          if (fixedModel != null) {
+            setState(() => _selectedModel = fixedModel.id);
+          } else {
+            setState(() => _selectedModel = models.first.id);
+          }
         }
         if (convs.isNotEmpty && _currentConvId == null) {
           await _selectConv(convs.first.id);
@@ -1184,11 +1196,20 @@ class _MainScreenState extends State<MainScreen> {
       // 会话级统计基线：开启「新会话清零当前会话统计」时在此记基线
       widget.api.noteNewSession();
       _saveCurrentStats(); // v1.4.13：保存旧会话统计
+      // v3 报告 7.4（第七十二批）：新对话默认模型策略——
+      // 'default:<id>'（固定默认）→ 新会话切到该模型；
+      // 'last'（缺省）→ 沿用当前选择（零变化）。
+      final setting = ((widget.api.configSnapshot['general'] ??
+              <String, dynamic>{}) as Map)['new_chat_model'];
+      final fixed = AgnApi.resolveNewChatModel(setting?.toString());
+      final fixedExists = fixed != null &&
+          widget.api.models.any((m) => m['id'] == fixed && m['on'] != false);
       setState(() {
         _conversations.insert(0, conv);
         _currentConvId = conv.id;
         _currentConv = conv;
         _pendingText = '';
+        if (fixedExists) _selectedModel = fixed;
         _applyStatsFor(conv.id); // 新会话统计清零
       });
       if (Navigator.canPop(context)) Navigator.pop(context);

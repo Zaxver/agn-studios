@@ -38,6 +38,7 @@ import 'media_ffmpeg.dart' show MediaFfmpegService;
 import 'media_generation.dart' show MediaGenService;
 import 'memory_rank.dart';
 import 'message_index.dart';
+import 'model_config.dart';
 import 'model_registry.dart';
 import 'models_dev_catalog.dart' show searchCatalog;
 // v1.4.33 P0-4：OAuth 账号闭环——active token 优先于 Key 池发上游请求。
@@ -1789,7 +1790,13 @@ String relevantMemories(String? query) {
     final builtinOverrides = <String, dynamic>{
       if (protocol == UpstreamProtocol.openaiChat) ...{
         'top_p': agent['top_p'] ?? 0.9,
-        if (effort != null && effort != 'off') 'reasoning_effort': effort,
+        // v3 报告 7.4（第七十二批）：思考档位——模型级 thinking_level 优先，
+        // 会话 effort（用户当轮切换）其次；均为 off 时不发送（既有行为）。
+        // 读取走 model_config 纯函数（旧数据无字段 → 'off'，零破坏）。
+        if (effort != null && effort != 'off')
+          'reasoning_effort': effort
+        else if (modelThinkingLevel(modelInfo) != 'off')
+          'reasoning_effort': modelThinkingLevel(modelInfo),
         if (streamEnabled)
           'stream_options': <String, dynamic>{'include_usage': true},
       },
@@ -1805,7 +1812,13 @@ String relevantMemories(String? query) {
       messages: msgs,
       stream: streamEnabled,
       temperature: ((agent['temperature'] ?? 0.7) as num).toDouble(),
-      maxTokens: ((agent['max_tokens'] ?? 8192) as num).toInt(),
+      maxTokens: (() {
+        // v3 报告 7.4（第七十二批）：模型级 max_output 优先于全局
+        // agent.max_tokens（旧模型无字段 → 全局值，行为零变化）。
+        final mo = modelInfo?['max_output'];
+        if (mo is num && mo.toInt() >= 1) return mo.toInt();
+        return ((agent['max_tokens'] ?? 8192) as num).toInt();
+      })(),
       tools: toolsEnabled ? _toolSchemas() : null,
       // v1.4.34 审计 M6：厂商内置工具——server-side 声明追加（不覆盖
       // function tools）+ request 级选项键。未配置 → 空，零回归。
