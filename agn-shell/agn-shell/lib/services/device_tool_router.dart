@@ -160,6 +160,39 @@ class DeviceToolExecutor {
       return <String, dynamic>{'ok': false, 'error': e.toString()};
     }
   }
+
+  // v3 审计报告 7.6（第七十四批）：应用名单精细权限——
+  // 策略表推送。把 config.extras.app_policies {包名: block|confirm|allow}
+  // 推给 Kotlin AgnAccessibilityService（setAppPolicies 通道方法），
+  // Kotlin 侧在每次 ui_* 操作前按前台包名过策略门。
+  //
+  // 纯函数：策略表规范化（非法值剔除、allow 不下发——缺省即 allow）。
+  static Map<String, String> normalizeAppPolicies(Map raw) {
+    final out = <String, String>{};
+    for (final e in raw.entries) {
+      final pkg = e.key.toString().trim();
+      if (pkg.isEmpty) continue;
+      final v = e.value.toString().trim();
+      if (v == 'block' || v == 'confirm') out[pkg] = v;
+    }
+    return out;
+  }
+
+  /// 推送策略表到原生层。channelCall 可注入（测试桩验证方法名与参数）。
+  static Future<Map<String, dynamic>> pushAppPolicies(
+      Map raw, {
+      ChannelCall? channelCall,
+    }) async {
+    final policies = normalizeAppPolicies(raw);
+    final call = channelCall ?? _platformCall;
+    try {
+      return await call('agn/a11y', 'setAppPolicies', {
+        'policies': policies,
+      });
+    } catch (e) {
+      return <String, dynamic>{'ok': false, 'error': e.toString()};
+    }
+  }
   double _num(Map<String, dynamic> a, String k) {
     final v = a[k];
     if (v is num) return v.toDouble();

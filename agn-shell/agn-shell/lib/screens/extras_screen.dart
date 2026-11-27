@@ -8,7 +8,7 @@
 /// - 降级/边界如实标注：权限策略只是 Agent 工具调用门控、翻译历史仅内存、
 ///   AskUser 卡纯本地、密钥存后端配置非密码学安全存储。
 library;
-
+import 'dart:async' show unawaited;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -17,6 +17,7 @@ import '../l10n/app_strings_extra.dart' show extrasStrings;
 import '../models/agn_models.dart' show Conversation;
 import '../services/agn_api.dart';
 import '../services/agn_theme.dart';
+import '../services/device_tool_router.dart' show DeviceToolExecutor;
 
 class ExtrasScreen extends StatefulWidget {
   const ExtrasScreen({super.key});
@@ -65,6 +66,12 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
   // ① 工具权限
   String _defaultPolicy = 'ask';
   Map<String, String> _perTool = <String, String>{};
+  // v3 审计报告 7.6（第七十四批）：应用名单精细权限。
+  // config.extras.app_policies {包名: block|confirm|allow}；
+  // 保存时同时 PATCH /api/config + 推送原生层（Kotlin 策略门）。
+  Map<String, String> _appPolicies = <String, String>{};
+  final TextEditingController _pkgCtrl = TextEditingController();
+  String _addAppPolicy = 'block';
 
   // ② 消息搜索
   List<dynamic> _searchHits = <dynamic>[];
@@ -184,6 +191,7 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
     for (final c in _quickCtrls) {
       c.dispose();
     }
+    _pkgCtrl.dispose();
     super.dispose();
   }
 
@@ -203,6 +211,9 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
         _api.getSyncConfig(),
         _api.getTriggers(),
         _api.getQuickPhrases(),
+        // v3 审计报告 7.6（第七十四批）：应用名单精细权限
+        //（config.extras.app_policies）。
+        _api.getConfig(),
       ]);
 
       final perms = r[0] is Map
@@ -241,6 +252,24 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
       }
       for (final t in confirmTools) {
         perTool.putIfAbsent(t, () => 'ask');
+      }
+      // v3 审计报告 7.6（第七十四批）：应用名单精细权限
+      //（config.extras.app_policies {包名: block|confirm|allow}）。
+      final cfg = r[6] is Map
+          ? Map<String, dynamic>.from(r[6] as Map)
+          : <String, dynamic>{};
+      final extras = cfg['extras'] is Map
+          ? Map<String, dynamic>.from(cfg['extras'] as Map)
+          : <String, dynamic>{};
+      final appPolicies = <String, String>{};
+      final ap = extras['app_policies'];
+      if (ap is Map) {
+        ap.forEach((k, v) {
+          final s = v.toString();
+          if (s == 'block' || s == 'confirm' || s == 'allow') {
+            appPolicies[k.toString()] = s;
+          }
+        });
       }
 
       // 会话扩展元数据：兼容字段挂在顶层或 meta 子对象两种形态。
@@ -288,6 +317,7 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
       setState(() {
         _defaultPolicy = defaultPolicy;
         _perTool = perTool;
+        _appPolicies = appPolicies;
         _conversations = convs;
         _metaById = metaById;
         _selectedConvIds = <String>{};
@@ -298,6 +328,10 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
         _syncQuickCtrls();
         _loading = false;
       });
+      // v3 审计报告 7.6（第七十四批）：加载后把策略表推给原生层
+      //（App 重启后 Kotlin 侧 appPolicies 清空，这里保证恢复）。
+      // 失败不阻断页面（channel_unavailable 属正常降级）。
+      unawaited(DeviceToolExecutor.pushAppPolicies(appPolicies));
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -532,6 +566,73 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
             ),
           const SizedBox(height: 12),
           _btn(tr('extras_save'), _savePermissions),
+          // ================ v3 审计报告 7.6（第七十四批）================
+          // 应用名单精细权限：每 App 三态（不碰 / 每一步都确认 / 照常）。
+          // 写入 config.extras.app_policies 并推送 Kotlin 策略门
+          //（ui_* 操作按前台包名拦截）。从「不碰」放宽时需风险确认。
+          const SizedBox(height: 20),
+          _note(tr('应用策略说明：对指定应用的自动化操作权限。不碰 = 拒绝 ui 工具操作该应用；每一步都确认 = 操作前需人工确认；照常 = 不限制。')),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _pkgCtrl,
+                  style: _fieldStyle,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: tr('应用包名（如 com.tencent.mm）'),
+                    hintStyle:
+                        TextStyle(fontSize: 12, color: AgC.textTertiary),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              DropdownButton<String>(
+                value: _addAppPolicy,
+                style: _fieldStyle,
+                items: const [
+                  DropdownMenuItem(value: 'block', child: Text('不碰')),
+                  DropdownMenuItem(value: 'confirm', child: Text('每一步都确认')),
+                  DropdownMenuItem(value: 'allow', child: Text('照常')),
+                ],
+                onChanged: (v) {
+                  if (v == null) return;
+                  setState(() {
+                    _addAppPolicy = v;
+                  });
+                },
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: _addAppPolicyEntry,
+                child: Text(tr('添加'), style: const TextStyle(fontSize: 13)),
+              ),
+            ],
+          ),
+          for (final pkg in _appPolicies.keys.toList())
+            Row(
+              children: [
+                Expanded(
+                  child: Text(pkg,
+                      style:
+                          TextStyle(fontSize: 12, color: AgC.textPrimary)),
+                ),
+                DropdownButton<String>(
+                  value: _appPolicies[pkg] ?? 'allow',
+                  style: _fieldStyle,
+                  items: const [
+                    DropdownMenuItem(value: 'block', child: Text('不碰')),
+                    DropdownMenuItem(value: 'confirm', child: Text('每一步都确认')),
+                    DropdownMenuItem(value: 'allow', child: Text('照常')),
+                  ],
+                  onChanged: (v) => _changeAppPolicy(pkg, v),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.delete_outline, size: 16),
+                  onPressed: () => _removeAppPolicy(pkg),
+                ),
+              ],
+            ),
         ],
       );
 
@@ -560,6 +661,105 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
     }
   }
 
+  // ============ v3 审计报告 7.6（第七十四批）：应用名单精细权限 ============
+  void _addAppPolicyEntry() {
+    final pkg = _pkgCtrl.text.trim();
+    if (pkg.isEmpty) {
+      _snack(tr('请输入应用包名'));
+      return;
+    }
+    // 从「不碰」放宽到其他态：风险确认（7.6「我知道风险，仍然修改」）。
+    final old = _appPolicies[pkg];
+    if (old == 'block' && _addAppPolicy != 'block') {
+      _confirmRiskThen(() {
+        setState(() {
+          _appPolicies[pkg] = _addAppPolicy;
+        });
+        _saveAppPolicies();
+      });
+      return;
+    }
+    setState(() {
+      _appPolicies[pkg] = _addAppPolicy;
+    });
+    _saveAppPolicies();
+  }
+
+  void _changeAppPolicy(String pkg, String? v) {
+    if (v == null) return;
+    final old = _appPolicies[pkg];
+    // 从「不碰」放宽：风险确认。
+    if (old == 'block' && v != 'block') {
+      _confirmRiskThen(() {
+        setState(() {
+          _appPolicies[pkg] = v;
+        });
+        _saveAppPolicies();
+      });
+      return;
+    }
+    setState(() {
+      _appPolicies[pkg] = v;
+    });
+    _saveAppPolicies();
+  }
+
+  void _removeAppPolicy(String pkg) {
+    // 删除 = 放宽到「照常」：同样风险确认。
+    if (_appPolicies[pkg] == 'block') {
+      _confirmRiskThen(() {
+        setState(() {
+          _appPolicies.remove(pkg);
+        });
+        _saveAppPolicies();
+      });
+      return;
+    }
+    setState(() {
+      _appPolicies.remove(pkg);
+    });
+    _saveAppPolicies();
+  }
+
+  /// 放宽风险确认（7.6「我知道风险，仍然修改」）。
+  Future<void> _confirmRiskThen(void Function() onConfirm) async {
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr('修改应用策略'), style: const TextStyle(fontSize: 15)),
+        content: Text(
+          tr('正在放宽「不碰」策略：该应用将允许 AI 自动化操作（ui 工具可点击/滑动其界面）。放宽规则有风险，请确认您了解后果。'),
+          style: const TextStyle(fontSize: 12),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(tr('取消')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(tr('我知道风险，仍然修改')),
+          ),
+        ],
+      ),
+    );
+    if (go == true) onConfirm();
+  }
+
+  Future<void> _saveAppPolicies() async {
+    try {
+      await _api.patchConfig(<String, dynamic>{
+        'extras': <String, dynamic>{'app_policies': _appPolicies},
+      });
+      // 持久化成功后推送原生策略门（失败不阻断保存——下次启动会重推）。
+      await DeviceToolExecutor.pushAppPolicies(_appPolicies);
+      if (!mounted) return;
+      _snack(tr('extras_saved'));
+    } catch (e) {
+      if (!mounted) return;
+      _snack('${tr('extras_failed')}: $e');
+    }
+  }
   // ===================== ② 消息全文搜索 =====================
   Widget _buildSearchTab() => ListView(
         padding: const EdgeInsets.all(12),

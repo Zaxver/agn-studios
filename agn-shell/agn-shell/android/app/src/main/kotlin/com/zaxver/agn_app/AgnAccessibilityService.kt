@@ -21,16 +21,47 @@ import io.flutter.plugin.common.MethodChannel
 ///
 /// 前提：用户需在「设置 → 无障碍」中手动开启本服务。
 class AgnAccessibilityService : AccessibilityService() {
-
     companion object {
         @Volatile
         private var instance: AgnAccessibilityService? = null
-
         val isConnected: Boolean get() = instance != null
-
         fun getInstance(): AgnAccessibilityService? = instance
-
         private const val CHANNEL = "agn/a11y"
+
+        // v3 审计报告 7.6（第七十四批）：应用名单精细权限——
+        // 前台 App 三态策略表（Dart 侧经 setAppPolicies 推送，包名 → 策略）：
+        //   "block"  = 不碰（ui_* 操作一律拒绝）
+        //   "confirm"= 每一步都确认（73 批确认协议接入前的过渡态：
+        //              当前版本如实拒绝并提示需要人工确认）
+        //   "allow"  = 照常（缺省，未配置包名同此）
+        private val appPolicies = mutableMapOf<String, String>()
+
+        /// 策略门：每次 ui_* 操作前调用。返回 null = 放行；
+        /// 返回 map = 拦截结果（直接作为操作结果返回）。
+        private fun policyGate(): Map<String, Any>? {
+            if (appPolicies.isEmpty()) return null
+            val pkg = try {
+                instance?.rootInActiveWindow?.packageName?.toString()
+            } catch (_: Throwable) {
+                null
+            } ?: return null
+            val policy = appPolicies[pkg] ?: return null
+            return when (policy) {
+                "block" -> mapOf(
+                    "ok" to false,
+                    "error" to "blocked_by_policy",
+                    "package" to pkg,
+                    "hint" to "该应用已设置为「不碰」"
+                )
+                "confirm" -> mapOf(
+                    "ok" to false,
+                    "error" to "confirm_required",
+                    "package" to pkg,
+                    "hint" to "该应用已设置为「每一步都确认」，当前版本请人工操作"
+                )
+                else -> null
+            }
+        }
 
         /// 注册 MethodChannel（由 MainActivity.configureFlutterEngine 调用）
         fun attach(messenger: io.flutter.plugin.common.BinaryMessenger) {
@@ -46,40 +77,61 @@ class AgnAccessibilityService : AccessibilityService() {
                 }
                 try {
                     when (call.method) {
-                        "getFlatTree" -> result.success(svc.handleGetFlatTree())
-                        "clickAt" -> {
-                            val x = (call.argument<Double>("x") ?: 0.0).toInt()
-                            val y = (call.argument<Double>("y") ?: 0.0).toInt()
-                            result.success(svc.handleClickAt(x, y))
+                        // v3 审计报告 7.6（第七十四批）：setAppPolicies——
+                        // Dart 侧推送策略表 {包名: "block"|"confirm"|"allow"}。
+                        "setAppPolicies" -> {
+                            val policies = call.argument<Map<String, Any>>("policies") ?: emptyMap()
+                            appPolicies.clear()
+                            for ((k, v) in policies) {
+                                appPolicies[k] = v.toString()
+                            }
+                            result.success(mapOf("ok" to true, "count" to appPolicies.size))
                         }
-                        "clickByText" -> {
-                            val text = call.argument<String>("text") ?: ""
-                            val partial = call.argument<Boolean>("partial") ?: false
-                            result.success(svc.handleClickByText(text, partial))
+                        else -> {
+                            // 策略门：ui_* 操作统一先过门（block/confirm 拦截，
+                            // allow 或未配置放行到原处理分支）。
+                            val gated = policyGate()
+                            if (gated != null) {
+                                result.success(gated)
+                                return@setMethodCallHandler
+                            }
+                            when (call.method) {
+                                "getFlatTree" -> result.success(svc.handleGetFlatTree())
+                                "clickAt" -> {
+                                    val x = (call.argument<Double>("x") ?: 0.0).toInt()
+                                    val y = (call.argument<Double>("y") ?: 0.0).toInt()
+                                    result.success(svc.handleClickAt(x, y))
+                                }
+                                "clickByText" -> {
+                                    val text = call.argument<String>("text") ?: ""
+                                    val partial = call.argument<Boolean>("partial") ?: false
+                                    result.success(svc.handleClickByText(text, partial))
+                                }
+                                "performScroll" -> {
+                                    val dir = call.argument<String>("direction") ?: "down"
+                                    result.success(svc.handleScroll(dir))
+                                }
+                                "globalAction" -> {
+                                    val action = (call.argument<Int>("action") ?: 1)
+                                    result.success(svc.handleGlobalAction(action))
+                                }
+                                "gestureClick" -> {
+                                    val x = (call.argument<Double>("x") ?: 0.0)
+                                    val y = (call.argument<Double>("y") ?: 0.0)
+                                    result.success(svc.handleGestureClick(x, y))
+                                }
+                                "gestureSwipe" -> {
+                                    val x1 = (call.argument<Double>("x1") ?: 0.0)
+                                    val y1 = (call.argument<Double>("y1") ?: 0.0)
+                                    val x2 = (call.argument<Double>("x2") ?: 0.0)
+                                    val y2 = (call.argument<Double>("y2") ?: 0.0)
+                                    val dur = (call.argument<Long>("duration") ?: 300L)
+                                    result.success(svc.handleGestureSwipe(x1, y1, x2, y2, dur))
+                                }
+                                "isConnected" -> result.success(true)
+                                else -> result.notImplemented()
+                            }
                         }
-                        "performScroll" -> {
-                            val dir = call.argument<String>("direction") ?: "down"
-                            result.success(svc.handleScroll(dir))
-                        }
-                        "globalAction" -> {
-                            val action = (call.argument<Int>("action") ?: 1)
-                            result.success(svc.handleGlobalAction(action))
-                        }
-                        "gestureClick" -> {
-                            val x = (call.argument<Double>("x") ?: 0.0)
-                            val y = (call.argument<Double>("y") ?: 0.0)
-                            result.success(svc.handleGestureClick(x, y))
-                        }
-                        "gestureSwipe" -> {
-                            val x1 = (call.argument<Double>("x1") ?: 0.0)
-                            val y1 = (call.argument<Double>("y1") ?: 0.0)
-                            val x2 = (call.argument<Double>("x2") ?: 0.0)
-                            val y2 = (call.argument<Double>("y2") ?: 0.0)
-                            val dur = (call.argument<Long>("duration") ?: 300L)
-                            result.success(svc.handleGestureSwipe(x1, y1, x2, y2, dur))
-                        }
-                        "isConnected" -> result.success(true)
-                        else -> result.notImplemented()
                     }
                 } catch (e: Exception) {
                     result.success(mapOf("ok" to false, "error" to e.message))
