@@ -262,7 +262,13 @@ class ToolPkgRuntime {
       'package': pkgName,
       'version': pkg.version,
       'exec_method': 'js_eval',
-      'script_hint': 'ToolPkg 脚本执行需通过 Agent 工具链 js_eval（agn/quickjs 通道）',
+      // v3 审计报告不完整#3（第七十批）：QuickJS tools 沙箱已上线——
+      // ToolPkg 脚本现在可用 sandbox:'tools' 获得文件 / 网络能力。
+      'script_hint': 'ToolPkg 脚本通过 Agent 工具链 js_eval（agn/quickjs 通道）执行；'
+          '调用 js_eval 时传 sandbox:"tools" 可注入 fetch(url, options)'
+          '（仅 http/https，超时 10s，响应截断 256KB，失败返回 {ok:false,error}）'
+          '与 Tools.Files（read/write/list，路径限后端工作区根内防穿越，'
+          '写单文件 ≤1MB）；默认 sandbox:"pure" 纯计算',
     };
   }
 

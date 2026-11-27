@@ -158,11 +158,22 @@ List<Map<String, dynamic>> deviceToolSchemas() => <Map<String, dynamic>>[
           req: <String>['text']),
       _fn('js_eval',
           '在设备端 QuickJS 运行时里执行一段 JS 并返回结果。'
-          '需要 QuickJS JNI 与 libquickjs.so 已在真机加载；未加载时如实失败。',
+          '需要 QuickJS JNI 与 libquickjs.so 已在真机加载；未加载时如实失败。'
+          'sandbox=\'tools\' 时注入 fetch(url, options)（仅 http/https，超时 10s，'
+          '响应文本截断 256KB，网络失败返回 {ok:false,error} 不抛异常）与 '
+          'Tools.Files（read/write/list，路径限定后端工作区根目录内，防 ../ 穿越，'
+          '写操作单文件 ≤1MB）；默认 \'pure\' 纯计算零注入。',
           <String, dynamic>{
             'code': <String, dynamic>{
               'type': 'string',
               'description': '要执行的 JS 源码（一次性执行，不残留 runtime）'
+            },
+            // v3 审计报告不完整#3（第七十批）：sandbox 参数透传。
+            'sandbox': <String, dynamic>{
+              'type': 'string',
+              'enum': <String>['pure', 'tools'],
+              'description': 'pure=纯计算（默认，零注入）；'
+                  'tools=注入 fetch + Tools.Files',
             },
           },
           req: <String>['code']),

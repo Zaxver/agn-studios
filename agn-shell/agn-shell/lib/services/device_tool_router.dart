@@ -133,9 +133,23 @@ class DeviceToolExecutor {
 
   /// 真实平台调用：MissingPluginException / 任意异常一律如实降级，
   /// 绝不冒充成功（与既有 NativeChannel._safe 口径一致）。
+  // v3 审计报告不完整#3（第七十批）：QuickJS tools 沙箱的工作区根目录。
+  // Dart 后端 workspaceRoot 与 llm.dart workspaceDir 同一口径：
+  // config.workspace.bind_path（存在则优先）→ dataDir/workspace。
+  // 由后端 llm 桥接时填进 args（js_eval → agn/quickjs evalOneShot）；
+  // 单元测试可注入 fake 验证参数映射，真机路径有效性归 K4。
+  static String quickjsWorkspaceDir = '';
   static Future<Map<String, dynamic>> _platformCall(
       String channel, String method, Map<String, dynamic> args) async {
     try {
+      // tools 沙箱透传工作区根（Kotlin 侧防穿越以此为根）。
+      if (channel == 'agn/quickjs' &&
+          method == 'evalOneShot' &&
+          args['sandbox'] == 'tools' &&
+          quickjsWorkspaceDir.isNotEmpty &&
+          !args.containsKey('workspace')) {
+        args['workspace'] = quickjsWorkspaceDir;
+      }
       final ch = _channels[channel];
       if (ch == null) {
         return <String, dynamic>{'ok': false, 'error': 'unknown_channel'};
@@ -279,9 +293,15 @@ class DeviceToolExecutor {
         break;
       case 'js_eval':
         // 一次性 create→eval→destroy，避免残留 runtime 指针。
+        // v3 审计报告不完整#3（第七十批）：sandbox 参数透传——
+        // 'pure'（默认）不注入任何全局，行为与旧版逐字一致（零回归）；
+        // 'tools' 注入 fetch + Tools.Files（Kotlin 侧执行，回放协议见
+        // QuickJsRuntime.kt）。未传 / 非法值一律归一化为 pure。
+        final sbx = args['sandbox']?.toString() ?? '';
         method = 'evalOneShot';
         callArgs = <String, dynamic>{
           'source': (args['code'] ?? args['source'] ?? '').toString(),
+          if (sbx == 'tools') 'sandbox': 'tools',
         };
         break;
       // ── v1.4.34 审计 B2/B3/B4/I2/I3（第十九批）：Android 信息工具族 ──

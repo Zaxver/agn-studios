@@ -25,6 +25,7 @@ import '../services/conversation_png.dart';
 import '../services/foreground_service_channel.dart';
 // v1.4.33 P0-2/3/5：统一桥接分发（原生设备通道 / 浏览器 Agent / 既有 system）。
 import '../services/bridge_dispatch.dart' show BridgeDispatcher;
+import '../services/device_tool_router.dart' show DeviceToolExecutor;
 import '../services/system_channel.dart';
 import '../services/message_queue.dart';
 import 'settings_screen.dart';
@@ -122,6 +123,22 @@ class _MainScreenState extends State<MainScreen> {
   bool _wsConnected = false;
   /// v1.4.33 P0-2/3/5：统一桥接分发（设备通道优先 / 浏览器页 / 既有 su 回退）。
   final BridgeDispatcher _bridgeDispatcher = BridgeDispatcher();
+  // v3 审计报告不完整#3（第七十批）：QuickJS tools 沙箱工作区根。
+  // js_eval sandbox:'tools' 时 Kotlin 侧防穿越以此为根；每次桥接分发
+  // 前刷新（bind_path 变更即时生效）。config.workspace.bind_path 存在
+  // 优先，否则后端 dataDir/workspace（与 llm.dart workspaceDir 同口径）。
+  void _refreshQuickjsWorkspace() {
+    try {
+      final ws = Map<String, dynamic>.from(
+          (widget.api.configSnapshot['workspace'] ?? const {}) as Map);
+      final bind = (ws['bind_path'] ?? '') as String;
+      DeviceToolExecutor.quickjsWorkspaceDir = bind.isNotEmpty
+          ? bind
+          : '${widget.api.dataDirPath ?? ''}/workspace';
+    } catch (_) {
+      // 配置读取失败：保持上次值（Kotlin 侧还有 filesDir/workspace 兜底）。
+    }
+  }
   final _inputCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
   final _drawerKey = GlobalKey<ScaffoldState>();
@@ -176,6 +193,8 @@ class _MainScreenState extends State<MainScreen> {
     }
     // v1.4.33：按工具路由到 5 个原生 MethodChannel / 活跃 WebView；
     // 未知工具与既有设备工具失败回落仍逐字走 SystemChannel.bridge（别修坏）。
+    // v3 第七十批：js_eval tools 沙箱工作区根刷新（bind_path 即时生效）。
+    if (tool == 'js_eval') _refreshQuickjsWorkspace();
     final r = await _bridgeDispatcher.execute(tool, args);
     try {
       _ws?.sink?.add(jsonEncode({
