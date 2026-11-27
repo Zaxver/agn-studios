@@ -5,17 +5,17 @@
 > 用途：构建恢复后（APK 构建环境当前叫停中），按本清单逐项真机测试并 debug。
 > 状态标记：`待核验`（代码+单测已过，等真机）/ `已知风险`（环境依赖，可能需修）
 
-## 〇、总路线图（全量推进，进度 7/20）
+## 〇、总路线图（全量推进，进度 11/20）
 | # | 批 | 内容 | 状态 |
 |---|---|---|---|
 | 1 | 55-59 | P0+P1（B1/B2/401/搜索/Mermaid/图表/统计页） | ✅ 已推 |
 | 2 | 60 | P2 B8 消息收藏 UI（REST 已有 UI 无） | ✅ 已推 |
 | 3 | 61 | P2 B7 fork 复制附件 | ✅ 已推 |
 | 4 | 62 | P2+ 音乐播放（MediaSession 控制） | ✅ 已推 |
-| 5 | 63 | P2+ Tasker 集成（trigger_tasker_event 类动作） | ⬜ |
-| 6 | 64 | 不完整#12 OAuth 授权页设置入口 | ⬜ |
-| 7 | 65 | 不完整#14 快捷消息绑定助手面板 | ⬜ |
-| 8 | 66 | 不完整#2 浏览器 Agent 补 8 工具 | ⬜ |
+| 5 | 63 | P2+ Tasker 集成（trigger_tasker_event 类动作） | ✅ 已推 |
+| 6 | 64 | 不完整#12 OAuth 授权页设置入口 | ✅ 已推 |
+| 7 | 65 | 不完整#14 快捷消息绑定助手面板 | ✅ 已推 |
+| 8 | 66 | 不完整#2 浏览器 Agent 补 8 工具 | ✅ 已推 |
 | 9 | 67 | 不完整#22 占位符变量 12 个 | ✅ 已推 |
 | 10 | 68 | 不完整#24 QR 扫码导入 Provider | ✅ 已推 |
 | 11 | 69 | 不完整#13 用量逐次记录（tag/provider/params/usage） | ✅ 已推 |
@@ -66,6 +66,10 @@
 | 67 | 占位符变量 12 个 | 高级设置 transformers 配 template 规则后，系统提示词中 {{cur_date}}/{{model_id}}/{{model_name}}/{{locale}}/{{timezone}}/{{system_version}}/{{device_info}}/{{battery_level}}/{{nickname}}/{{user}}/{{char}} 全部解析为真值（clientEnv 快照 + 当前模型）；未注入字段空串 |
 | 68 | QR 扫码导入 Provider | API Key 页「添加 Key」→ 扫码按钮：①拍照/相册选含码图 → 码内容自动填入 Key 输入框（多码换行拼接）；②无码图如实报「图中未发现二维码/条码」；③取消返回 null 不填入；④MLKit barcode-scanning 依赖未随构建打包时如实报 qr_unavailable 并引导手动粘贴（构建恢复后 build.gradle.kts 加 implementation("com.google.mlkit:barcode-scanning:17.3.0") 一行即激活，无需改代码） |
 | 69 | 用量逐次记录 + 分 provider 对比 | ①发几条消息后统计页出「分提供商用量对比」bar 图（provider 维 + 旧数据归「未知」）；②GET /api/usage/records?provider=xxx&model=xxx&tag=convId&limit=&offset= 逐次查询（长键 t/prompt_tokens/completion_tokens/model/provider/tag）；③aggregate=provider\|model\|tag\|day 聚合视图；④usageLog 逐条含 v（provider）/g（tag=convId）键 |
+| 63 | Tasker 集成 | POST /api/tasker/trigger {event, data?} 落收件箱（source=tasker 同构 external trigger）；Tasker 侧 HTTP Request 动作配置该端点即可触发 |
+| 64 | OAuth vault 断链核验 | ChatGPT/Grok 官方账号授权（设置页 OAuth 授权入口）→ 换到的 token 落 oauthTokenVault → llm.dart _effectiveApiKey 直取；v1431 换 token 后续请求免手动填 Key |
+| 65 | 快捷消息绑定助手面板 | 助手设置绑定快捷消息（quickMessageIds）→ 聊天页优先展示绑定列表；未绑定助手走全局短语（兼容）；非存在短语 id 如实跳过 |
+| 66 | 浏览器 Agent 8 新工具 | BrowserAgentScreen 内 browser_fill_form 表单填充 / browser_select_option 下拉选择 / browser_file_upload（如实 needs_manual）/ browser_run_code JS / browser_wait_for 等待 / browser_resize 视口 / browser_network_requests 请求列表 / browser_tabs 多标签；v1433 byName=61 |
 
 ## 四、构建后核验流程
 
