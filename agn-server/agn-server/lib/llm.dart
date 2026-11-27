@@ -1129,6 +1129,29 @@ String relevantMemories(String? query) {
       return null;
     };
   }
+  // -----------------------------------------------------------------------
+  // v3 审计报告不完整#3（第七十批）：js_eval 桥接参数透传。
+  // 后端 _runTool 把模型侧 js_eval 调用经 _bridgeTool 下发前端
+  // （agn/quickjs.evalOneShot）。「sandbox 参数」在 llm.dart 的
+  // _runTool bridged 表分发时逐字透传（args 原样转发，无特殊处理，
+  // 见 bridged 表注释）；「workspace 工作区根」在前端
+  // device_tool_router._platformCall 兜底注入（quickjsWorkspaceDir
+  // 静态字段）。本节方法供离线回归与前端联调注入测试使用。
+  // -----------------------------------------------------------------------
+  /// js_eval 桥接参数构造器（离线测试可断言的纯函数）：
+  /// sandbox='tools' 时透传 sandbox + workspace（工作区根目录）；
+  /// 其他值不透传（保持 pure 零回归）。
+  Map<String, dynamic> jsEvalBridgeArgsForTest(
+      String code, String sandbox, {String workspace = ''}) {
+    if (sandbox == 'tools') {
+      return <String, dynamic>{
+        'code': code,
+        'sandbox': 'tools',
+        if (workspace.isNotEmpty) 'workspace': workspace,
+      };
+    }
+    return <String, dynamic>{'code': code};
+  }
 
   /// 流式对话：优先真实 LLM，失败按 config.gateway.max_retry 换 Key 重试，
   /// 全部失败回退演示。[isCancelled] 非空且返回 true 时中断（用户点了停止）。

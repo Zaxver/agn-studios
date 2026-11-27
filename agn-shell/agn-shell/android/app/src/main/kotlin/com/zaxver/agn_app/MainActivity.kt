@@ -43,7 +43,12 @@ class MainActivity : FlutterActivity() {
         // 注册失败同样不影响主流程，真机行为待用户测试）。
         try { DynamicColorChannel(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         // v1.4.32：QuickJS-JNI 引擎（真机 JS 求值，后台线程执行不卡 UI）
-        try { QuickJsRuntime().attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
+        // v3 第七十批：tools 沙箱工作区兜底用 appCtx（后端 workspaceDir
+        // 透传优先，context.filesDir/workspace 仅最后回退）。
+        try {
+            QuickJsRuntime.appCtx = this
+            QuickJsRuntime().attach(flutterEngine.dartExecutor.binaryMessenger)
+        } catch (e: Exception) { /* no-op */ }
         // v1.4.32 · DEV-05：无障碍服务通道（真实节点树/点击/手势）
         try { AgnAccessibilityService.attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         // v1.4.32 · DEV-05：MediaProjection 截屏通道
