@@ -20,6 +20,7 @@ import '../services/agn_api.dart';
 import '../services/brand.dart';
 import '../services/agn_theme.dart';
 import '../services/dynamic_color_service.dart';
+import '../services/search_source_config.dart';
 import '../services/system_channel.dart';
 import '../widgets/top_toast.dart';
 import '../widgets/chart_view.dart';
@@ -225,6 +226,15 @@ class _SettingsScreenState extends State<SettingsScreen>
                     ? tr('写操作需确认')
                     : tr('已关闭'),
                 page: _ToolConfirmPage(api: api)),
+            // v4 需求清单十章（第九十三批）：联网搜索源配置——19 源下拉 +
+            // Key/端点/回退链，写入 config.search（后端 llm.dart 读取）。
+            _tile(context, Icons.travel_explore_outlined, tr('联网搜索源'),
+                trParams('搜索源：{p0}', {
+                  'p0': (api.configSnapshot['search']
+                          as Map?)?['provider'] ??
+                      'ddg'
+                }),
+                page: _WebSearchPage(api: api)),
                   ],
                 ),
                 ListView(
@@ -3128,6 +3138,305 @@ Widget _buildSkillsTab() {
           ),
       ],
     );
+  }
+}
+
+/// v4 需求清单十章（第九十三批）：联网搜索源配置页。
+///
+/// 后端 store.config['search'] 全键（search_service.dart / llm.dart 读取）：
+/// provider / api_key / custom_endpoint / max_results / fail_visible /
+/// fallback_providers / aggregate / js_script / js_script_path / js_timeout。
+/// 19 个源下拉全部列出；API Key 输入框仅强制/可选 key 型源显示（jina 可选，
+/// 标注「匿名可用/填 Key 提额」；其余免 Key 源如实显示无需提示）；
+/// custom 源提供 {q} 占位符端点输入；回退链（fallback_providers + aggregate +
+/// fail_visible）一并暴露。搜索配置**没有模型字段**（后端各分支硬编码
+/// model：perplexity=sonar / zhipu=glm-4-plus），故不加模型输入框。
+class _WebSearchPage extends StatefulWidget {
+  final AgnApi api;
+  const _WebSearchPage({required this.api});
+  @override
+  State<_WebSearchPage> createState() => _WebSearchPageState();
+}
+
+class _WebSearchPageState extends State<_WebSearchPage> with _Cfg {
+  @override
+  AgnApi get api => widget.api;
+
+  final _keyCtrl = TextEditingController();
+  final _endpointCtrl = TextEditingController();
+  final _fallbackCtrl = TextEditingController();
+  final _jsScriptCtrl = TextEditingController();
+  final _jsPathCtrl = TextEditingController();
+  final _maxCtrl = TextEditingController();
+  bool _loaded = false; // 配置异步回填一次性标志（_BackendPage 同款模式）
+
+  @override
+  void dispose() {
+    _keyCtrl.dispose();
+    _endpointCtrl.dispose();
+    _fallbackCtrl.dispose();
+    _jsScriptCtrl.dispose();
+    _jsPathCtrl.dispose();
+    _maxCtrl.dispose();
+    super.dispose();
+  }
+
+  /// 当前源 id：未知/未配置值如实回落 ddg（与后端 resolveSearchProvider 一致）。
+  String get _currentId =>
+      normalizeSearchSourceId(
+          (cfg(const ['search', 'provider'], 'ddg') ?? 'ddg').toString()) ??
+      'ddg';
+
+  /// 源显示名：id 原样展示（后端配置值就是这些枚举名，不额外造表）。
+  String _providerLabel(String id) => id;
+
+  Future<void> _save() async {
+    final showsKey = searchSourceShowsKeyInput(_currentId);
+    final id = _currentId;
+    final patchMap = <String, dynamic>{
+      'search': buildSearchConfigPatch(
+        providerId: id,
+        keyShown: showsKey,
+        apiKey: _keyCtrl.text,
+        customEndpoint: _endpointCtrl.text,
+        maxResults: int.tryParse(_maxCtrl.text.trim()),
+      ),
+    };
+    // 回退链：回退源列表（逗号分隔）非空时写入，空串如实清除配置。
+    final fallbackRaw = _fallbackCtrl.text
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    patchMap['search']['fallback_providers'] = fallbackRaw;
+    // 聚合模式：主源失败后继续合并后续源（后端 aggregate 语义）。
+    patchMap['search']['aggregate'] =
+        (cfg(const ['search', 'aggregate'], false) ?? false) == true;
+    // 失败可见：开关即时读取（_swTile 已即时 patch，这里同步携带保存）。
+    patchMap['search']['fail_visible'] =
+        (cfg(const ['search', 'fail_visible'], true) ?? true) != false;
+    // js 源脚本字段（仅 js 源写入；其他源不覆盖既有脚本配置）。
+    if (searchSourceIsJs(id)) {
+      patchMap['search']['js_script'] = _jsScriptCtrl.text;
+      patchMap['search']['js_script_path'] = _jsPathCtrl.text.trim();
+    }
+    patch(patchMap);
+    if (mounted) {
+      TopToast.show(context, tr('保存并立即生效'));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final id = _currentId;
+    final showsKey = searchSourceShowsKeyInput(id);
+    final needsKey = searchSourceNeedsKey(id);
+    final hasEndpoint = searchSourceHasEndpoint(id);
+    final isJs = searchSourceIsJs(id);
+    // 配置异步到达后一次性回填输入框（正在输入时不打断）。
+    if (!_loaded) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_loaded) {
+          setState(() {
+            _keyCtrl.text =
+                (cfg(const ['search', 'api_key'], '') ?? '').toString();
+            _endpointCtrl.text =
+                (cfg(const ['search', 'custom_endpoint'], '') ?? '').toString();
+            final fb = cfg(const ['search', 'fallback_providers'], null);
+            _fallbackCtrl.text = fb is List
+                ? fb.map((e) => e.toString()).join(', ')
+                : (fb ?? '').toString();
+            _jsScriptCtrl.text =
+                (cfg(const ['search', 'js_script'], '') ?? '').toString();
+            _jsPathCtrl.text =
+                (cfg(const ['search', 'js_script_path'], '') ?? '').toString();
+            final mr = cfg(const ['search', 'max_results'], 5);
+            _maxCtrl.text = (mr is int ? mr : int.tryParse('$mr') ?? 5)
+                .clamp(1, 20)
+                .toString();
+            _loaded = true;
+          });
+        }
+      });
+    }
+    return _SubScaffold(
+      title: tr('联网搜索源'),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _secLabel(tr('搜索源')),
+          DropdownButton<String>(
+            value: id,
+            isExpanded: true,
+            items: [
+              for (final p in kSearchSourceIds)
+                DropdownMenuItem(value: p, child: Text(_providerLabel(p))),
+            ],
+            onChanged: (v) {
+              if (v == null) return;
+              // 切换源：provider 即时落库，输入框区随切换更新显示。
+              patch({'search': {'provider': v}});
+            },
+          ),
+          _secNote(_providerNote(id)),
+          const SizedBox(height: 8),
+          if (showsKey) ...[
+            _secLabel(needsKey
+                ? tr('API Key（仅部分搜索源需要）')
+                : tr('API Key（可选，匿名可用/填 Key 提额）')),
+            TextField(
+              controller: _keyCtrl,
+              style: const TextStyle(fontSize: 13),
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: AppC.field,
+                enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: AppC.border)),
+                focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: Brand.primary)),
+              ),
+            ),
+          ] else
+            _secNote(tr('此搜索源无需 API Key')),
+          if (hasEndpoint) ...[
+            const SizedBox(height: 8),
+            _secLabel(id == 'custom'
+                ? tr('自定义搜索源（{q} 为关键词占位符，结果按正文解析）')
+                : tr('自定义端点（{q} 为关键词占位符）')),
+            TextField(
+              controller: _endpointCtrl,
+              style: const TextStyle(fontSize: 13),
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: AppC.field,
+                enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: AppC.border)),
+                focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: Brand.primary)),
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          _secLabel(tr('搜索结果条数（1-20）')),
+          TextField(
+            controller: _maxCtrl,
+            keyboardType: TextInputType.number,
+            style: const TextStyle(fontSize: 13),
+            decoration: InputDecoration(
+              isDense: true,
+              filled: true,
+              fillColor: AppC.field,
+              enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: AppC.border)),
+              focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: Brand.primary)),
+            ),
+          ),
+          if (isJs) ...[
+            const SizedBox(height: 8),
+            _secLabel(tr('自定义 JS 脚本（js 源）')),
+            TextField(
+              controller: _jsScriptCtrl,
+              maxLines: 5,
+              style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: AppC.field,
+                enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: AppC.border)),
+                focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: Brand.primary)),
+              ),
+            ),
+            const SizedBox(height: 6),
+            _secLabel(tr('脚本路径（工作区相对路径，js 源可选）')),
+            TextField(
+              controller: _jsPathCtrl,
+              style: const TextStyle(fontSize: 13),
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: AppC.field,
+                enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: AppC.border)),
+                focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: Brand.primary)),
+              ),
+            ),
+            _secNote(tr('js 源由脚本驱动（buildRequest/parseResponse），配置脚本后生效')),
+          ],
+          const SizedBox(height: 8),
+          _secLabel(tr('回退搜索源（逗号分隔，全部失败时依序尝试）')),
+          TextField(
+            controller: _fallbackCtrl,
+            style: const TextStyle(fontSize: 13),
+            decoration: InputDecoration(
+              hintText: 'tavily, brave, ddg',
+              hintStyle: TextStyle(fontSize: 11, color: Colors.grey[600]),
+              isDense: true,
+              filled: true,
+              fillColor: AppC.field,
+              enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: AppC.border)),
+              focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: Brand.primary)),
+            ),
+          ),
+          _secNote(tr('主搜索源失败时按此顺序逐个降级，全部失败如实报错。')),
+          _swTile(
+              tr('聚合多源结果（主源失败后继续合并后续源）'),
+              null,
+              (cfg(const ['search', 'aggregate'], false) ?? false) == true,
+              (v) => patch({'search': {'aggregate': v}})),
+          _swTile(
+              tr('失败时在对话中显示原因'),
+              null,
+              (cfg(const ['search', 'fail_visible'], true) ?? true) != false,
+              (v) => patch({'search': {'fail_visible': v}})),
+          const SizedBox(height: 12),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Brand.primary,
+              foregroundColor: Colors.white,
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            ),
+            onPressed: _save,
+            icon: const Icon(Icons.save_outlined, size: 18),
+            label: Text(tr('保存设置'), style: const TextStyle(fontSize: 13)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 源详情提示行：key 型源标红提示需填 Key，可选 Key 源如实标注，其余给一句话说明。
+  String _providerNote(String id) {
+    if (searchSourceNeedsKey(id)) {
+      return tr('Web Search 提示：该源需要提供 API Key');
+    }
+    if (kSearchSourcesOptionalKey.contains(id)) {
+      return tr('API Key（可选，匿名可用/填 Key 提额）');
+    }
+    if (id == 'js') {
+      return tr('js 源由脚本驱动（buildRequest/parseResponse），配置脚本后生效');
+    }
+    return tr('此搜索源无需自定义端点');
   }
 }
 
