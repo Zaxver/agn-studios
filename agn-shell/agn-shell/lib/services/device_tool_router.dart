@@ -25,7 +25,7 @@ import 'package:flutter/services.dart';
 
 /// 设备类工具应优先使用的原生通道；[system] 表示沿用既有
 /// `agn/system.bridgeTool`（su input 回退链路），不改动既有行为。
-enum DeviceChannel { a11y, screenCapture, overlay, quickjs, androidInfo, ble, screenPick, system }
+enum DeviceChannel { a11y, screenCapture, overlay, quickjs, androidInfo, ble, screenPick, voice, system }
 /// 纯函数：工具名 → 目标通道。未知工具一律回落 [DeviceChannel.system]，
 /// 保证「别修坏」——所有既有工具（device_info / clipboard / termux / ...）
 /// 仍走原来的 SystemChannel.bridge 路径，逐字不变。
@@ -70,6 +70,10 @@ DeviceChannel routeDeviceTool(String tool) {
     case 'ble_unsubscribe':
     case 'ble_notifications':
       return DeviceChannel.ble;
+    // v4 需求清单 12-A（第九十二批）：语音 ASR/TTS（系统引擎方案）。
+    case 'speech_transcribe':
+    case 'speech_speak':
+      return DeviceChannel.voice;
     default:
       return DeviceChannel.system;
   }
@@ -123,6 +127,7 @@ class DeviceToolExecutor {
     DeviceChannel.androidInfo: 'agn/android_info',
     DeviceChannel.ble: 'agn/ble',
     DeviceChannel.screenPick: 'agn/screen_pick',
+    DeviceChannel.voice: 'agn/voice',
   };
 
   static final Map<String, MethodChannel> _channels =
@@ -460,6 +465,29 @@ class DeviceToolExecutor {
         method = 'notifications';
         callArgs = <String, dynamic>{
           'device_id': (args['device_id'] ?? '').toString(),
+        };
+        break;
+      // v4 需求清单 12-A（第九十二批）：语音 ASR/TTS → agn/voice 通道。
+      // speech_transcribe：一次性识别（asrOnce：启动 → 阻塞等 final →
+      // 同步返回 {ok, text}，单次调用语义贴合 Agent 工具调用）。
+      case 'speech_transcribe':
+        method = 'asrOnce';
+        callArgs = <String, dynamic>{
+          'lang': (args['lang'] ?? 'zh-CN').toString(),
+          'timeout_ms': (args['timeout_ms'] is num)
+              ? (args['timeout_ms'] as num).toInt()
+              : 15000,
+        };
+        break;
+      case 'speech_speak':
+        method = 'ttsSpeak';
+        callArgs = <String, dynamic>{
+          'text': (args['text'] ?? '').toString(),
+          'lang': (args['lang'] ?? 'zh-CN').toString(),
+          'rate': (args['rate'] is num) ? (args['rate'] as num).toDouble() : 1.0,
+          'pitch': (args['pitch'] is num)
+              ? (args['pitch'] as num).toDouble()
+              : 1.0,
         };
         break;
       default:

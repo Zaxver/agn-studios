@@ -4246,6 +4246,10 @@ thinkingMs: ttftMs,
         // 查询/恢复无障碍服务绑定（status 查连接态；heal 经 Shizuku/su
         // 写 enabled_accessibility_services，remove 1 秒后 add 重绑）。
         'a11y_keep': 'a11y_keep',
+        // v4 需求清单 12-A（第九十二批）：语音 ASR/TTS——前端路由到
+        // agn/voice 通道（VoiceBridge.kt，系统引擎方案）执行。
+        'speech_transcribe': 'speech_transcribe',
+        'speech_speak': 'speech_speak',
       };
       if (bridged.containsKey(name)) {
         return _clipResult(await _bridgeTool(bridged[name]!, args));

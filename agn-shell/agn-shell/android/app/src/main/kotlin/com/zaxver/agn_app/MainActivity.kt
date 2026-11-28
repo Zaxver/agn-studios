@@ -80,6 +80,8 @@ class MainActivity : FlutterActivity() {
         try { WidgetChannel.attach(this, flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         // v1.4.34 审计 B12（第四十六批）：圈选识屏通道（全屏遮罩手绘选区）
         try { ScreenPickChannel(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
+        // v4 需求清单 12-A（第九十二批）：语音 ASR/TTS 通道（系统引擎方案）
+        try { VoiceBridge(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "agn/system")
         channel?.setMethodCallHandler { call, result ->
             try {

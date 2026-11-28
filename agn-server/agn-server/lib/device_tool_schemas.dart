@@ -62,6 +62,9 @@ const Set<String> kDeviceToolNames = <String>{
   'music_volume',
   // v3 审计报告 7.7（第七十五批）：A11yKeeper 无障碍自愈。
   'a11y_keep',
+  // v4 需求清单 12-A（第九十二批）：语音 ASR/TTS（系统引擎方案）。
+  'speech_transcribe',
+  'speech_speak',
 };
 
 /// 浏览器 Agent 工具（需前端有活跃的 WebView 页面，否则如实不可用）。
@@ -464,6 +467,43 @@ List<Map<String, dynamic>> deviceToolSchemas() => <Map<String, dynamic>>[
           'description': 'status（查连接态，默认）/ heal（断连自愈重绑）'
         },
       }),
+      // ── v4 需求清单 12-A（第九十二批）：语音 ASR/TTS（系统引擎） ──
+      _fn('speech_transcribe',
+          '语音转文字（ASR）：长按说话风格的一次性识别。'
+          '开始后监听麦克风并返回最终识别文本'
+          '（开始后通常需要几秒钟的说话时间）。'
+          '设备无识别引擎或未授予麦克风权限时如实返回失败'
+          '（unavailable / needsPermission），不伪造识别结果。',
+          <String, dynamic>{
+            'lang': <String, dynamic>{
+              'type': 'string',
+              'description': '识别语言 BCP-47（默认 zh-CN）'
+            },
+          }),
+      _fn('speech_speak',
+          '文字转语音（TTS）：用系统内置引擎朗读一段文本。'
+          '朗读立即开始（不阻塞会话）；朗读中可用 speech_speak(''stop'') 或'
+          '用户手动停止。设备无 TTS 引擎/语言数据时如实返回失败'
+          '（unavailable）。'
+          '语速/音调默认 1.0。',
+          <String, dynamic>{
+            'text': <String, dynamic>{
+              'type': 'string',
+              'description': '要朗读的文本'
+            },
+            'lang': <String, dynamic>{
+              'type': 'string',
+              'description': '朗读语言 BCP-47（默认 zh-CN）'
+            },
+            'rate': <String, dynamic>{
+              'type': 'number',
+              'description': '语速 0.1-3.0（默认 1.0）'
+            },
+            'pitch': <String, dynamic>{
+              'type': 'number',
+              'description': '音调 0.1-3.0（默认 1.0）'
+            },
+          }, req: <String>['text']),
     ];
 
 /// 12 个浏览器 Agent 工具声明。全部经 /api/browser/* 校验后由前端 WebView 执行。

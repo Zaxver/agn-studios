@@ -46,7 +46,7 @@ void main() {
   group('T. 工具声明', () {
     test('T1 deviceToolSchemas 15 项结构合法且名称唯一', () {
       final s = deviceToolSchemas();
-      expect(s.length, 42, reason: '15 基础 + 10 BLE（B5）+ 3 系统工具（I6）+ 4 后台 Shell（M3+C1部分）+ 2 圈选识屏（B12）+ 1 本地 OCR（K3）+ 6 音乐控制（v3 第六十二批）+ 1 A11yKeeper（v3 第七十五批）');
+      expect(s.length, 44, reason: '15 基础 + 10 BLE（B5）+ 3 系统工具（I6）+ 4 后台 Shell（M3+C1部分）+ 2 圈选识屏（B12）+ 1 本地 OCR（K3）+ 6 音乐控制（v3 第六十二批）+ 1 A11yKeeper（v3 第七十五批）+ 2 语音（v4 12-A 第九十二批）');
       assertSchemaShape(s);
       expect(schemaNames(s), kDeviceToolNames);
     });
@@ -68,7 +68,7 @@ void main() {
               ((s['function'] as Map)['parameters'] as Map)
                   .cast<String, dynamic>(),
       };
-      expect(byName.length, 62, reason: '29 设备 + 20 浏览器（B10 +7、B5 +10、I6 +3、M3 +3、C1部分 +1、B12 +2、K3 +1、音乐 +6、B66 +8（v3 第六十六批）、A11yKeeper +1（v3 第七十五批））');
+      expect(byName.length, 64, reason: '29 设备 + 20 浏览器（B10 +7、B5 +10、I6 +3、M3 +3、C1部分 +1、B12 +2、K3 +1、音乐 +6、B66 +8（v3 第六十六批）、A11yKeeper +1（v3 第七十五批）、语音 +2（v4 12-A 第九十二批））');
       expect((byName['ui_click_text']!['required'] as List),
           contains('text'));
       expect((byName['js_eval']!['required'] as List), contains('code'));
