@@ -9,6 +9,11 @@ class Conversation {
   final String createdAt;
   final String updatedAt;
   final String? workspace;
+  /// v4 审计批（第 96 批）：会话元数据镜像（服务端 conversation_meta
+  /// v1.4.25——meta 子对象优先、顶层兼容，[_convFromRemote] 解析时归一）。
+  final String folder;
+  final bool favorite;
+  final bool locked;
 
   Conversation({
     required this.id,
@@ -18,13 +23,26 @@ class Conversation {
     this.createdAt = '',
     this.updatedAt = '',
     this.workspace,
+    this.folder = '',
+    this.favorite = false,
+    this.locked = false,
   });
 
   /// 归档会话：副本 + 新 group（group 为 final，归档时整体替换）
-  Conversation copyWith({String? group}) => Conversation(
+  /// v4 第 96 批：copyWith 追加元数据可选参（收藏/锁定/文件夹切换用，
+  /// 缺省参数不传则原值保留，既有调用点零破坏）。
+  Conversation copyWith(
+          {String? group,
+          String? folder,
+          bool? favorite,
+          bool? locked}) =>
+      Conversation(
         id: id, title: title, messages: messages,
         group: group ?? this.group, createdAt: createdAt,
         updatedAt: updatedAt, workspace: workspace,
+        folder: folder ?? this.folder,
+        favorite: favorite ?? this.favorite,
+        locked: locked ?? this.locked,
       );
 
   factory Conversation.fromJson(Map<String, dynamic> json) {
@@ -36,8 +54,8 @@ class Conversation {
           .toList() ??
           [],
       group: json['group'] ?? '',
-      createdAt: json['created_at'] ?? '',
-      updatedAt: json['updated_at'] ?? '',
+      createdAt: json['created_at'] ?? json['createdAt'] ?? '',
+      updatedAt: json['updated_at'] ?? json['updatedAt'] ?? '',
       workspace: json['workspace'],
     );
   }

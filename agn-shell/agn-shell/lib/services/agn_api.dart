@@ -627,13 +627,42 @@ class AgnApi {
   }
 
   /// 远程会话 JSON → Conversation（服务端 camelCase → 模型字段）
-  Conversation _convFromRemote(Map<String, dynamic> j) => Conversation(
-        id: (j['id'] ?? '') as String,
-        title: (j['title'] ?? '') as String,
-        group: (j['group'] ?? '') as String,
-        createdAt: (j['createdAt'] ?? '') as String,
-        updatedAt: (j['updatedAt'] ?? '') as String,
-        messages: ((j['messages'] as List?) ?? [])
+  /// v4 第 96 批：meta 子对象/顶层兼容字段归一进 model（folder/favorite/
+  /// locked，读法与服务端 conversation_meta.dart 同构）。
+  Conversation _convFromRemote(Map<String, dynamic> j) {
+    final meta = j['meta'] is Map ? j['meta'] as Map : null;
+    bool pickBool(String key) {
+      dynamic v;
+      if (meta != null && meta.containsKey(key)) {
+        v = meta[key];
+      } else if (j.containsKey(key)) {
+        v = j[key];
+      }
+      if (v is bool) return v;
+      if (v is num) return v != 0;
+      if (v is String) {
+        final s = v.toLowerCase().trim();
+        if (s == 'true' || s == '1' || s == 'yes') return true;
+        if (s == 'false' || s == '0' || s == 'no') return false;
+      }
+      return false;
+    }
+
+    String pickStr(String key) {
+      if (meta != null && meta[key] != null) return meta[key].toString();
+      return (j[key] ?? '').toString();
+    }
+
+    return Conversation(
+      id: (j['id'] ?? '') as String,
+      title: (j['title'] ?? '') as String,
+      group: (j['group'] ?? '') as String,
+      createdAt: (j['createdAt'] ?? '') as String,
+      updatedAt: (j['updatedAt'] ?? '') as String,
+      folder: pickStr('folder'),
+      favorite: pickBool('favorite'),
+      locked: pickBool('locked'),
+      messages: ((j['messages'] as List?) ?? [])
             .map((m) => ChatMessage.fromJson({
                   'id': m['id'],
                   'role': m['role'],
@@ -652,7 +681,8 @@ class AgnApi {
                     'branch_snapshots': m['branch_snapshots'],
                 }))
             .toList(),
-      );
+    );
+  }
 
   ApiKeyInfo _keyFromRemote(Map<String, dynamic> j) => ApiKeyInfo(
         kid: (j['kid'] ?? '') as String,
