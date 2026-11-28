@@ -157,6 +157,31 @@ object BackgroundShellManager {
                 "exit" to (e.value.exitCode ?: -1))
         })
 
+    /// v4 审计 P0（第九十批）：防起火装置——内存 OOM 任务熔断的
+    /// 任务快照（MemoryFireguard.killOrder 按权重排序后逐个终止）。
+    /// Shell 不记录真实 RSS：weight 由「日志体积 + 运行时长」构造
+    /// （非精确内存值，代理指标——MemoryFireguard.taskWeight 构造）。
+    fun fireguardTasks(context: Context): List<MemoryFireguard.FireguardTaskInfo> {
+        val now = System.currentTimeMillis()
+        return shells.values
+            .filter { !it.finished }
+            .map { s ->
+                MemoryFireguard.FireguardTaskInfo(
+                    id = s.id,
+                    command = s.command,
+                    running = !s.finished,
+                    weight = MemoryFireguard.taskWeight(
+                        logSize(context, s.id), (now - s.startedAt) / 1000L),
+                )
+            }
+    }
+
+    /// 日志文件当前字节数（文件缺失/异常返回 0；logFile 是纯路径构造）。
+    private fun logSize(context: Context, id: String): Long = try {
+        val f = logFile(context, id)
+        if (f.isFile) f.length() else 0L
+    } catch (e: Exception) { 0L }
+
     /** 全部 shell 结束（或被杀）→ 停前台服务。 */
     private fun maybeStopService(context: Context) {
         if (shells.values.any { !it.finished }) return

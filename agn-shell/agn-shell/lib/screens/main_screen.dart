@@ -151,6 +151,8 @@ class _MainScreenState extends State<MainScreen> {
   void Function()? _extTriggerSub;
   // v1.4.34 审计 H2：小组件深链订阅（同上）。
   void Function()? _openConvSub;
+  // v4 审计 P0（第九十批）：防起火装置——内存熔断杀任务事件订阅（同上）。
+  void Function()? _fireguardKillSub;
 
   // === v1.4.0：工作区 / 终端状态（工具调用可用性联动） ===
   String? _workspaceName; // 绑定的工作区名（null = 未绑定）
@@ -595,6 +597,31 @@ class _MainScreenState extends State<MainScreen> {
       if (!mounted) return;
       await _selectConv(convId);
     });
+    // v4 审计 P0（第九十批）：防起火装置——内存熔断杀任务事件订阅。
+    // Kotlin MemoryFireguard 杀后台任务 → ① 当前会话插一条系统提示
+    // 气泡（生成中插流式块、非生成中 SnackBar 兜底）；② POST 转发后端
+    // /api/fireguard/report 落队列（工具循环注入「请调整策略」提示）。
+    // 绝不杀会话、不重启 App、不动前台服务、不动 UI。
+    _fireguardKillSub = SystemChannel.listenFireguardKill((taskId, reason) {
+      if (!mounted) return;
+      final msg = trParams('内存耗尽：已终止任务 {p0}，AI 将调整策略',
+          {'p0': taskId});
+      // 系统提示气泡：生成中插当前流（file_write 同款时序块先例）+ 内联
+      // 提示条（_snack 自带 setState；非生成中走顶部 toast——两条路都是
+      // 「气泡可见」，不弹错误对话框，绝不打断聊天）。
+      if (_sending) {
+        setState(() {
+          _streamParts.add({'kind': 'text', 'text': '\n\n$msg\n\n'});
+        });
+      }
+      _snack(msg, warn: true);
+      // 转发后端（与 listenExternalTrigger → /api/triggers/external 同款
+      // httpPost 先例；后端离线/失败静默——熔断路径绝不因此报错弹窗）。
+      widget.api
+          .httpPost('/api/fireguard/report',
+              body: {'taskId': taskId, 'reason': reason})
+          .catchError((_) => <String, dynamic>{});
+    });
     SystemChannel.getPendingConversation().then((convId) {
       if (mounted && convId != null && convId.isNotEmpty) {
         _selectConv(convId);
@@ -655,6 +682,8 @@ class _MainScreenState extends State<MainScreen> {
     _shareTextSub?.call();
     _extTriggerSub?.call();
     _openConvSub?.call();
+    // v4 审计 P0（第九十批）：防起火装置——熔断事件订阅退订。
+    _fireguardKillSub?.call();
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     // 先取消订阅再关连接：close 触发的 onDone 回调若在 defunct element

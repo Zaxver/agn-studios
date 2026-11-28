@@ -21,6 +21,9 @@ import 'attachment_cache.dart';
 import 'device_tool_schemas.dart'
     show browserToolSchemas, deviceToolSchemas;
 import 'document_parser.dart';
+// v4 审计 P0（第九十批）：防起火装置——内存 OOM 事件队列（REST 落地，
+// 工具循环消费注入；fireguardNotice 文案见 fireguard.dart）。
+import 'fireguard.dart';
 // 审计 2026-11 bug #1：主聊天路径复用网关的 normalizeUsage 归一化 usage
 // （Anthropic input/output_tokens 字段互译、缺失字段按文本估算、绝不 `as int` 崩溃）。
 import 'gateway.dart' show normalizeUsage;
@@ -225,6 +228,10 @@ class LlmService {
   /// 未配置 advanced 时统计照常累计、Hook 与沙箱为空 → 执行路径零回归。
   final ToolStats toolStats = ToolStats();
   final BackgroundTaskBoard taskBoard = BackgroundTaskBoard();
+  /// v4 审计 P0（第九十批）：防起火装置——内存 OOM 事件队列。前端把
+  /// Kotlin MemoryFireguard 的 fireguard_kill 事件经 REST 转发进来；
+  /// 工具循环每轮 drain 注入（消费型，pendingNotifications 同语义）。
+  final FireguardQueue fireguardQueue = FireguardQueue();
 
   /// v1.4.33 P1-12：仅供离线回归测试注入的搜索执行器 / LLM 规划器。
   /// 默认 null → 逐字走 performSearch / _callUpstreamOnce，生产行为零变化。
@@ -716,6 +723,15 @@ class LlmService {
     // 历史 system 提示词逐字不变；通知只注入一次（pendingNotifications 消费型）。
     final pending = renderPendingNotifications(taskBoard.pendingNotifications());
     if (pending.isNotEmpty) base = '$base\n\n$pending';
+    // v4 审计 P0（第九十批）：防起火装置——fireguard 事件兜底注入。
+    // 工具循环内已实时注入（followUp system 消息）；此处兜底覆盖
+    // 「无工具轮」与「生成完成后的下一轮」——内存熔断事件若发生在纯文本
+    // 生成阶段（无工具调用），模型在下一轮对话仍能感知（drainNotice 消费型，
+    // 与工具循环注入点互斥不重复：先到先消费）。
+    final fireguardNote = fireguardQueue.drainNotice();
+    if (fireguardNote.isNotEmpty) {
+      base = '$base\n\n$fireguardNote';
+    }
     // v1.4.26 §3-A2#23：提示词 transformer 链（config.advanced.transformers）。
     // 未配置 / 空链 → 严格 no-op，历史 system 提示词逐字不变。
     final rules = _transformerRules();
@@ -2205,6 +2221,23 @@ String relevantMemories(String? query) {
         },
         ...plan.followUp,
       ];
+      // v4 审计 P0（第九十批）：防起火装置——内存 OOM 事件注入（模型可见）。
+      // 工具循环每轮收尾时 drain fireguardQueue：原生层熔断杀了后台任务 →
+      // 前端转发 REST 落队 → 此处注入一条 system 消息，模型据此调整策略
+      //（换小批次/换路径/放弃该步骤）。空队列严格 no-op（drain 空列表 →
+      // 空串），历史零回归；绝不杀会话、不动生成流状态。
+      final fireguardNote = fireguardQueue.drainNotice();
+      if (fireguardNote.isNotEmpty) {
+        followUp.add(<String, dynamic>{
+          'role': 'system',
+          'content': fireguardNote,
+        });
+        onEvent(<String, dynamic>{
+          'type': 'status',
+          'state': 'fireguard',
+          'message': fireguardNote,
+        });
+      }
       // 第二轮：带工具结果再问一次上游（流式）
       return _streamFromProvider(
         base: base,

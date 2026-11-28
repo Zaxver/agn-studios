@@ -22,6 +22,10 @@ import com.zaxver.agn_app.NativeCapabilities
 /// 自启动厂商适配 / Termux）。所有方法幂等、不崩溃（未知设备一律回退兜底页）。
 class MainActivity : FlutterActivity() {
     private var channel: MethodChannel? = null
+    // v4 审计 P0（第九十批）：防起火装置——onTrimMemory 熔断时需要向
+    // Flutter 发 fireguard_kill 事件，这里缓存引擎引用（configureFlutterEngine
+    // 赋值；Activity 重建会重新走 configureFlutterEngine，引用随之刷新）。
+    private var _flutterEngine: FlutterEngine? = null
     // v1.4.32 · DEV-05
     private var screenCaptureChannel: ScreenCaptureChannel? = null
     private var overlayChannel: OverlayChannel? = null
@@ -32,6 +36,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        _flutterEngine = flutterEngine
         // v1.4.34 审计 M1：冷启动分享——configureFlutterEngine 时 intent
         // 已就绪（Flutter 引擎刚 attach，channel 尚需 setMethodCallHandler
         // 之后才通；文本先存 pendingShareText，Dart 侧启动后拉取）。
@@ -1015,6 +1020,18 @@ class MainActivity : FlutterActivity() {
         } else true
     } catch (e: Exception) {
         false
+    }
+
+    // v4 审计 P0（第九十批）：防起火装置——内存 OOM 任务熔断。
+    // onTrimMemory 由系统在低内存时回调（level 达 RUNNING_CRITICAL 或
+    // MemoryInfo.lowMemory 双通道判定在 MemoryFireguard 内），触发后按
+    // 任务权重从大到小终止后台 shell；绝不杀会话/重启 App/动前台服务。
+    // Flutter 引擎引用经 configureFlutterEngine 缓存（见 _flutterEngine）。
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        try {
+            MemoryFireguard.onTrim(this, _flutterEngine, level)
+        } catch (e: Exception) { /* 熔断链自身异常绝不外抛 */ }
     }
 }
 

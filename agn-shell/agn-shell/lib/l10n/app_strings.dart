@@ -465,6 +465,9 @@ const Map<String, String> _en = {
   '已插到队列第 1 位': 'Inserted at the front of the queue',
   '已放回队列第 {p0} 位': 'Put back into the queue at #{p0}',
   '已新建会话，输入框与附件已带过去': 'New chat created; draft and attachments carried over',
+  // v4 审计 P0（第九十批）：防起火装置——内存熔断系统提示。
+  '内存耗尽：已终止任务 {p0}，AI 将调整策略':
+      'Memory exhausted: task {p0} terminated; the AI will adjust its strategy',
   '已有同名工作区': 'A workspace with this name already exists',
   '已检测到 Termux 安装。注意：这只是"已安装"，还必须在 Termux 中开启外部应用访问才会真正生效：\n① 打开 Termux，执行：mkdir -p ~/.termux && echo "allow-external-apps=true" >> ~/.termux/termux.properties\n② 完全退出 Termux 后重新打开；\n③ 未完成上述设置时，AGN 会自动改用内置终端执行命令。': 'Termux installation detected. Note: "installed" alone is not enough — external app access must be enabled in Termux:\n① Open Termux and run: mkdir -p ~/.termux && echo "allow-external-apps=true" >> ~/.termux/termux.properties\n② Fully quit Termux and reopen it;\n③ Without the setup above, AGN automatically falls back to the built-in terminal.',
   '已添加': 'Added',
@@ -1480,6 +1483,9 @@ const Map<String, String> _ja = {
   '已插到队列第 1 位': 'キューの先頭に挿入しました',
   '已放回队列第 {p0} 位': 'キューの {p0} 番目に戻しました',
   '已新建会话，输入框与附件已带过去': '新しいチャットを作成しました。下書きと添付も引き継ぎました',
+  // v4 审计 P0（第九十批）：防起火装置——内存熔断系统提示。
+  '内存耗尽：已终止任务 {p0}，AI 将调整策略':
+      'メモリ枯渇：タスク {p0} を終了しました。AI は戦略を調整します',
   '已有同名工作区': '同名のワークスペースが既に存在します',
   '已检测到 Termux 安装。注意：这只是"已安装"，还必须在 Termux 中开启外部应用访问才会真正生效：\n① 打开 Termux，执行：mkdir -p ~/.termux && echo "allow-external-apps=true" >> ~/.termux/termux.properties\n② 完全退出 Termux 后重新打开；\n③ 未完成上述设置时，AGN 会自动改用内置终端执行命令。': 'Termux のインストールを検出しました。注意：「インストール済み」だけでは不十分で、Termux で外部アプリアクセスを有効にする必要があります：\n① Termux を開いて実行：mkdir -p ~/.termux && echo "allow-external-apps=true" >> ~/.termux/termux.properties\n② Termux を完全に終了してから再起動；\n③ 上記設定が未完了の場合、AGN は自動で内蔵ターミナルを使用します。',
   '已添加': '追加しました',

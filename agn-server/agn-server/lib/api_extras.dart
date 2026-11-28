@@ -75,6 +75,9 @@ class ApiExtras {
     root.delete('/api/triggers/<id>', _deleteTrigger);
     // v1.4.34 审计 I1：外部触发上报（Tasker/Intent/开机广播 → Dart 补交）。
     root.post('/api/triggers/external', _externalTrigger);
+    // v4 审计 P0（第九十批）：防起火装置——前端把 Kotlin MemoryFireguard
+    // 的 fireguard_kill 事件转发到此后端队列（工具循环/buildSystem 消费注入）。
+    root.post('/api/fireguard/report', _fireguardReport);
     // 审计 v3 §三 #9（第六十三批）：Tasker 专用触发动作（trigger_tasker_event）
     // ——Tasker「HTTP Request」动作直连本端点，事件落收件箱。
     root.post('/api/tasker/trigger', _taskerTrigger);
@@ -776,6 +779,39 @@ class ApiExtras {
       'ok': true,
       'inbox_count': inbox.length,
       'source': source,
+    });
+  }
+
+  /// v4 审计 P0（第九十批）：防起火装置——前端转发 fireguard_kill 事件。
+  ///
+  /// 前端（main_screen listenFireguardKill）把 Kotlin 层
+  /// MemoryFireguard.notifyFlutter 的 {taskId, reason} POST 到这里；
+  /// 后端只入 LlmService.fireguardQueue（工具循环/buildSystem 消费注入
+  /// 「内存耗尽，任务 X 已终止，请调整策略」提示），不杀会话、不动生成流。
+  /// taskId 缺失 → 如实 400（不伪造事件）；llm 单例未注入 → 如实报
+  /// 不可用（与 /api/chat/confirm 同款语义）。
+  Future<Response> _fireguardReport(Request req) async {
+    final body = await _body(req);
+    final taskId = (body['taskId'] ?? body['task_id'] ?? '').toString().trim();
+    if (taskId.isEmpty) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': 'missing required field: taskId',
+      }, 400);
+    }
+    final reason = (body['reason'] ?? 'memory').toString();
+    final llm = this.llm;
+    if (llm == null) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': 'fireguard 不可用（后端 LlmService 未注入）',
+      }, 503);
+    }
+    llm.fireguardQueue.report(taskId, reason: reason);
+    return _json(<String, dynamic>{
+      'ok': true,
+      'queued': llm.fireguardQueue.length,
+      'note': '已入队；工具循环下一轮将注入提示（drainNotice 消费型）',
     });
   }
 
