@@ -36,6 +36,14 @@ enum SearchProvider {
   ollama,
   tinyfish,
   rikkahub,
+  // v4 审计十章（第九十八批）：对标 LineCode 6 Provider 方案补差集。
+  // bingRss：Bing RSS 免费源（免 Key，RSS XML 解析，手写最小提取不引入
+  // xml 依赖）；serpApi：SerpAPI（Key 走 Query 参数）；bingApi：Bing Web
+  // Search v7（Key 走 Header Ocp-Apim-Subscription-Key）。本层只构造/
+  // 解析，不联网、不校验 key（缺失/异常由 makeSearchOutcome 如实报错）。
+  bingRss,
+  serpApi,
+  bingApi,
 }
 
 /// 从配置值解析 provider，未知/空 → 默认 ddg。
@@ -86,6 +94,19 @@ SearchProvider resolveSearchProvider(dynamic raw) {
     case 'rikka':
     case 'rikka-search':
       return SearchProvider.rikkahub;
+    // v4 审计十章（第九十八批）：三家差集。注意 serpapi ≠ serper（Serper.dev），
+    // bing_rss（免 Key）≠ bing（HTML 爬虫型）≠ bing_api（v7 订阅 API）。
+    case 'bing_rss':
+    case 'bing-rss':
+    case 'bingrss':
+      return SearchProvider.bingRss;
+    case 'serpapi':
+    case 'serp-api':
+      return SearchProvider.serpApi;
+    case 'bing_api':
+    case 'bing-api':
+    case 'bingapi':
+      return SearchProvider.bingApi;
     case 'ddg':
     default:
       return SearchProvider.ddg;
@@ -113,6 +134,13 @@ String searchProviderName(SearchProvider p) =>
       SearchProvider.ollama: 'ollama',
       SearchProvider.tinyfish: 'tinyfish',
       SearchProvider.rikkahub: 'rikkahub',
+      // v4 审计十章（第九十八批）：三家差集。name 遵循项目既有约定
+      // （v1424 不变式 name == p.name，此前各批新增 provider 均如此），
+      // snake_case 规格名由 resolve 别名承载（'bing_rss'/'serpapi'/
+      // 'bing_api' 均可解析；fallback 链 name 写回经小写别名无损还原）。
+      SearchProvider.bingRss: 'bingRss',
+      SearchProvider.serpApi: 'serpApi',
+      SearchProvider.bingApi: 'bingApi',
     }[p]!;
 
 /// 是否为走 [buildApiSearchSpec] 请求规格的 API 型 provider。
@@ -158,6 +186,11 @@ Uri buildSearchUri(SearchProvider p, String query,
     case SearchProvider.ollama:
     case SearchProvider.tinyfish:
     case SearchProvider.rikkahub:
+    // v4 审计十章（第九十八批）：三家均为 API 型，不走 HTML 抓取路径，
+    // 与既有 API 型一致兜底到 ddg 地址（实际请求由 buildApiSearchSpec 接管）。
+    case SearchProvider.bingRss:
+    case SearchProvider.serpApi:
+    case SearchProvider.bingApi:
       return Uri.parse('https://html.duckduckgo.com/html/?q=$q');
   }
 }
@@ -441,6 +474,38 @@ ApiSearchSpec? buildApiSearchSpec(
           'outputType': 'sourcedAnswer',
           'includeImages': 'false',
         }),
+      );
+    // ─── v4 审计十章（第九十八批）：三家差集 ───
+    // bingRss：Bing RSS 免费源，免 Key。q 需 URL 编码后拼入（RSS 端点
+    // 用 Uri.replace(queryParameters:) 需先保留 format 基参，直接构造更稳）。
+    case SearchProvider.bingRss:
+      return ApiSearchSpec(
+        uri: Uri.parse(
+            'https://www.bing.com/search?q=${Uri.encodeQueryComponent(query)}&format=rss&count=$n'),
+        method: 'GET',
+        headers: const <String, String>{'Accept': 'application/rss+xml'},
+      );
+    // serpApi：Key 走 Query 参数（api_key），engine=google 为搜索引擎基准。
+    case SearchProvider.serpApi:
+      return ApiSearchSpec(
+        uri: Uri.parse('https://serpapi.com/search'
+            '?q=${Uri.encodeQueryComponent(query)}'
+            '&engine=google&num=$n'
+            '&api_key=${Uri.encodeQueryComponent(apiKey)}'),
+        method: 'GET',
+        headers: const <String, String>{'Accept': 'application/json'},
+      );
+    // bingApi：Bing Web Search v7，Key 走 Header
+    // Ocp-Apim-Subscription-Key（微软官方口径，绝不放 Query 泄露）。
+    case SearchProvider.bingApi:
+      return ApiSearchSpec(
+        uri: Uri.parse('https://api.bing.microsoft.com/v7.0/search'
+            '?q=${Uri.encodeQueryComponent(query)}&count=$n'),
+        method: 'GET',
+        headers: <String, String>{
+          'Ocp-Apim-Subscription-Key': apiKey,
+          'Accept': 'application/json',
+        },
       );
     case SearchProvider.ddg:
     case SearchProvider.bing:
@@ -757,6 +822,15 @@ List<SearchHit> parseSearchResults(SearchProvider p, String body,
           contents: <String>['snippet']);
     case SearchProvider.rikkahub:
       return _parseRikkaHub(body, maxResults);
+    // ─── v4 审计十章（第九十八批）：三家差集 ───
+    case SearchProvider.bingRss:
+      return _parseBingRss(body, maxResults);
+    case SearchProvider.serpApi:
+      return _parseJsonHits(body, maxResults,
+          root: 'organic_results', title: 'title', url: 'link', content: 'snippet');
+    case SearchProvider.bingApi:
+      return _parseJsonHits(body, maxResults,
+          root: 'webPages.value', title: 'name', url: 'url', content: 'snippet');
   }
 }
 
@@ -979,6 +1053,34 @@ List<SearchHit> _parseBing(String html) {
       snippet: _clean(p?.group(1) ?? ''),
       url: a.group(1) ?? '',
     ));
+  }
+  return hits;
+}
+/// v4 审计十章（第九十八批）：Bing RSS 免费源解析——最小 RSS item 提取。
+/// pubspec 无 xml 包，按最小依赖原则手写正则（不新增依赖）：逐个
+/// <item>…</item> 块内取 <title>/<link>/<description> 文本（CDATA 与
+/// 转义均解），title/url 双空条目剔除。畸形输入/无 item → 空，不抛。
+List<SearchHit> _parseBingRss(String body, int maxResults) {
+  final itemRe = RegExp(r'<item\b[^>]*>(.*?)</item>', dotAll: true);
+  final hits = <SearchHit>[];
+  for (final m in itemRe.allMatches(body)) {
+    String tag(String name) {
+      final t = RegExp('<$name\\b[^>]*>(.*?)</$name>', dotAll: true)
+          .firstMatch(m.group(1) ?? '');
+      if (t == null) return '';
+      var raw = t.group(1) ?? '';
+      // RSS title/description 常以 <![CDATA[…]]> 包裹，先剥包再走实体解码。
+      final cdata = RegExp(r'^\s*<!\[CDATA\[(.*?)\]\]>\s*$', dotAll: true)
+          .firstMatch(raw);
+      if (cdata != null) raw = cdata.group(1) ?? '';
+      return _clean(raw);
+    }
+    final title = tag('title');
+    final url = tag('link');
+    final snippet = tag('description');
+    if (title.isEmpty && url.isEmpty) continue;
+    hits.add(SearchHit(title: title, snippet: snippet, url: url));
+    if (hits.length >= maxResults) break;
   }
   return hits;
 }
