@@ -54,7 +54,7 @@ const String webUiBodyBlock = '''<body>
     </div>
   </main>
 </div>
-<footer id="pageFoot"><b>AGN WebUI v__AGN_VERSION__</b> · 本版新增：并行会话流式隔离 / 会话搜索·重命名·置顶 / 模型·effort·流式·系统提示 / 消息导出（Markdown·JSON）/ 快捷键（Enter 发送·Shift+Enter 换行·Ctrl⌘+K 聚焦搜索·Esc 关闭弹窗）/ 思考块尾部折叠 / 断线指数退避重连 · 附件上传如实禁用（/ws 仅支持服务端已存在文件名）</footer>
+<footer id="pageFoot"><b>AGN WebUI v__AGN_VERSION__</b> · 本版新增：并行会话流式隔离 / 会话搜索·重命名·置顶 / 模型·effort·流式·系统提示 / 消息导出（Markdown·JSON）/ 快捷键（Enter 发送·Shift+Enter 换行·Ctrl⌘+K 聚焦搜索·Esc 关闭弹窗）/ 思考块尾部折叠 / 断线指数退避重连 / 附件上传如实禁用（/ws 仅支持服务端已存在文件名） / 管理四 tab：渠道/模型·Key 管理（双入口拉模型+测试连接）、人格/技能（仓库安装+GitHub/Markdown 导入）、记忆库（搜索+分页+巩固）、使用统计（按日/渠道聚合柱状图+逐次记录）</footer>
 
 <div id="connModal" class="modal">
   <div class="card">
@@ -83,6 +83,10 @@ const String webUiBodyBlock = '''<body>
       <button data-tab="inbox" onclick="switchTab('inbox')">收件箱</button>
       <button data-tab="search" onclick="switchTab('search')">消息搜索</button>
       <button data-tab="translate" onclick="switchTab('translate')">翻译</button>
+      <button data-tab="prov" onclick="switchTab('prov')">渠道/模型</button>
+      <button data-tab="psn" onclick="switchTab('psn')">人格/技能</button>
+      <button data-tab="mem" onclick="switchTab('mem')">记忆库</button>
+      <button data-tab="usage" onclick="switchTab('usage')">使用统计</button>
     </div>
     <div id="settingsBody"><pre>加载中…</pre></div>
     <div class="btns"><button onclick="closeSettings()">关闭</button></div>
