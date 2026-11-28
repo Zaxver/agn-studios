@@ -25,9 +25,9 @@
 | 15 | 73 | 第七章 7.5 提问卡/授权卡 | ✅ 已推 |
 | 16 | 74 | 第七章 7.6 应用名单精细权限 | ✅ 已推 |
 | 17 | 75 | 第七章 7.7 A11yKeeper + 7.8 不打扰模式 | ✅ 已推 |
-| 18 | — | 第七章 7.1 WebUI 完整版（量级大，单列） | ⬜ |
+| 18 | 76 | 第七章 7.1 WebUI 完整版（量级大，单列） | ✅ 已推 |
 | 19 | 78 | 第七章 7.2 插件生态（调研+渐进） | ✅ 已推 |
-| 20 | — | 第七章 7.3 订阅登录完整链路 | ⬜ |
+| 20 | 77 | 第七章 7.3 订阅登录完整链路 | ✅ 已推 |
 | 21 | — | 7.9 终端连接（已确认无需）/ 7.10 PhoneSkill（备查） | ➖ 排除 |
 
 > 注：7.1/7.2/7.3 量级大，将在 60-75 批完成后逐项评估拆批。
@@ -77,6 +77,8 @@
 | 74 | 应用名单精细权限 | 扩展功能页（工具权限 tab 底部）：①按包名添加应用 + 三态策略（不碰/每一步都确认/照常）；②从「不碰」放宽（含删除）弹「我知道风险，仍然修改」确认；③保存后策略推送 Kotlin 无障碍策略门：前台 App 为 block 时 ui_* 操作返回 blocked_by_policy；④confirm 态当前如实拦截提示需人工（73 批确认协议接入后升级）；⑤策略持久化 config.extras.app_policies，App 重启进扩展页自动重推 |
 | 75 | A11yKeeper + 不打扰模式 | 扩展功能页（工具权限 tab 底部，Android 14+ 才显示）：①特权通道四态（Shizuku/Sui/Root/自连 ADB）检测展示（建议 Shizuku，不替用户选）；②「保持通道」开关：开启后 2 秒 tick 查无障碍连接态，断连自动经 Shizuku/su 写 secure.enabled_accessibility_services 重绑（remove 1 秒后 add）；③a11y_keep 工具（AI 可查 status/主动 heal）；④无特权通道时如实报错不伪造；⑤连续 3 次自愈失败自动停手（防刷 settings put），恢复即清零 |
 | 78 | 插件生态 AGNP v1 | 扩展功能页新「插件」tab（第 7 个）：①已安装插件列表（GET /api/tool-pkgs）+ 展开式设置面板（GET /api/plugins/<名>/settings）：四型控件（toggle 开关/select 下拉/text 文本/number 数字）+ 保存（POST settings）；②工具调用测试区：选 tool + JSON 参数 + 调用（POST /api/plugins/<名>/invoke）+ 结果 JSON 展示；③执行链（后端 REST → llm.bridgeToolPublic → 前端 WS bridge → QuickJS sandbox:'tools'）：前端在线时真实执行，离线如实报「桥不可用」；④必填设置未配置时 invoke 被 settings_gate 拒绝（错误文案含缺哪项）；⑤安装（POST /api/tool-pkgs/install 带 scripts 字段）后脚本登记 extras.plugin_scripts，篡改源码后 invoke 报 integrity_check；⑥卸载自动清脚本+设置 |
+| 76 | WebUI 管理四 tab | 浏览器开 WebUI（局域网 UI 地址）验证：①新四 tab（渠道/模型、人格/技能、记忆库、使用统计）出现在 tab 栏；②渠道/模型：添加渠道（base/名称/协议）→ 获取模型（勾选导入）→ Key 批量添加/删除/冷却管理 → 测试连接；③人格/技能：persona 增删改 + skill 启停/删除/内置仓库安装/GitHub URL 导入；④记忆库：条目增删改查 + 巩固操作；⑤使用统计：usage records 聚合 + 纯 CSS 柱状图渲染；⑥既有九 tab 零回归 |
+| 77 | 订阅登录三模式 | OAuthAuthorizeScreen（设置→账号管理进入）：①SegmentedButton 三模式切换（通用 PKCE / ChatGPT 一键授权 / Grok 设备码）；②通用 PKCE 逐字保留（Web+本地回调）；③ChatGPT：一键授权（POST /api/account/chatgpt/auth→回显 verifier）→WebView→exchange；④Grok 设备码：start 展示 user_code + poll 阻塞轮询直到授权；⑤账号管理：列表 + revoke + 检查余额（GET /api/account/<id>/usage：ChatGPT→backend-api/me、Grok→accounts.x.ai/api/user，401 引导重授权）；⑥token 均落 vault 不回显明文 |
 
 ## 四、构建后核验流程
 
