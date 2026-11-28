@@ -261,12 +261,14 @@ const List<NativeCapability> kNativeCapabilities = <NativeCapability>[
   ),
   NativeCapability(
     id: 'media_generation_silent',
-    title: '静默媒体生成',
+    title: '语音/媒体生成（TTS/STT 移植中）',
     group: 'P1',
     status: NativeCapabilityStatus.needsDevice,
-    requiredPermissions: <String>['待真机确认'],
-    notes: '契约 G3 完全静音，音频/语音永久排除；本项仅占位，'
-        '需真机确认边界，未交付任何原语或通道。',
+    requiredPermissions: <String>['权限清单归语音批确定'],
+    notes: 'G3「完全静音」红线已按 2026-11-24 终局批示解除'
+        '（v4 需求清单 12-A：语音能力全量移植、P0）；'
+        '本条目如实标注移植中——实现归语音批，'
+        '尚未交付任何语音原语或通道，未冒充完成。',
   ),
   NativeCapability(
     id: 'browser_agent',
