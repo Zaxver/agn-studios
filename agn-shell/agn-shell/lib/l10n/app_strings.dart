@@ -1059,6 +1059,21 @@ const Map<String, String> _en = {
   '检查余额': 'Check usage',
   '创建时间 {p0} · {p1}': 'Created {p0} · {p1}',
   '邮箱 {p0} · 计划 {p1}': 'Email {p0} · Plan {p1}',
+  // —— v4 审计批（第 97 批）：子代理 UI ——
+  '任务描述': 'Task description',
+  '所用工具': 'Tools used',
+  '进度': 'Progress',
+  '输出': 'Output',
+  '暂无输出（运行中或未返回）': 'No output yet (running or not returned)',
+  '自动匹配（无显式 agent_id）': 'Auto-matched (no explicit agent_id)',
+  '目标子代理 {p0}': 'Target sub-agent {p0}',
+  '自动匹配': 'Auto-match',
+  '子代理详情': 'Sub-agent details',
+  '角色简介': 'Role description',
+  '注册表未声明工具白名单（默认按权限规则裁剪）':
+      'Registry declares no tool whitelist (default permission trimming)',
+  '自动匹配目标，工具以委派执行结果为准':
+      'Auto-matched target; tools are per delegation result',
 };
 
 const Map<String, String> _ja = {
@@ -2074,4 +2089,19 @@ const Map<String, String> _ja = {
   '检查余额': '利用状況を確認',
   '创建时间 {p0} · {p1}': '作成 {p0} · {p1}',
   '邮箱 {p0} · 计划 {p1}': 'メール {p0} · プラン {p1}',
+  // —— v4 审计批（第 97 批）：子代理 UI ——
+  '任务描述': 'タスク説明',
+  '所用工具': '使用ツール',
+  '进度': '進捗',
+  '输出': '出力',
+  '暂无输出（运行中或未返回）': '出力はまだありません（実行中または未返却）',
+  '自动匹配（无显式 agent_id）': '自動マッチ（明示的な agent_id なし）',
+  '目标子代理 {p0}': '対象サブエージェント {p0}',
+  '自动匹配': '自動マッチ',
+  '子代理详情': 'サブエージェント詳細',
+  '角色简介': '役割の説明',
+  '注册表未声明工具白名单（默认按权限规则裁剪）':
+      'レジストリにツール許可リストなし（既定は権限ルールで絞り込み）',
+  '自动匹配目标，工具以委派执行结果为准':
+      '自動マッチ対象、ツールは委譲実行結果による',
 };

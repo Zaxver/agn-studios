@@ -42,6 +42,8 @@ import 'native_capabilities_screen.dart';
 import 'orchestration_screen.dart';
 import 'message_favorites_screen.dart';
 import '../services/render_config.dart' show RenderConfig;
+import '../services/subagent_strip.dart';
+import '../widgets/subagent_detail_sheet.dart';
 import '../widgets/configurable_content_view.dart'
     show ConfigurableContentView;
 import '../l10n/orchestration_strings.dart' show os;
@@ -106,6 +108,25 @@ class _MainScreenState extends State<MainScreen> {
   int? _pendingThinkingMs;
   /// v1.2.2：生成中的工具调用（专属圆角卡片渲染，done 后由消息自身携带）
   final List<ToolCall> _pendingTools = [];
+  // v4 审计批（第 97 批）：子代理运行记录（当前生成期间的 delegate_agent /
+  // delegate_parallel 工具调用）。tool_call → running 卡片，tool_result →
+  // done ✓ / failed ✗。数据源为 WS 事件流（后端 listSubAgents 只是静态
+  // 注册表，运行时状态对前端唯一可见的真实链路就是工具事件）。
+  final List<SubAgentRun> _subAgentRuns = [];
+  /// 侧栏子会话挂载归属：哪个主会话 id 下挂当前记录（生成发起时记）。
+  /// 后端 /api/agents 无 parent/conversation 关联字段（静态注册表），
+  /// 子代理运行只能挂在「发起它的主会话」下（规格的 fallback 路径）。
+  String? _subAgentRunsConvId;
+  /// 已缓存的 /api/agents 注册表（详情页角色/工具列表用；生成开始时拉）。
+  List<Map<String, dynamic>> _agentSpecs = [];
+
+  /// v4 审计批（第 97 批）：生成中判定（与内联提示条同口径——
+  /// _genStatus 非 error/idle 即视为生成中，含 connecting/searching）。
+  bool get _generatingOrStreaming {
+    final s = _genStatus;
+    return _sending ||
+        (s != null && s.state != 'error' && s.state != 'idle');
+  }
   // v1.4.12：有序流式内容块（thinking/text/tool 按时间序）——多个思考块、
   // 工具卡各自独立成块按序渲染，不再互相覆盖、正文不再错位跑上
   final List<Map<String, dynamic>> _streamParts = [];
@@ -862,6 +883,18 @@ class _MainScreenState extends State<MainScreen> {
           );
           _pendingTools.add(tc);
           _streamParts.add({'kind': 'tool', 'call': tc});
+          // v4 审计批（第 97 批）：子代理委派工具 → 条区卡片（running）。
+          // 与工具卡同源同事件，无轮询误差。
+          final sar = subAgentRunFromToolCall(
+            tc.id,
+            tc.name,
+            data['arguments'],
+            nowMs: DateTime.now().millisecondsSinceEpoch,
+          );
+          if (sar != null) {
+            _subAgentRuns.add(sar);
+            _subAgentRunsConvId ??= _currentConvId;
+          }
         });
         _scrollToBottom();
         break;
@@ -880,6 +913,19 @@ class _MainScreenState extends State<MainScreen> {
               success: data['success'] == true,
               at: (data['at'] as num?)?.toInt() ?? _pendingTools[i].at,
             );
+          }
+          // v4 审计批（第 97 批）：子代理委派工具收尾 → done ✓ / failed ✗。
+          final saOut = (data['output'] ?? '').toString();
+          final settled = settleSubAgentRun(
+            _subAgentRuns,
+            (id ?? '').toString(),
+            success: data['success'] == true,
+            output: saOut,
+            nowMs: DateTime.now().millisecondsSinceEpoch,
+          );
+          if (settled != null) {
+            final si = _subAgentRuns.indexWhere((r) => r.id == settled.id);
+            if (si >= 0) _subAgentRuns[si] = settled;
           }
           // v1.4.12：同步更新时序块里的工具结果
           for (final p in _streamParts) {
@@ -1402,6 +1448,11 @@ class _MainScreenState extends State<MainScreen> {
       _thinkingStartAt = null; // v1.4.8：思考计时重置
       _pendingThinkingMs = null;
       _streamParts.clear(); // v1.4.12：新回复的时序块从零开始
+      // v4 审计批（第 97 批）：新一轮生成——清上一轮子代理条记录（侧栏子会话
+      // 树已消费完上一轮），拉注册表供详情页展示角色/工具。
+      _subAgentRuns.clear();
+      _subAgentRunsConvId = _currentConvId;
+      _loadAgentSpecs();
     });
 
     // v1.4.34 审计 M2：启动生成中前台服务（切后台继续生成 + 通知进度）
@@ -1661,6 +1712,10 @@ class _MainScreenState extends State<MainScreen> {
               ),
             ),
             if (_multiSelect) _buildMultiSelectBar(),
+            // v4 审计批（第 97 批）：子代理条（生成期间的 delegate 工具卡片，
+            // 生成中且无子代理时条区不显示、不占位）。
+            if (_generatingOrStreaming && _subAgentRuns.isNotEmpty)
+              _buildSubAgentStrip(),
             _buildChatInput(),
           ],
         ),
@@ -3211,6 +3266,117 @@ class _MainScreenState extends State<MainScreen> {
         ],
       ),
     );
+  }
+
+  // ================= v4 审计批（第 97 批）：子代理条 =================
+  /// 聊天框上方子代理条：生成期间的 delegate_agent / delegate_parallel
+  /// 工具运行卡片（一子代理一卡片），超出高度纵向滚动（对齐待发送附件条
+  /// 先例：maxHeight 约束 + ListView.builder + shrinkWrap）。点击卡片弹
+  /// 详情（角色 / 任务描述 / 所用工具 / 进度 / 输出全文）。
+  Widget _buildSubAgentStrip() {
+    final runs = sortSubAgentRuns(_subAgentRuns);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 4, 10, 0),
+      constraints: const BoxConstraints(maxHeight: kSubAgentStripMaxH),
+      child: ListView.builder(
+        shrinkWrap: true,
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        itemCount: runs.length,
+        itemBuilder: (ctx, i) => _buildSubAgentCard(ctx, runs[i]),
+      ),
+    );
+  }
+
+  Widget _buildSubAgentCard(BuildContext context, SubAgentRun run) {
+    final spec = _specOfAgent(run.agentId);
+    final label = spec != null
+        ? subAgentDisplayName(spec)
+        : (run.agentId.isNotEmpty ? run.agentId : tr('自动匹配'));
+    final icon = subAgentStatusIcon(run.status);
+    final colorName = subAgentStatusColor(run.status);
+    final color = colorName == 'green'
+        ? StatusColors.green
+        : colorName == 'red'
+            ? StatusColors.red
+            : Brand.primary;
+    final leading = icon == 'spinner'
+        ? const SizedBox(
+            width: 15,
+            height: 15,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        : Icon(icon == 'check' ? Icons.check_circle : Icons.cancel,
+            size: 15, color: color);
+    return InkWell(
+      onTap: () => showSubAgentDetailSheet(context, run: run, spec: spec),
+      child: Container(
+        height: kSubAgentCardH,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        child: Row(
+          children: [
+            leading,
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppC.fg)),
+                  const SizedBox(height: 2),
+                  Text(run.task,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 10.5, color: AppC.fgSoft)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 注册表匹配：agent_id 精确 → name 精确 → null（自动匹配/多目标）。
+  Map<String, dynamic>? _specOfAgent(String agentId) {
+    final id = agentId.trim();
+    if (id.isEmpty) return null;
+    for (final s in _agentSpecs) {
+      if ((s['id'] ?? '').toString() == id) return s;
+    }
+    for (final s in _agentSpecs) {
+      if ((s['name'] ?? '').toString() == id) return s;
+    }
+    return null;
+  }
+
+  /// 子代理运行记录 → 状态色（绿=完成 / 红=失败 / 主题色=运行中）。
+  Color _runStatusColor(SubAgentRun run) {
+    final name = subAgentStatusColor(run.status);
+    if (name == 'green') return StatusColors.green;
+    if (name == 'red') return StatusColors.red;
+    return Brand.primary;
+  }
+
+  /// 生成开始时拉一次 /api/agents 注册表（详情页角色/工具列表数据源）。
+  /// 失败静默（详情页如实显示「自动匹配」，注册表缺失不阻塞主流程）。
+  void _loadAgentSpecs() {
+    unawaited(() async {
+      try {
+        final d = await widget.api.listSubAgents();
+        final list = d['agents'];
+        if (!mounted || list is! List) return;
+        setState(() => _agentSpecs =
+            list.whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList());
+      } catch (_) {
+        // 后端不可达 / 未注册：详情页走 agentId 文本路径，如实展示。
+      }
+    }());
   }
 
   Widget _buildChatInput() {
@@ -4827,28 +4993,72 @@ for (final p in widget.api.personas)
                       if (c.group == '归档') return const SizedBox.shrink();
                       final isActive = c.id == _currentConvId;
                       final isNew = widget.api.isNewConversation(c);
-                      return GestureDetector(
-                        // v1.4.2：长按菜单跟手——onLongPressStart 带手指坐标
-                        // （ListTile 无此参数，包 GestureDetector）
-                        onLongPressStart: (d) =>
-                            _showConvMenu(c, d.globalPosition),
-                        child: ListTile(
-                        dense: true,
-                        selected: isActive,
-                        selectedTileColor: AppC.sheet2,
-                        leading: Icon(
-                          isNew ? Icons.chat_outlined : Icons.chat_bubble,
-                          size: 16,
-                          color: isActive ? Brand.primary : Colors.grey[600],
-                        ),
-                        title: Text(c.title, maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 13, color: isActive ? Colors.white : Colors.grey[400])),
-                        onTap: () {
-                          _selectConv(c.id);
-                          Navigator.pop(context);
-                        },
-                        ),
+                      // v4 审计批（第 97 批）：子会话树——本会话发起的子代理
+                      // 运行作为子项挂在主会话下（后端 /api/agents 无
+                      // parent/conversation 关联字段，静态注册表，只能挂
+                      // 在「发起它的主会话」下——规格的 fallback 路径）。
+                      final childRuns = c.id == _subAgentRunsConvId
+                          ? sortSubAgentRuns(_subAgentRuns)
+                          : const <SubAgentRun>[];
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          GestureDetector(
+                            // v1.4.2：长按菜单跟手——onLongPressStart 带手指坐标
+                            // （ListTile 无此参数，包 GestureDetector）
+                            onLongPressStart: (d) =>
+                                _showConvMenu(c, d.globalPosition),
+                            child: ListTile(
+                              dense: true,
+                              selected: isActive,
+                              selectedTileColor: AppC.sheet2,
+                              leading: Icon(
+                                isNew ? Icons.chat_outlined : Icons.chat_bubble,
+                                size: 16,
+                                color: isActive ? Brand.primary : Colors.grey[600],
+                              ),
+                              title: Text(c.title, maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 13, color: isActive ? Colors.white : Colors.grey[400])),
+                              onTap: () {
+                                _selectConv(c.id);
+                                Navigator.pop(context);
+                              },
+                            ),
+                          ),
+                          // 子代理子会话项：↵ 图标 + 缩进，点击进详情看执行过程。
+                          for (final run in childRuns)
+                            Padding(
+                              padding: EdgeInsets.only(
+                                  left: subAgentIndent(1) + 34, right: 8),
+                              child: InkWell(
+                                onTap: () =>
+                                    showSubAgentDetailSheet(context,
+                                        run: run,
+                                        spec: _specOfAgent(run.agentId)),
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.keyboard_return,
+                                        size: 14,
+                                        color: _runStatusColor(run)),
+                                    const SizedBox(width: 4),
+                                    Expanded(
+                                      child: Text(
+                                        run.agentId.isNotEmpty
+                                            ? run.agentId
+                                            : run.task,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: _runStatusColor(run)),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
                       );
                     },
                   ),
