@@ -28,6 +28,9 @@ import 'account_auth.dart'
         buildVertexServiceAccountJwt,
         GrokDeviceFlowService,
         kChatGptScopes;
+// v3 报告 7.3（第七十七批）：订阅账号 usage 余额查询（对标 Operit
+// CodexUsageClient，Bearer 取自 vault）。
+import 'account_usage.dart' show AccountUsageService;
 // v1.4.34 审计 A1：OAuthTokenExchange（ChatGPT code 换 token 真交换）。
 import 'oauth_exchange.dart' show OAuthTokenExchange;
 import 'oauth_token_vault.dart' show oauthTokenVault;
@@ -74,7 +77,12 @@ class ApiV1431 {
   // 拿不到 token，官方账号直连整体断链。此处补注入对齐 v1432。
   final OAuthTokenExchange _tokenExchange = OAuthTokenExchange(vault: oauthTokenVault);
   final GrokDeviceFlowService _grokDevice = GrokDeviceFlowService();
+  // v3 报告 7.3（第七十七批）：订阅账号 usage 余额查询（Bearer 取 vault）。
+  final AccountUsageService _accountUsage = AccountUsageService();
   final SshWorkspaceRegistry _ssh = SshWorkspaceRegistry();
+
+  /// 测试可见包装：离线单测把 usage 上游端点指向本地 mock。
+  AccountUsageService get accountUsageForTest => _accountUsage;
 
   static const String _version = agnSoftwareVersion;
 
@@ -103,6 +111,8 @@ class ApiV1431 {
     root.post('/api/account/grok/device/start', _grokDeviceStart);
     root.post('/api/account/grok/device/poll', _grokDevicePoll);
     root.post('/api/account/vertex/jwt', _vertexJwt);
+    // v3 报告 7.3（第七十七批）：订阅账号 usage 余额查询。
+    root.get('/api/account/<id>/usage', _accountUsageGet);
 
     // A-5 SSH/SFTP 工作区数据层
     root.post('/api/workspace/ssh', _sshRegister);
@@ -281,16 +291,22 @@ class ApiV1431 {
   // ---------------- v1.4.34 审计 A1：官方账号直连 ----------------
 
   /// POST /api/account/chatgpt/auth —— ChatGPT PKCE + loopback 授权请求构造。
-  /// 返回授权 URL（用户浏览器打开）+ verifier（本地保存，不回显给 REST 客户端之外）。
+  /// 返回授权 URL + verifier + state（v3 第七十七批修正：verifier 必须回到
+  /// 发起授权的同一前端会话，否则前端无法调 /exchange 换 token——
+  /// verifier 是本流程的 PKCE 原语而非 token，不违反 vault「token 明文
+  /// 不回显」铁律；loopback 端口由前端在本机持有）。
   Response _chatgptAuth(Request req) {
     final r = buildChatGptAuthRequest();
     return _json(<String, dynamic>{
       'ok': true,
       'url': r['url'],
       'redirect_uri': r['redirect_uri'],
+      'verifier': r['verifier'],
       'code_challenge': r['code_challenge'],
       'scopes': kChatGptScopes,
-      'note': r['note'],
+      'note': 'verifier 返回给发起授权的前端会话本地保存，'
+          'loopback 收到 code 后随 /exchange 一起回传；'
+          'token 明文不回显（vault 铁律）',
     });
   }
 
@@ -357,8 +373,38 @@ class ApiV1431 {
       maxAttempts: b['max_attempts'] is num ? (b['max_attempts'] as num).toInt() : 120,
       tokenEndpoint: b['token_endpoint']?.toString(),
     );
-    return _json(r, r['ok'] == true ? 200 : 422);
+    // v3 第七十七批修正：成功拿到 access_token 后经 OAuthTokenExchange 的
+    // 同一解析/落库路径写入进程内存态 vault（provider: grok），供 llm.dart
+    // _effectiveApiKey 取用；明文 token 从不进入 REST 返回值（vault 铁律）。
+    if (r['ok'] == true) {
+      final stored = oauthTokenVault.storeFromParsed(
+        'grok',
+        <String, dynamic>{
+          'ok': true,
+          '_access': r['access_token'],
+          if (r['refresh_token'] is String) '_refresh': r['refresh_token'],
+          'token_type': r['token_type'] ?? 'Bearer',
+        },
+        <String, dynamic>{
+          'token_endpoint':
+              b['token_endpoint']?.toString() ?? kGrokTokenEndpointUsed,
+          'client_id': kGrokClientIdUsed,
+        },
+      );
+      final out = Map<String, dynamic>.from(r)
+        ..remove('access_token')
+        ..remove('refresh_token');
+      out['vault_bound'] = stored['stored'] == true;
+      out['token_plaintext_returned'] = false;
+      return _json(out, 200);
+    }
+    return _json(r, 422);
   }
+
+  /// Grok 设备码流程的落库 meta（与 GrokDeviceFlowService 默认端点一致）。
+  static const String kGrokTokenEndpointUsed =
+      'https://accounts.x.ai/oauth/token';
+  static const String kGrokClientIdUsed = 'agn-grok-device-flow';
 
   /// POST /api/account/vertex/jwt —— service account JWT 构造
   /// （RS256 签名边界如实标注：纯 Dart 无原生 RSA，签名需注入）。
@@ -388,6 +434,17 @@ class ApiV1431 {
     return _json(r);
   }
 
+
+  /// GET /api/account/<id>/usage —— 订阅账号 usage 余额查询
+  ///（v3 报告 7.3，第七十七批；对标 Operit CodexUsageClient）。
+  ///
+  /// <id> 为 provider 名（chatgpt / grok）或 vault 账号 id；Bearer 取自
+  /// 进程内存态 vault，token 失效如实报「请重新授权」，绝不伪造余额。
+  Future<Response> _accountUsageGet(Request req, String id) async {
+    final provider = id.trim().toLowerCase();
+    final r = await _accountUsage.fetchUsage(provider);
+    return _json(r, r['ok'] == true ? 200 : (r['status_code'] as int? ?? 400));
+  }
 
   // ---------------- A-5 SSH/SFTP 工作区 ----------------
 

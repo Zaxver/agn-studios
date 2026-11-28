@@ -7,6 +7,18 @@
 //   - 调后端 /api/v1432/oauth/token 换 token
 //   - token 明文不出现在日志与返回（只存 active 状态）
 //
+// v3 报告 7.3（第七十七批）：订阅登录完整链路——授权页三模式：
+//   - 通用 PKCE（既有手填流程，逐字保留零回归）
+//   - ChatGPT 订阅：一键授权 → POST /api/account/chatgpt/auth 拿
+//     authUrl+verifier → WebView 打开 → loopback 收 code → POST
+//     /api/account/chatgpt/exchange 换 token 落 vault
+//   - Grok 订阅：一键设备码 → POST /api/account/grok/device/start 拿
+//     user_code 大字展示 + 「打开验证页」→ POST /api/account/grok/device/poll
+//     阻塞轮询（后端 REST 阻塞到终态，前端只调一次）
+//   - 三模式下方账号管理区：GET /api/oauth/accounts 列已授权账号 +
+//     删除（POST /api/oauth/accounts/<id>/revoke）+ 检查余额
+//     （GET /api/account/<provider>/usage）
+//
 // DEV-04：浏览器 Agent 渲染与交互
 //   - WebView 真渲染网页
 //   - JS 注入（runJavaScript）
@@ -30,6 +42,11 @@ import '../widgets/top_toast.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:path_provider/path_provider.dart';
 import '../services/browser_screenshot.dart';
+// v3 报告 7.3（第七十七批）：订阅登录三模式 + 账号管理区。
+import '../services/oauth_account_models.dart';
+// Grok 验证页用系统浏览器通道打开（复用既有通道，不新增依赖）。
+import '../services/system_channel.dart' show SystemChannel;
+import '../l10n/app_strings.dart' show tr, trParams;
 
 // ================================================================
 // DEV-03 · OAuth 授权页
@@ -54,6 +71,25 @@ class _OAuthAuthorizeScreenState extends State<OAuthAuthorizeScreen> {
   String? _stateToken;
   String? _codeVerifier;
   WebViewController? _wvc;
+  // ---- v3 报告 7.3（第七十七批）：三模式 + 账号管理区 ----
+  OAuthFlowMode _mode = OAuthFlowMode.genericPkce;
+  // ChatGPT 一键授权会话（auth 端点返回的 verifier 前端本地保存）。
+  String? _chatgptVerifier;
+  // Grok 设备码会话（start 端点返回后本地保存，poll 只调一次）。
+  GrokDeviceSession? _grokSession;
+  bool _grokPolling = false;
+  // 账号管理区数据。
+  List<OauthAccountRow> _accounts = const <OauthAccountRow>[];
+  bool _accountsLoading = false;
+  // provider → usage 结果（行内展示）。
+  final Map<String, AccountUsageView> _usageViews = <String, AccountUsageView>{};
+
+  @override
+  void initState() {
+    super.initState();
+    // 进入页面即拉取已授权账号列表（后端不可达时如实显示空列表 + 可重试）。
+    _loadAccounts();
+  }
 
   String _generatePkceVerifier() {
     final random = Random.secure();
@@ -151,73 +187,512 @@ class _OAuthAuthorizeScreenState extends State<OAuthAuthorizeScreen> {
     }
   }
 
+  // ==================== v3 报告 7.3（第七十七批）：三模式业务 ====================
+
+  /// ChatGPT 一键授权：POST /api/account/chatgpt/auth 拿 authUrl + verifier
+  /// → WebView 打开授权页 → 拦截 loopback 回调收 code → exchange 换 token。
+  Future<void> _startChatGptAuth() async {
+    setState(() => _loading = true);
+    try {
+      final r = await widget.api.httpPost('/api/account/chatgpt/auth');
+      if (r['ok'] != true) {
+        if (mounted) {
+          TopToast.show(context, '授权请求构造失败: ${r['error'] ?? 'unknown'}', error: true);
+          setState(() => _loading = false);
+        }
+        return;
+      }
+      final url = r['url'].toString();
+      final verifier = r['verifier'].toString();
+      if (url.isEmpty || verifier.isEmpty) {
+        if (mounted) {
+          TopToast.show(context, '授权响应缺 url / verifier', error: true);
+          setState(() => _loading = false);
+        }
+        return;
+      }
+      _chatgptVerifier = verifier;
+      _wvc = WebViewController()
+        ..setJavaScriptMode(JavaScriptMode.unrestricted)
+        ..setNavigationDelegate(NavigationDelegate(
+          onNavigationRequest: (req) {
+            // 拦截 loopback 回调（127.0.0.1:1455/auth/callback）。
+            if (req.url.startsWith('http://127.0.0.1:')) {
+              final uri = Uri.parse(req.url);
+              final code = uri.queryParameters['code'];
+              if (code != null && code.isNotEmpty) {
+                setState(() => _authCode = code);
+                _exchangeChatGptCode(code);
+              } else {
+                final err = uri.queryParameters['error'] ?? 'no code';
+                if (mounted) {
+                  TopToast.show(context, '授权回调无 code: $err', error: true);
+                  setState(() => _loading = false);
+                }
+              }
+              return NavigationDecision.prevent;
+            }
+            return NavigationDecision.navigate;
+          },
+        ))
+        ..loadRequest(Uri.parse(url));
+      if (mounted) {
+        TopToast.show(context, '请在 WebView 中完成 ChatGPT 登录授权');
+      }
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, '请求失败: $e', error: true);
+        setState(() => _loading = false);
+      }
+    }
+  }
+
+  /// loopback 收到 code 后换 token（verifier 一起回传后端落 vault）。
+  Future<void> _exchangeChatGptCode(String code) async {
+    try {
+      final res = await widget.api.httpPost('/api/account/chatgpt/exchange', body: {
+        'code': code,
+        'verifier': _chatgptVerifier ?? '',
+      });
+      if (mounted) {
+        if (res['ok'] == true) {
+          TopToast.show(context, 'ChatGPT 授权成功！token 已存入后端');
+          setState(() => _loading = false);
+          _loadAccounts();
+        } else {
+          TopToast.show(context, 'Token 交换失败: ${res['error'] ?? res['code']}', error: true);
+          setState(() => _loading = false);
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, '请求失败: $e', error: true);
+        setState(() => _loading = false);
+      }
+    }
+  }
+
+  /// Grok 一键设备码授权：start 拿 user_code 展示 → poll 阻塞轮询
+  ///（后端 REST 阻塞到终态，前端只调一次，绝不 setInterval）。
+  Future<void> _startGrokDevice() async {
+    if (_grokPolling) return;
+    setState(() {
+      _grokPolling = true;
+      _loading = true;
+    });
+    try {
+      final start = await widget.api.httpPost('/api/account/grok/device/start');
+      final session = parseGrokStartResponse(start);
+      if (session == null) {
+        if (mounted) {
+          TopToast.show(context, '设备码申请失败: ${start['error'] ?? 'unknown'}', error: true);
+          setState(() {
+            _grokPolling = false;
+            _loading = false;
+          });
+        }
+        return;
+      }
+      setState(() => _grokSession = session);
+      // 后端阻塞轮询到终态（120 次上限 + slow_down 加倍在服务端）。
+      final poll = await widget.api.httpPost(
+        '/api/account/grok/device/poll',
+        body: {'device_code': session.deviceCode},
+      );
+      if (mounted) {
+        setState(() => _grokPolling = false);
+        if (poll['ok'] == true) {
+          TopToast.show(context, 'Grok 授权成功！token 已存入后端');
+          setState(() => _loading = false);
+          _loadAccounts();
+        } else {
+          TopToast.show(context,
+              'Grok 授权未完成（${poll['status'] ?? poll['error'] ?? 'unknown'}）',
+              error: true);
+          setState(() => _loading = false);
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, '请求失败: $e', error: true);
+        setState(() {
+          _grokPolling = false;
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  /// Grok「打开验证页」：设备码流程没有 WebView 登录页可内嵌时，用
+  /// 系统浏览器打开 verification_uri（复用既有 SystemChannel 通道；
+  /// 通道不可用环境如实提示手动复制）。
+  Future<void> _openGrokVerification() async {
+    final uri = _grokSession?.verificationUri ?? '';
+    if (uri.isEmpty) return;
+    final r = await SystemChannel.bridge('open_url', {'url': uri});
+    if (!mounted) return;
+    if (r['success'] != true) {
+      TopToast.show(context, '验证页打开失败，请手动访问：$uri', error: true);
+    }
+  }
+
+  // ==================== 账号管理区 ====================
+
+  /// GET /api/oauth/accounts 拉取已授权账号列表（vault 条目经
+  /// 后端 /api/v1432/oauth/status 不可用时也保留本端点直调）。
+  Future<void> _loadAccounts() async {
+    setState(() => _accountsLoading = true);
+    try {
+      final r = await widget.api.httpRaw('GET', '/api/oauth/accounts');
+      if (r is Map<String, dynamic>) {
+        setState(() {
+          _accounts = parseAccountList(r);
+          _accountsLoading = false;
+        });
+      } else {
+        if (mounted) setState(() => _accountsLoading = false);
+      }
+    } catch (_) {
+      if (mounted) setState(() => _accountsLoading = false);
+    }
+  }
+
+  /// 删除账号：POST /api/oauth/accounts/<id>/revoke。
+  Future<void> _revokeAccount(OauthAccountRow row) async {
+    try {
+      await widget.api.httpPost(revokePathOf(row.id));
+      if (mounted) {
+        TopToast.show(context, '已删除账号 ${row.id}');
+        _loadAccounts();
+      }
+    } catch (e) {
+      if (mounted) TopToast.show(context, '删除失败: $e', error: true);
+    }
+  }
+
+  /// 检查余额：GET /api/account/<provider>/usage（401 如实引导重新授权）。
+  Future<void> _checkUsage(OauthAccountRow row) async {
+    try {
+      final r = await widget.api.httpRaw('GET', usagePathOf(row.provider));
+      if (r is Map<String, dynamic>) {
+        setState(() => _usageViews[row.provider] = parseUsageResponse(r));
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _usageViews[row.provider] = AccountUsageView(
+          ok: false,
+          provider: row.provider,
+          error: e.toString(),
+        ));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('OAuth 授权')),
       body: Column(children: [
+        // ---- v3 报告 7.3（第七十七批）：三模式切换 ----
         Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(children: [
-            TextField(
-              controller: _authUrlCtrl,
-              decoration: const InputDecoration(
-                labelText: '授权 URL (authorization endpoint)',
-                hintText: 'https://provider.com/oauth/authorize',
-              ),
-            ),
-            const SizedBox(height: 8),
-            Row(children: [
-              Expanded(child: TextField(
-                controller: _redirectUriCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Redirect URI',
-                  hintText: 'agn://oauth/callback',
-                ),
-              )),
-            ]),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _tokenEndpointCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Token Endpoint',
-                hintText: 'https://provider.com/oauth/token',
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _clientIdCtrl,
-              decoration: const InputDecoration(labelText: 'Client ID'),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _clientSecretCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Client Secret (可选)',
-              ),
-              obscureText: true,
-            ),
-            const SizedBox(height: 12),
-            ElevatedButton.icon(
-              onPressed: _loading ? null : _startAuth,
-              icon: const Icon(Icons.login),
-              label: Text(_loading ? '等待授权回调…' : '开始授权'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Brand.primary,
-                foregroundColor: Colors.white,
-              ),
-            ),
-            if (_authCode != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text('授权码已获取（不显示明文）',
-                    style: TextStyle(fontSize: 11, color: AppC.okStrong)),
-              ),
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+          child: SegmentedButton<String>(
+            // tr() 非编译期常量：segments 去掉 const（label 动态取词）。
+            segments: [
+              ButtonSegment(
+                  value: 'generic',
+                  label: Text(tr('通用 PKCE'), style: const TextStyle(fontSize: 11))),
+              ButtonSegment(
+                  value: 'chatgpt',
+                  label: Text(tr('ChatGPT 订阅'), style: const TextStyle(fontSize: 11))),
+              ButtonSegment(
+                  value: 'grok',
+                  label: Text(tr('Grok 订阅'), style: const TextStyle(fontSize: 11))),
+            ],
+            selected: {segmentOfMode(_mode)},
+            onSelectionChanged: (s) {
+              if (s.isEmpty) return;
+              setState(() => _mode = modeFromSegment(s.first));
+            },
+            style: const ButtonStyle(visualDensity: VisualDensity.compact),
+          ),
+        ),
+        Expanded(
+          child: ListView(children: [
+            if (_mode == OAuthFlowMode.genericPkce) _buildGenericPkcePanel(),
+            if (_mode == OAuthFlowMode.chatgpt) _buildChatGptPanel(),
+            if (_mode == OAuthFlowMode.grok) _buildGrokPanel(),
+            _buildAccountsPanel(),
           ]),
         ),
-        if (_wvc != null)
-          Expanded(child: WebViewWidget(controller: _wvc!)),
       ]),
+    );
+  }
+
+  /// 通用 PKCE 面板（既有手填流程，逐字保留零回归）。
+  Widget _buildGenericPkcePanel() {
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(children: [
+        TextField(
+          controller: _authUrlCtrl,
+          decoration: const InputDecoration(
+            labelText: '授权 URL (authorization endpoint)',
+            hintText: 'https://provider.com/oauth/authorize',
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(children: [
+          Expanded(child: TextField(
+            controller: _redirectUriCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Redirect URI',
+              hintText: 'agn://oauth/callback',
+            ),
+          )),
+        ]),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _tokenEndpointCtrl,
+          decoration: const InputDecoration(
+            labelText: 'Token Endpoint',
+            hintText: 'https://provider.com/oauth/token',
+          ),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _clientIdCtrl,
+          decoration: const InputDecoration(labelText: 'Client ID'),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _clientSecretCtrl,
+          decoration: const InputDecoration(
+            labelText: 'Client Secret (可选)',
+          ),
+          obscureText: true,
+        ),
+        const SizedBox(height: 12),
+        ElevatedButton.icon(
+          onPressed: _loading ? null : _startAuth,
+          icon: const Icon(Icons.login),
+          label: Text(_loading ? tr('等待授权回调…') : tr('开始授权')),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: Brand.primary,
+            foregroundColor: Colors.white,
+          ),
+        ),
+        if (_authCode != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text('授权码已获取（不显示明文）',
+                style: TextStyle(fontSize: 11, color: AppC.okStrong)),
+          ),
+        if (_wvc != null)
+          SizedBox(
+            height: 320,
+            child: WebViewWidget(controller: _wvc!)),
+      ]),
+    );
+  }
+
+  /// ChatGPT 订阅面板：一键授权 → WebView 授权页。
+  Widget _buildChatGptPanel() {
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(children: [
+        Text(tr('ChatGPT 订阅授权（PKCE + loopback 回调）'),
+            style: TextStyle(fontSize: 13, color: AppC.fg2)),
+        const SizedBox(height: 8),
+        ElevatedButton.icon(
+          onPressed: _loading ? null : _startChatGptAuth,
+          icon: const Icon(Icons.login),
+          label: Text(_loading ? '等待授权回调…' : '开始授权'),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: Brand.primary,
+            foregroundColor: Colors.white,
+          ),
+        ),
+        if (_wvc != null)
+          SizedBox(
+            height: 320,
+            child: WebViewWidget(controller: _wvc!)),
+      ]),
+    );
+  }
+
+  /// Grok 订阅面板：设备码授权（user_code 大字展示 + 打开验证页 +
+  /// 后端阻塞轮询，前端只调一次）。
+  Widget _buildGrokPanel() {
+    final session = _grokSession;
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(children: [
+        Text(tr('Grok 设备码授权（RFC 8628）'),
+            style: TextStyle(fontSize: 13, color: AppC.fg2)),
+        const SizedBox(height: 8),
+        ElevatedButton.icon(
+          onPressed: _grokPolling ? null : _startGrokDevice,
+          icon: const Icon(Icons.devices),
+          label: Text(_grokPolling ? tr('轮询授权状态中…') : tr('开始设备码授权')),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: Brand.primary,
+            foregroundColor: Colors.white,
+          ),
+        ),
+        if (session != null) ...[
+          const SizedBox(height: 16),
+          Text(tr('用户码'), style: TextStyle(fontSize: 12, color: AppC.fg3)),
+          const SizedBox(height: 4),
+          Text(
+            grokUserCodeDisplay(session.userCode),
+            style: TextStyle(
+              fontSize: 32,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 2,
+              color: AppC.fg2,
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (session.verificationUri.isNotEmpty)
+            OutlinedButton.icon(
+              onPressed: _openGrokVerification,
+              icon: const Icon(Icons.open_in_new, size: 16),
+              label: Text(tr('打开验证页')),
+            ),
+          const SizedBox(height: 8),
+          Text(
+            _grokPolling ? tr('正在等待授权完成（后端阻塞轮询）…') : tr('授权完成或超时后此处更新'),
+            style: TextStyle(fontSize: 11, color: AppC.fg3),
+          ),
+        ],
+      ]),
+    );
+  }
+
+  /// 账号管理区（三模式下方共用）：已授权账号列表 + 删除 + 检查余额。
+  Widget _buildAccountsPanel() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(
+            child: Text(tr('已授权账号'),
+                style: TextStyle(fontSize: 13, color: AppC.fg2)),
+          ),
+          TextButton.icon(
+            onPressed: _accountsLoading ? null : _loadAccounts,
+            icon: const Icon(Icons.refresh, size: 14),
+            label: Text(tr('刷新')),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+          ),
+        ]),
+        if (_accountsLoading)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 12),
+            child: Center(child: SizedBox(
+              width: 18, height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2))),
+          )
+        else if (_accounts.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Text(tr('暂无已授权账号'),
+                style: TextStyle(fontSize: 12, color: AppC.fg3)),
+          )
+        else
+          for (final row in _accounts)
+            _buildAccountRow(row),
+      ]),
+    );
+  }
+
+  Widget _buildAccountRow(OauthAccountRow row) {
+    final usage = _usageViews[row.provider];
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: AppC.card2,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(row.provider,
+                    style: const TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 2),
+                Text(
+                  trParams('创建时间 {p0} · {p1}', {'p0': formatCreatedAt(row.createdAtMs), 'p1': row.status}),
+                  style: TextStyle(fontSize: 11, color: AppC.fg3),
+                ),
+              ],
+            ),
+          ),
+          _statusBadge(row.status),
+        ]),
+        if (usage != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              usage.ok
+                  ? trParams('邮箱 {p0} · 计划 {p1}', {'p0': usage.email ?? '-', 'p1': usage.plan ?? '-'})
+                  : usage.error ?? '查询失败',
+              style: TextStyle(
+                fontSize: 11,
+                color: usage.ok ? AppC.okStrong : AppC.fg3,
+              ),
+            ),
+          ),
+        const SizedBox(height: 6),
+        Row(children: [
+          OutlinedButton(
+            onPressed: () => _checkUsage(row),
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              textStyle: const TextStyle(fontSize: 11),
+            ),
+            child: Text(tr('检查余额')),
+          ),
+          const SizedBox(width: 8),
+          OutlinedButton(
+            onPressed: () => _revokeAccount(row),
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              textStyle: const TextStyle(fontSize: 11),
+            ),
+            child: Text(tr('删除')),
+          ),
+        ]),
+      ]),
+    );
+  }
+
+  Widget _statusBadge(String status) {
+    final tone = statusBadgeTone(status);
+    final color = switch (tone) {
+      0 => AppC.okStrong,
+      1 => const Color(0xFFE0A030),
+      2 => AppC.fg3,
+      _ => Brand.primary,
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.15),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(status,
+          style: TextStyle(fontSize: 10, color: color)),
     );
   }
 }
