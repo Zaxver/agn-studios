@@ -30,6 +30,9 @@ import '../services/bridge_dispatch.dart' show BridgeDispatcher;
 import '../services/device_tool_router.dart' show DeviceToolExecutor;
 import '../services/system_channel.dart';
 import '../services/message_queue.dart';
+// v4 审计批（第 96 批）：会话元数据 UI（置顶/收藏/锁定/文件夹/归档 +
+// 侧栏筛选/搜索/排序纯函数）。
+import '../services/conv_meta_ui.dart';
 import '../services/a11y_keeper.dart';
 import 'settings_screen.dart';
 import 'gateway_screen.dart';
@@ -80,6 +83,16 @@ class MainScreen extends StatefulWidget {
 
 class _MainScreenState extends State<MainScreen> {
   List<Conversation> _conversations = [];
+  /// v4 第 96 批：置顶会话 id 集（本地偏好 agn_shell_pinned_convs.json）。
+  Set<String> _pinnedIds = {};
+  /// v4 第 96 批：侧栏筛选档位 + 文件夹下拉 + 搜索框状态。
+  String _drawerFilter = ConvMetaUi.filterAll;
+  String _drawerFolder = '';
+  final TextEditingController _drawerSearchCtrl = TextEditingController();
+  String _drawerQuery = '';
+  /// v4 第 96 批：筛选状态本地持久化键（agn_shell_settings.json 独立
+  /// 偏好文件 agn_shell_drawer_pref.json，模式对齐草稿/置顶文件）。
+  static const _drawerPrefFileName = 'agn_shell_drawer_pref.json';
   String? _currentConvId;
   Conversation? _currentConv;
   String? _selectedModel;
@@ -521,6 +534,14 @@ class _MainScreenState extends State<MainScreen> {
       widget.api.saveDraft(_inputCtrl.text);
     });
     _initData();
+    // v4 第 96 批：置顶集 + 侧栏筛选偏好恢复（本地文件，失败静默保持默认）。
+    _loadPinnedAndPrefs();
+    _drawerSearchCtrl.addListener(() {
+      // 本地过滤，不打后端；setState 重建侧栏列表。
+      if (_drawerQuery != _drawerSearchCtrl.text) {
+        setState(() => _drawerQuery = _drawerSearchCtrl.text);
+      }
+    });
     // v3 审计报告 7.7（第七十五批）：A11yKeeper 常驻看守启动
     //（App 启动时检查一次 + 2 秒 tick 断连自愈）。
     _startA11yKeeper();
@@ -625,6 +646,160 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
+  /// v4 第 96 批：置顶集 + 侧栏筛选偏好加载（本地文件）。
+  Future<void> _loadPinnedAndPrefs() async {
+    try {
+      _pinnedIds = await PinnedConvs.load();
+      final f = await _drawerPrefFile();
+      if (f != null && f.existsSync()) {
+        final j = jsonDecode(f.readAsStringSync());
+        if (j is Map) {
+          final filter = j['filter']?.toString() ?? '';
+          if (filter == ConvMetaUi.filterAll ||
+              filter == ConvMetaUi.filterFavorite ||
+              filter == ConvMetaUi.filterArchived) {
+            _drawerFilter = filter;
+          }
+          _drawerFolder = j['folder']?.toString() ?? '';
+        }
+      }
+      if (mounted) setState(() {});
+    } catch (_) {}
+  }
+
+  /// v4 第 96 批：侧栏筛选偏好持久化（尽力写入，失败静默）。
+  Future<void> _persistDrawerPrefs() async {
+    try {
+      final f = await _drawerPrefFile();
+      await f?.writeAsString(jsonEncode({
+        'filter': _drawerFilter,
+        'folder': _drawerFolder,
+      }));
+    } catch (_) {}
+  }
+
+  Future<File?> _drawerPrefFile() async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      return File('${dir.path}/$_drawerPrefFileName');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// v4 第 96 批：长按菜单元数据动作——PATCH meta 后本地乐观更新
+  ///（extras_screen _toggleMeta 同款模式：失败回滚）。
+  Future<void> _patchConvMeta(Conversation c, Map<String, dynamic> patch) async {
+    final idx = _conversations.indexOf(c);
+    if (idx < 0) return;
+    final before = _conversations[idx];
+    setState(() {
+      _conversations[idx] = c.copyWith(
+        folder: patch.containsKey('folder') ? patch['folder']?.toString() : null,
+        favorite: patch['favorite'] is bool ? patch['favorite'] as bool : null,
+        locked: patch['locked'] is bool ? patch['locked'] as bool : null,
+      );
+    });
+    try {
+      await widget.api.updateConversationMeta(c.id, patch);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _conversations[idx] = before);
+      _snack(trParams('操作失败: {p0}', {'p0': e}));
+    }
+  }
+
+  /// v4 第 96 批：置顶切换（本地集 + 本地文件，不走服务端）。
+  Future<void> _togglePin(Conversation c) async {
+    final next = Set<String>.from(_pinnedIds);
+    if (next.contains(c.id)) {
+      next.remove(c.id);
+    } else {
+      next.add(c.id);
+    }
+    setState(() => _pinnedIds = next);
+    await PinnedConvs.save(next);
+  }
+
+  /// v4 第 96 批：移入文件夹对话框——现有文件夹选择 + 新建输入。
+  Future<void> _pickFolder(Conversation c) async {
+    final folders = ConvMetaUi.knownFolders(
+        _conversations.map((e) => _convMetaMap(e)).toList());
+    final ctrl = TextEditingController();
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDg) => AlertDialog(
+          backgroundColor: AppC.card,
+          title: Text(tr('移入文件夹'), style: const TextStyle(fontSize: 15)),
+          content: SizedBox(
+            width: 320,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: ctrl,
+                  autofocus: true,
+                  decoration: InputDecoration(
+                    labelText: tr('新建文件夹'),
+                    isDense: true,
+                  ),
+                ),
+                if (folders.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(tr('或选择现有文件夹'),
+                        style: TextStyle(fontSize: 12, color: Colors.grey[500])),
+                  ),
+                  const SizedBox(height: 4),
+                  ...folders.map((f) => ListTile(
+                        dense: true,
+                        visualDensity: VisualDensity.compact,
+                        leading: Icon(Icons.folder_outlined,
+                            size: 16, color: AppC.fg),
+                        title: Text(f,
+                            style:
+                                TextStyle(fontSize: 13, color: AppC.fg)),
+                        onTap: () => Navigator.pop(ctx, f),
+                      )),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(tr('取消'))),
+            TextButton(
+                onPressed: () {
+                  final f = ctrl.text.trim();
+                  if (f.isEmpty) return;
+                  Navigator.pop(ctx, f);
+                },
+                child: Text(tr('确定'))),
+          ],
+        ),
+      ),
+    );
+    if (choice == null) return;
+    // 空 folder 输入 = 移出所有文件夹（取消分类）。确定按钮已拦空串。
+    await _patchConvMeta(c, {'folder': choice});
+    if (mounted) _snack(trParams('已移入「{p0}」', {'p0': choice}));
+  }
+
+  /// v4 第 96 批：Conversation → 纯函数层 Map 视图（复用 ConvMetaUi）。
+  Map<String, dynamic> _convMetaMap(Conversation c) => <String, dynamic>{
+        'id': c.id,
+        'title': c.title,
+        'group': c.group,
+        'createdAt': c.createdAt,
+        'updatedAt': c.updatedAt,
+        'folder': c.folder,
+        'favorite': c.favorite,
+        'locked': c.locked,
+      };
+
   /// v1.4.30 §4.2-21：把后端下发的渲染配置喂给 `RenderConfig.fromMap`
   ///（7 个键与后端 `defaultRenderConfig()` 一致），真正作用到消息正文渲染。
   /// 后端未就绪 / 网络失败一律静默保持默认，绝不阻塞首帧或让应用打不开（G4）。
@@ -656,6 +831,7 @@ class _MainScreenState extends State<MainScreen> {
     _extTriggerSub?.call();
     _openConvSub?.call();
     _inputCtrl.dispose();
+    _drawerSearchCtrl.dispose(); // v4 第 96 批
     _scrollCtrl.dispose();
     // 先取消订阅再关连接：close 触发的 onDone 回调若在 defunct element
     // 上 setState 会炸断言（unmount 窗口 mounted 仍为 true）
@@ -4814,32 +4990,204 @@ for (final p in widget.api.personas)
                 ),
               ),
             ),
+            // —— v4 第 96 批（13-H #11）：侧栏会话搜索（本地过滤标题，
+            // 实时刷新，不打后端）+ 筛选栏（全部/收藏/归档 + 文件夹下拉）——
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+              child: TextField(
+                controller: _drawerSearchCtrl,
+                style: TextStyle(fontSize: 13, color: Colors.grey[300]),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: tr('搜索会话'),
+                  hintStyle: TextStyle(fontSize: 12, color: Colors.grey[600]),
+                  prefixIcon: Icon(Icons.search,
+                      size: 16, color: Colors.grey[600]),
+                  suffixIcon: _drawerQuery.isEmpty
+                      ? null
+                      : IconButton(
+                          icon: Icon(Icons.close,
+                              size: 16, color: Colors.grey[600]),
+                          onPressed: () {
+                            _drawerSearchCtrl.clear();
+                          },
+                        ),
+                  contentPadding:
+                      const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+                  enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(color: Color(0xFF2A2A2A))),
+                  focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide:
+                          const BorderSide(color: Color(0xFF2A2A2A))),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SegmentedButton<String>(
+                      segments: [
+                        ButtonSegment(
+                            value: ConvMetaUi.filterAll,
+                            label: Text(tr('全部'),
+                                style: const TextStyle(fontSize: 11))),
+                        ButtonSegment(
+                            value: ConvMetaUi.filterFavorite,
+                            icon: const Icon(Icons.star,
+                                size: 12, color: Color(0xFFF5C518)),
+                            label: Text(tr('收藏'),
+                                style: const TextStyle(fontSize: 11))),
+                        ButtonSegment(
+                            value: ConvMetaUi.filterArchived,
+                            label: Text(tr('归档'),
+                                style: const TextStyle(fontSize: 11))),
+                      ],
+                      selected: {_drawerFilter},
+                      showSelectedIcon: false,
+                      onSelectionChanged: (s) {
+                        setState(() => _drawerFilter = s.first);
+                        _persistDrawerPrefs();
+                      },
+                      style: SegmentedButton.styleFrom(
+                        selectedBackgroundColor: AppC.sheet2,
+                        backgroundColor: const Color(0xFF202020),
+                        foregroundColor: Colors.grey[500],
+                        selectedForegroundColor: Colors.white,
+                        padding:
+                            const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            // —— 文件夹下拉（v4 第 96 批：本地聚合现有文件夹）——
+            Builder(builder: (_) {
+              final folders = ConvMetaUi.knownFolders(
+                  _conversations.map(_convMetaMap).toList());
+              // 归档档下文件夹过滤意义有限（归档会话仍保留文件夹标记），
+              // 但保持一致行为：下拉始终可用。
+              if (folders.isEmpty) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 2),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    isExpanded: true,
+                    isDense: true,
+                    value: _drawerFolder.isNotEmpty &&
+                            folders.contains(_drawerFolder)
+                        ? _drawerFolder
+                        : null,
+                    hint: Text(tr('全部文件夹'),
+                        style: TextStyle(fontSize: 12, color: Colors.grey[500])),
+                    dropdownColor: AppC.sheet,
+                    items: [
+                      DropdownMenuItem(
+                        value: '',
+                        child: Text(tr('全部文件夹'),
+                            style:
+                                TextStyle(fontSize: 12, color: Colors.grey[300])),
+                      ),
+                      ...folders.map((f) => DropdownMenuItem(
+                            value: f,
+                            child: Text(f,
+                                style: TextStyle(
+                                    fontSize: 12, color: Colors.grey[300])),
+                          )),
+                    ],
+                    onChanged: (v) {
+                      setState(() => _drawerFolder = v ?? '');
+                      _persistDrawerPrefs();
+                    },
+                  ),
+                ),
+              );
+            }),
             Expanded(
-              child: _conversations.isEmpty
-                ? Center(child: Text(tr('没有对话记录'),
-                    style: TextStyle(color: Colors.grey[600], fontSize: 13)))
-                : ListView.builder(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    itemCount: _conversations.length,
-                    itemBuilder: (ctx, i) {
-                      final c = _conversations[i];
-                      // v1.4.0：归档会话不在侧滑栏显示（长按可归档）
-                      if (c.group == '归档') return const SizedBox.shrink();
-                      final isActive = c.id == _currentConvId;
-                      final isNew = widget.api.isNewConversation(c);
-                      return GestureDetector(
-                        // v1.4.2：长按菜单跟手——onLongPressStart 带手指坐标
-                        // （ListTile 无此参数，包 GestureDetector）
-                        onLongPressStart: (d) =>
-                            _showConvMenu(c, d.globalPosition),
-                        child: ListTile(
+              // v4 第 96 批：排序（置顶优先）+ 过滤（档位/文件夹/关键词）
+              // 全部走 ConvMetaUi 纯函数；空态区分「无会话」与「筛选无结果」。
+              child: Builder(builder: (_) {
+                if (_conversations.isEmpty) {
+                  return Center(
+                      child: Text(tr('没有对话记录'),
+                          style:
+                              TextStyle(color: Colors.grey[600], fontSize: 13)));
+                }
+                final maps =
+                    _conversations.map(_convMetaMap).toList();
+                final visible = ConvMetaUi.filterDrawerConvs(maps,
+                    filter: _drawerFilter,
+                    folder: _drawerFolder,
+                    query: _drawerQuery);
+                if (visible.isEmpty) {
+                  return Center(
+                      child: Text(tr('没有符合条件的会话'),
+                          style:
+                              TextStyle(color: Colors.grey[600], fontSize: 13)));
+                }
+                visible.sort((a, b) => ConvMetaUi.compareDrawerConvs(a, b,
+                    pinnedIds: _pinnedIds));
+                // 过滤/排序在 Map 视图上完成后，映射回原 Conversation 对象
+                // （保持引用一致，长按菜单 indexOf 不失效）。
+                final idToConv = {
+                  for (final c in _conversations) c.id: c,
+                };
+                final ordered = [
+                  for (final m in visible) idToConv[m['id']?.toString() ?? ''],
+                ].whereType<Conversation>().toList();
+                return ListView.builder(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  itemCount: ordered.length,
+                  itemBuilder: (ctx, i) {
+                    final c = ordered[i];
+                    final isActive = c.id == _currentConvId;
+                    final isNew = widget.api.isNewConversation(c);
+                    final pinned = _pinnedIds.contains(c.id);
+                    return GestureDetector(
+                      // v1.4.2：长按菜单跟手——onLongPressStart 带手指坐标
+                      // （ListTile 无此参数，包 GestureDetector）
+                      onLongPressStart: (d) =>
+                          _showConvMenu(c, d.globalPosition),
+                      child: ListTile(
                         dense: true,
                         selected: isActive,
                         selectedTileColor: AppC.sheet2,
-                        leading: Icon(
-                          isNew ? Icons.chat_outlined : Icons.chat_bubble,
-                          size: 16,
-                          color: isActive ? Brand.primary : Colors.grey[600],
+                        // v4 第 96 批：收藏星标 + 置顶图钉角标（Stack 定位，
+                        // 不改 ListTile 结构）。
+                        leading: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            Icon(
+                              isNew
+                                  ? Icons.chat_outlined
+                                  : Icons.chat_bubble,
+                              size: 16,
+                              color: isActive
+                                  ? Brand.primary
+                                  : Colors.grey[600],
+                            ),
+                            // 右下角微偏移，两角标错开：星标右下、图钉左上。
+                            if (c.favorite)
+                              const Positioned(
+                                right: -4,
+                                bottom: -4,
+                                child: Icon(Icons.star,
+                                    size: 10, color: Color(0xFFF5C518)),
+                              ),
+                            if (pinned)
+                              Positioned(
+                                left: -4,
+                                top: -4,
+                                child: Icon(Icons.push_pin,
+                                    size: 10,
+                                    color: Colors.grey[400]),
+                              ),
+                          ],
                         ),
                         title: Text(c.title, maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -4848,10 +5196,11 @@ for (final p in widget.api.personas)
                           _selectConv(c.id);
                           Navigator.pop(context);
                         },
-                        ),
-                      );
-                    },
-                  ),
+                      ),
+                    );
+                  },
+                );
+              }),
             ),
             // —— 底部：记忆库 / 调试器条状按钮（移到设置上方）——
             Divider(color: Colors.grey[900], height: 1),
@@ -5035,6 +5384,10 @@ for (final p in widget.api.personas)
   /// 按屏幕边界夹紧防止溢出。
   void _showConvMenu(Conversation c, Offset pressPos) {
     final size = MediaQuery.of(context).size;
+    // v4 第 96 批：锁定会话菜单切换态文案。
+    final isPinned = _pinnedIds.contains(c.id);
+    final isFav = c.favorite;
+    final isLocked = c.locked;
     // 菜单约 200×150，显示在手指左上方偏移一点；贴边时翻转到另一侧
     final dx = pressPos.dx > size.width - 230 ? pressPos.dx - 210 : pressPos.dx;
     final dy = pressPos.dy > size.height - 190 ? pressPos.dy - 170 : pressPos.dy;
@@ -5043,6 +5396,47 @@ for (final p in widget.api.personas)
       position: RelativeRect.fromLTRB(dx, dy, 8, 8),
       color: AppC.sheet,
       items: [
+        // v4 第 96 批（13-H #4/#5）：置顶/收藏/锁定/文件夹（追加，
+        // 不破坏既有项；归档已有）。删除仍排最后（危险区）。
+        PopupMenuItem(
+            value: 'pin',
+            height: 42,
+            child: Row(children: [
+              Icon(isPinned ? Icons.push_pin : Icons.push_pin_outlined,
+                  size: 16, color: AppC.fg),
+              const SizedBox(width: 10),
+              Text(isPinned ? tr('取消置顶') : tr('置顶'),
+                  style: TextStyle(fontSize: 13, color: AppC.fg)),
+            ])),
+        PopupMenuItem(
+            value: 'favorite',
+            height: 42,
+            child: Row(children: [
+              Icon(isFav ? Icons.star : Icons.star_border,
+                  size: 16, color: AppC.fg),
+              const SizedBox(width: 10),
+              Text(isFav ? tr('取消收藏') : tr('收藏'),
+                  style: TextStyle(fontSize: 13, color: AppC.fg)),
+            ])),
+        PopupMenuItem(
+            value: 'lock',
+            height: 42,
+            child: Row(children: [
+              Icon(isLocked ? Icons.lock : Icons.lock_open,
+                  size: 16, color: AppC.fg),
+              const SizedBox(width: 10),
+              Text(isLocked ? tr('解锁') : tr('锁定'),
+                  style: TextStyle(fontSize: 13, color: AppC.fg)),
+            ])),
+        PopupMenuItem(
+            value: 'folder',
+            height: 42,
+            child: Row(children: [
+              Icon(Icons.folder_outlined, size: 16, color: AppC.fg),
+              const SizedBox(width: 10),
+              Text(tr('移入文件夹'),
+                  style: TextStyle(fontSize: 13, color: AppC.fg)),
+            ])),
         PopupMenuItem(
             value: 'archive',
             height: 42,
@@ -5081,6 +5475,27 @@ for (final p in widget.api.personas)
     ).then((action) async {
       if (!mounted || action == null) return;
       switch (action) {
+        case 'pin':
+          await _togglePin(c);
+          if (mounted) {
+            _snack(_pinnedIds.contains(c.id) ? tr('已置顶') : tr('已取消置顶'));
+          }
+          break;
+        case 'favorite':
+          await _patchConvMeta(c, {'favorite': !isFav});
+          if (mounted) {
+            _snack(!isFav ? tr('已收藏') : tr('已取消收藏'));
+          }
+          break;
+        case 'lock':
+          await _patchConvMeta(c, {'locked': !isLocked});
+          if (mounted) {
+            _snack(!isLocked ? tr('已锁定') : tr('已解锁'));
+          }
+          break;
+        case 'folder':
+          await _pickFolder(c);
+          break;
         case 'archive':
           await widget.api.updateGroup(c.id, '归档');
           if (!mounted) return;
@@ -5125,6 +5540,11 @@ for (final p in widget.api.personas)
           }
           break;
         case 'delete':
+          // v4 第 96 批：锁定会话删除拦截（meta.locked → 拒绝删除/清空）。
+          if (ConvMetaUi.shouldBlockDeletion(_convMetaMap(c))) {
+            _snack(tr('已锁定，请先解锁再删除'));
+            break;
+          }
           final ok = await showDialog<bool>(
             context: context,
             builder: (ctx) => AlertDialog(
