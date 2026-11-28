@@ -14,6 +14,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:agn_server/skill_importer.dart' show kDefaultGithubMirror;
 import '../models/agn_models.dart';
 import '../services/agn_api.dart';
 import '../services/brand.dart';
@@ -2918,7 +2919,82 @@ class _SkillsPageState extends State<_SkillsPage>
     );
   }
 
-  Widget _buildSkillsTab() {
+  /// v4 R2（第九十五批）：GitHub 拉取镜像设置卡片。
+/// 读取 config['github_mirror']（缺省 gh-proxy；空串 = 直连）；
+/// 点击弹编辑对话框，保存走既有 patchConfig 通道（PATCH /api/config）。
+/// 直连失败自动镜像重试在 agn-server defaultGithubHttpGet（拉取执行方）。
+Widget _buildGithubMirrorCard() {
+  final raw = widget.api.configSnapshot['github_mirror'];
+  final mirror = raw is String ? raw : kDefaultGithubMirror;
+  final isDirect = mirror.trim().isEmpty;
+  return Card(
+    color: AppC.card2,
+    margin: const EdgeInsets.only(bottom: 10),
+    child: ListTile(
+      leading: Icon(
+          isDirect ? Icons.cloud_off_outlined : Icons.alt_route_outlined,
+          size: 20,
+          color: isDirect ? AppC.fg3 : Brand.primary),
+      title: Text(tr('GitHub 拉取镜像'),
+          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: AppC.fg)),
+      subtitle: Text(
+          isDirect
+              ? tr('未配置：直连 GitHub（失败不重试）')
+              : trParams('直连失败自动切换：{p0}', {'p0': mirror}),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 11.5, color: AppC.fg3)),
+      trailing: Text(tr('修改'),
+          style: TextStyle(fontSize: 12, color: Brand.primary)),
+      onTap: () => _showGithubMirrorDialog(mirror),
+    ),
+  );
+}
+/// v4 R2：GitHub 镜像编辑对话框——输入框（默认占位 gh-proxy）+ 清空 = 直连。
+Future<void> _showGithubMirrorDialog(String current) async {
+  final ctrl = TextEditingController(text: current);
+  final v = await showDialog<String>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: AppC.sheet,
+      title: Text(tr('GitHub 拉取镜像'), style: const TextStyle(fontSize: 15)),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        TextField(
+          controller: ctrl,
+          keyboardType: TextInputType.url,
+          style: TextStyle(fontSize: 13, color: AppC.fg),
+          decoration: InputDecoration(
+            hintText: 'https://gh-proxy.com/',
+            hintStyle: TextStyle(fontSize: 12, color: AppC.fg3),
+            labelText: tr('镜像前缀（留空 = 直连）'),
+            isDense: true,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+            tr('从 GitHub 导入技能时，直连失败会自动用此镜像重试一次。留空 = 直连，失败不重试。'),
+            style: TextStyle(fontSize: 11, color: AppC.fg3)),
+      ]),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(ctx), child: Text(tr('取消'))),
+        TextButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: Text(tr('保存'))),
+      ],
+    ),
+  );
+  if (v == null || !mounted) return;
+  final ok = await widget.api.patchConfig({'github_mirror': v});
+  if (!mounted) return;
+  if (ok) {
+    setState(() {});
+    TopToast.show(context, v.isEmpty ? tr('已切换为直连') : tr('镜像已保存'));
+  } else {
+    TopToast.show(context, tr('设置保存失败：后端未连接或写入失败'), error: true);
+  }
+}
+Widget _buildSkillsTab() {
     final skills = _skills!;
     if (skills.isEmpty) {
       return Center(
@@ -2932,6 +3008,8 @@ class _SkillsPageState extends State<_SkillsPage>
             const SizedBox(height: 4),
             Text(tr('点右下角 + 从仓库、本地文件或 URL 加载'),
                 style: TextStyle(fontSize: 11.5, color: AppC.fg3)),
+            const SizedBox(height: 14),
+            _buildGithubMirrorCard(),
           ],
         ),
       );
@@ -2940,6 +3018,8 @@ class _SkillsPageState extends State<_SkillsPage>
       padding: const EdgeInsets.all(16),
       children: [
         _secNote(tr('技能 = 提示词包。加载后默认关闭；开启后正文注入每轮对话的系统提示词。仅注入技能正文，不注入任何角色自述。')),
+        const SizedBox(height: 4),
+        _buildGithubMirrorCard(),
         const SizedBox(height: 4),
         for (final s in skills)
           Card(
