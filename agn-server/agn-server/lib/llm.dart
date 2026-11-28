@@ -24,6 +24,8 @@ import 'document_parser.dart';
 // 审计 2026-11 bug #1：主聊天路径复用网关的 normalizeUsage 归一化 usage
 // （Anthropic input/output_tokens 字段互译、缺失字段按文本估算、绝不 `as int` 崩溃）。
 import 'gateway.dart' show normalizeUsage;
+// v4 目标系统（第 94 批）：goal 状态机（system prompt 注入 active 目标）。
+import 'goal.dart';
 import 'http_proxy.dart'
     show
         ProxyConfig,
@@ -604,7 +606,7 @@ class LlmService {
 
   /// 组装 system 提示词（v1.4.0 注入链，每段可开关）：
   /// UA 行 → 工具调用提示词 → 系统提示词 → 角色卡 → 用户人设 → 手动注入
-  String buildSystem({Map<String, dynamic>? persona, bool search = false, String? userQuery, String? model}) {
+  String buildSystem({Map<String, dynamic>? persona, bool search = false, String? userQuery, String? model, String? convId}) {
     final agent = _cfgMap(store.config['agent']);
     final pr = _cfgMap(store.config['prompts']);
     bool on(String k) => pr[k] != false;
@@ -665,6 +667,15 @@ class LlmService {
         final c = (inj['content'] ?? '').toString();
         if (c.isEmpty) continue;
         parts.add('【注入：${inj['name']}】${resolveVars(c, model: model)}');
+      }
+    }
+    // v4 目标系统（第 94 批）：会话级 active goal 注入——挂在手动注入之后，
+    // 不破坏既有内容；无 goal / 非 active 态 → 空串，严格 no-op（零回归）。
+    if (convId != null && convId.isNotEmpty) {
+      final conv = store.convById(convId);
+      if (conv != null) {
+        final goalText = goalPrompt(conv);
+        if (goalText.isNotEmpty) parts.add(goalText);
       }
     }
     // Waifu（v1.4.9：selfie 开关接通——此前设置页可开关但注入链从未读取）
@@ -1827,7 +1838,7 @@ String relevantMemories(String? query) {
     //     role 可配 user/assistant/system（默认 system）；超界夹逼到头。
     // 未命中任何分档条目时 msgs 结构与旧版逐字一致（零回归）。
     final sysPrompt =
-        buildSystem(persona: persona, userQuery: content, model: model);
+        buildSystem(persona: persona, userQuery: content, model: model, convId: convId);
     final lb = _pendingLorebookSystem;
     _pendingLorebookSystem = null; // 单次消费，防跨请求泄漏
     final chat = <Map<String, dynamic>>[

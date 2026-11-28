@@ -151,6 +151,11 @@ class _MainScreenState extends State<MainScreen> {
   void Function()? _extTriggerSub;
   // v1.4.34 审计 H2：小组件深链订阅（同上）。
   void Function()? _openConvSub;
+  // === v4 目标系统（第 94 批）：会话级 goal（active/done/cleared） ===
+  /// null / {status:'none'} = 无目标，卡片不占位；done 态 2 秒后自动清除。
+  Map<String, dynamic>? _goalState;
+  /// done 态 2 秒自动清除的 Timer（dispose 取消，防 defunct element setState）。
+  Timer? _goalDoneTimer;
 
   // === v1.4.0：工作区 / 终端状态（工具调用可用性联动） ===
   String? _workspaceName; // 绑定的工作区名（null = 未绑定）
@@ -652,6 +657,8 @@ class _MainScreenState extends State<MainScreen> {
     widget.api.backendReady.removeListener(_onBackendReady);
     _reconnectTimer?.cancel();
     _fastReconnectTimer?.cancel();
+    // v4 目标系统（第 94 批）：done 态自动清除 Timer 取消（防 defunct setState）。
+    _goalDoneTimer?.cancel();
     _shareTextSub?.call();
     _extTriggerSub?.call();
     _openConvSub?.call();
@@ -1148,7 +1155,14 @@ class _MainScreenState extends State<MainScreen> {
         _currentConv = conv;
         _pendingText = '';
         _applyStatsFor(id); // v1.4.13：统计随会话切换
+        // v4 目标系统（第 94 批）：切会话先清旧卡片（防跨会话串显示），
+        // 真实 goal 由紧随其后的 _refreshGoal 异步拉取填充。
+        _goalDoneTimer?.cancel();
+        _goalDoneTimer = null;
+        _goalState = null;
       });
+      // v4 目标系统（第 94 批）：拉取新会话的 goal。
+      unawaited(_refreshGoal());
       // v1.4.8：恢复该对话自己记住的工作区绑定（每对话独立记忆）
       unawaited(_restoreConvWorkspace(id));
       // 打开会话/回复完成后强制回到底部（新内容在视口外时 lazy list 不构建）
@@ -1290,6 +1304,23 @@ class _MainScreenState extends State<MainScreen> {
   Future<void> _sendMessage() async {
     final text = _inputCtrl.text.trim();
     if (text.isEmpty) return;
+    // === v4 目标系统（第 94 批）：斜杠命令 /goal <文本> ===
+    // 本地命令直接消费，不进聊天流；/goal 无参数 → 弹编辑对话框。
+    if (text.startsWith('/goal')) {
+      final rest = text.substring('/goal'.length);
+      if (rest.startsWith(RegExp(r'[\s　]'))) {
+        final goalText = rest.trim();
+        if (goalText.isNotEmpty) {
+          _inputCtrl.clear();
+          await _applyGoalFromUi(goalText);
+          return;
+        }
+      } else if (rest.isEmpty) {
+        _inputCtrl.clear();
+        await _editGoalDialog();
+        return;
+      }
+    }
     // 正在编辑队列条目 → 点发送 = 放回原位置
     final editIdx = _editingQueueIdx;
     if (editIdx != null) {
@@ -1661,9 +1692,232 @@ class _MainScreenState extends State<MainScreen> {
               ),
             ),
             if (_multiSelect) _buildMultiSelectBar(),
+            // v4 目标系统（第 94 批）：目标卡片（聊天框上方置顶；无目标不占位，
+            // 与该区域其他批插入点的排序由主会话验收合并时统一处理）。
+            _buildGoalCard(),
             _buildChatInput(),
           ],
         ),
+        ),
+      ),
+    );
+  }
+
+  // ================= v4 目标系统（第 94 批） =================
+  /// 当前会话的目标快照；无目标 → null（卡片不占位）。
+  Map<String, dynamic>? get _activeGoal {
+    final g = _goalState;
+    if (g == null) return null;
+    final status = (g['status'] ?? '').toString();
+    if (status != 'active' && status != 'done') return null;
+    final text = (g['text'] ?? '').toString();
+    if (text.isEmpty) return null;
+    return g;
+  }
+  /// 拉取当前会话 goal（切会话 / done 后刷新用）；后端不可达时保持原状。
+  Future<void> _refreshGoal() async {
+    final id = _currentConvId;
+    if (id == null || id.isEmpty) {
+      if (mounted) setState(() => _goalState = null);
+      _goalDoneTimer?.cancel();
+      _goalDoneTimer = null;
+      return;
+    }
+    try {
+      final g = await widget.api.getGoal(id);
+      if (!mounted) return;
+      if (_currentConvId != id) return; // 切换竞态：丢弃过期响应
+      setState(() => _goalState = g);
+      _scheduleGoalDoneAutoClear();
+    } catch (_) {
+      // 未连接 / 嵌入模式不可用：保持现状，不伪造目标
+    }
+  }
+  /// done 态 2 秒后自动清除（spec 定稿）；Timer 挂字段，dispose 取消。
+  void _scheduleGoalDoneAutoClear() {
+    _goalDoneTimer?.cancel();
+    final g = _activeGoal;
+    if (g == null || g['status'] != 'done') return;
+    _goalDoneTimer = Timer(const Duration(seconds: 2), () {
+      if (!mounted) return;
+      if (_activeGoal == null || _activeGoal!['status'] != 'done') return;
+      setState(() => _goalState = null);
+    });
+  }
+  /// UI 统一入口：设定 / 替换目标（需先有会话；无会话先建再设）。
+  Future<void> _applyGoalFromUi(String text) async {
+    final t = text.trim();
+    if (t.isEmpty) return;
+    try {
+      var id = _currentConvId;
+      if (id == null || id.isEmpty) {
+        final conv = await widget.api.createConversation(tr('新对话'));
+        if (!mounted) return;
+        setState(() {
+          _conversations.insert(0, conv);
+          _currentConvId = conv.id;
+          _currentConv = conv;
+        });
+        id = conv.id;
+      }
+      final g = await widget.api.setGoal(id, t);
+      if (!mounted) return;
+      setState(() => _goalState = g);
+      _snack(trParams('已设定会话目标：{p0}', {'p0': t}));
+    } catch (e) {
+      if (mounted) _snack(trParams('目标设定失败: {p0}', {'p0': e}), warn: true);
+    }
+  }
+  /// 完成目标（卡片 ✓ 按钮）。
+  Future<void> _completeGoalFromUi() async {
+    final id = _currentConvId;
+    final g = _activeGoal;
+    if (id == null || g == null) return;
+    try {
+      final r = await widget.api.completeGoal(id);
+      if (!mounted) return;
+      setState(() => _goalState = r);
+      _scheduleGoalDoneAutoClear();
+      _snack(tr('目标已完成'));
+    } catch (e) {
+      if (mounted) _snack(trParams('目标完成失败: {p0}', {'p0': e}), warn: true);
+    }
+  }
+  /// 清除目标（卡片 × 按钮）。
+  Future<void> _clearGoalFromUi() async {
+    final id = _currentConvId;
+    if (id == null) return;
+    try {
+      await widget.api.clearGoal(id);
+      if (!mounted) return;
+      _goalDoneTimer?.cancel();
+      _goalDoneTimer = null;
+      setState(() => _goalState = null);
+    } catch (e) {
+      if (mounted) _snack(trParams('目标清除失败: {p0}', {'p0': e}), warn: true);
+    }
+  }
+  /// 卡片编辑按钮 / 裸 /goal：弹目标编辑对话框（空 = 取消；清空 = 删除目标）。
+  Future<void> _editGoalDialog() async {
+    final ctrl = TextEditingController(
+        text: (_activeGoal?['text'] ?? '').toString());
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppC.card,
+        title: Text(tr('编辑目标'), style: const TextStyle(fontSize: 15)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          maxLines: 3,
+          style: const TextStyle(fontSize: 14),
+          decoration: InputDecoration(
+            labelText: tr('目标内容'),
+            hintText: tr('如：完成目标系统第 94 批'),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(tr('取消'))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(tr('保存'))),
+          // 有既有目标时提供删除（与「保存空文本」等价，入口更显式）
+          if (_activeGoal != null)
+            TextButton(
+                style: TextButton.styleFrom(foregroundColor: AppC.err),
+                onPressed: () => Navigator.pop(ctx, null),
+                child: Text(tr('清除'))),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (ok == null) {
+      await _clearGoalFromUi();
+    } else if (ok) {
+      final t = ctrl.text.trim();
+      if (t.isEmpty) {
+        await _clearGoalFromUi();
+      } else {
+        await _applyGoalFromUi(t);
+      }
+    }
+  }
+  /// 目标卡片：active 品牌色描边 / done 绿色（2 秒自动清除）；
+  /// 无目标返回 SizedBox（不占位）。
+  Widget _buildGoalCard() {
+    final g = _activeGoal;
+    if (g == null) return const SizedBox.shrink();
+    final isDone = g['status'] == 'done';
+    final borderColor = isDone ? AppC.okStrong : Brand.primary;
+    final iconColor = isDone ? AppC.okStrong : Brand.primary;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: AppC.card,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: borderColor, width: 1.2),
+      ),
+      child: Row(
+        children: [
+          Icon(
+              isDone
+                  ? Icons.check_circle_outline
+                  : Icons.flag_outlined,
+              size: 16,
+              color: iconColor),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  isDone ? tr('目标已完成') : tr('当前目标'),
+                  style: TextStyle(
+                      fontSize: 10.5,
+                      color: isDone ? AppC.okStrong : Brand.primary,
+                      fontWeight: FontWeight.w600),
+                ),
+                Text(
+                  (g['text'] ?? '').toString(),
+                  style: TextStyle(fontSize: 12.5, color: AppC.fg),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          // 编辑按钮（active/done 均可改写目标）
+          _goalIconBtn(Icons.edit_outlined, tr('编辑'), _editGoalDialog),
+          // 完成按钮 ✓（active 态）
+          if (!isDone)
+            _goalIconBtn(Icons.check, tr('完成目标'), _completeGoalFromUi),
+          // 清除按钮 ×
+          _goalIconBtn(Icons.close, tr('清除目标'), _clearGoalFromUi),
+        ],
+      ),
+    );
+  }
+  /// 卡片小图标按钮（tooltip 带 l10n；点击带 400ms 防抖，防连点重复请求）。
+  Widget _goalIconBtn(
+      IconData icon, String tooltip, Future<void> Function() onTap) {
+    var last = 0;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: () {
+          final now = DateTime.now().millisecondsSinceEpoch;
+          if (now - last < 400) return;
+          last = now;
+          onTap();
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Icon(icon, size: 16, color: AppC.fg2),
         ),
       ),
     );

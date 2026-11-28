@@ -2514,6 +2514,39 @@ class AgnApi {
         as Map<String, dynamic>;
     return d;
   }
+  // v4 目标系统（第 94 批）：会话级 goal（active/done/cleared 三态）。
+  /// POST /api/conversations/<id>/goal {text} —— 设定目标（active）。
+  Future<Map<String, dynamic>> setGoal(String convId, String text) async {
+    _ensure();
+    final d = await _http('POST',
+        '/api/conversations/${Uri.encodeComponent(convId)}/goal', {'text': text})
+        as Map<String, dynamic>;
+    return d;
+  }
+  /// GET /api/conversations/<id>/goal —— 查询目标 {status,text,updated_at}。
+  Future<Map<String, dynamic>> getGoal(String convId) async {
+    _ensure();
+    final d = await _http(
+        'GET', '/api/conversations/${Uri.encodeComponent(convId)}/goal')
+        as Map<String, dynamic>;
+    return d;
+  }
+  /// PATCH /api/conversations/<id>/goal {status:'done'} —— 完成目标。
+  Future<Map<String, dynamic>> completeGoal(String convId) async {
+    _ensure();
+    final d = await _http('PATCH',
+        '/api/conversations/${Uri.encodeComponent(convId)}/goal', {'status': 'done'})
+        as Map<String, dynamic>;
+    return d;
+  }
+  /// DELETE /api/conversations/<id>/goal —— 清除目标。
+  Future<Map<String, dynamic>> clearGoal(String convId) async {
+    _ensure();
+    final d = await _http(
+        'DELETE', '/api/conversations/${Uri.encodeComponent(convId)}/goal')
+        as Map<String, dynamic>;
+    return d;
+  }
 
   /// POST /api/conversations/bulk —— 批量操作
   /// {ids:[], action:'move'|'favorite'|'lock'|'archive', folder, value}。
