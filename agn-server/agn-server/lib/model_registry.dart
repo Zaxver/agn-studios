@@ -80,7 +80,8 @@ class ProviderPreset {
       };
 }
 
-/// 内置供应商预设（≥10 家）。protocol 字符串与 [protocolName] 输出一致：
+/// 内置供应商预设（v4 三章基准 17 家全覆盖）。
+/// protocol 字符串与 [protocolName] 输出一致：
 /// openai_chat / openai_responses / anthropic_messages / google_generative。
 const List<ProviderPreset> builtinProviderPresets = <ProviderPreset>[
   ProviderPreset(
@@ -160,6 +161,39 @@ const List<ProviderPreset> builtinProviderPresets = <ProviderPreset>[
     base: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     protocol: 'openai_chat',
     models: <String>['qwen-plus', 'qwen-max'],
+  ),
+  ProviderPreset(
+    name: 'Mimo（小米）',
+    base: 'https://api.xiaomimo.com/v1',
+    protocol: 'openai_chat',
+    models: <String>['mimo-v2.6-pro', 'mimo-v2.6-flash'],
+  ),
+  ProviderPreset(
+    name: 'Mimo Token 计划',
+    base: 'https://token-plan-cn.xiaomimo.com/v1',
+    protocol: 'openai_chat',
+    models: <String>['mimo-v2.6-pro', 'mimo-v2.6-flash'],
+  ),
+  ProviderPreset(
+    name: 'Together AI',
+    base: 'https://api.together.xyz/v1',
+    protocol: 'openai_chat',
+    models: <String>[
+      'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+      'deepseek-ai/DeepSeek-V3',
+    ],
+  ),
+  ProviderPreset(
+    name: 'MiniMax',
+    base: 'https://api.minimax.chat/v1',
+    protocol: 'openai_chat',
+    models: <String>['MiniMax-M3.1-Flash', 'MiniMax-M3'],
+  ),
+  ProviderPreset(
+    name: 'Codex',
+    base: 'https://api.openai.com/v1',
+    protocol: 'openai_responses',
+    models: <String>['gpt-4o', 'o3-mini'],
   ),
 ];
 
