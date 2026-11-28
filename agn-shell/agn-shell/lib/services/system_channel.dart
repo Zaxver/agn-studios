@@ -154,6 +154,9 @@ class SystemChannel {
   // openConversation 用静态回调注册表 + 统一安装，互不覆盖。
   static void Function(String text)? _onSharedText;
   static void Function(String convId)? _onOpenConv;
+  // v4 审计 P0（第九十批）：防起火装置——内存熔断杀任务事件
+  //（Kotlin MemoryFireguard → invokeMethod("fireguard_kill")）。
+  static void Function(String taskId, String reason)? _onFireguardKill;
 
   static void _installSystemHandler() {
     _ch.setMethodCallHandler((call) async {
@@ -164,6 +167,14 @@ class SystemChannel {
       } else if (call.method == 'openConversation') {
         final id = (call.arguments as Map?)?['conversation_id'];
         if (id is String && id.isNotEmpty) _onOpenConv?.call(id);
+      } else if (call.method == 'fireguard_kill') {
+        // v4 审计 P0（第九十批）：原生层熔断杀了后台任务 → 通知 Flutter。
+        final m = call.arguments;
+        if (m is Map) {
+          final taskId = m['taskId']?.toString() ?? '';
+          final reason = m['reason']?.toString() ?? 'memory';
+          if (taskId.isNotEmpty) _onFireguardKill?.call(taskId, reason);
+        }
       }
       return null;
     });
@@ -187,6 +198,20 @@ class SystemChannel {
     _installSystemHandler();
     return () {
       _onOpenConv = null;
+    };
+  }
+
+  /// v4 审计 P0（第九十批）：订阅内存熔断杀任务事件。
+  ///
+  /// Kotlin MemoryFireguard 熔断杀掉后台 shell 后经 agn/system 推
+  /// {taskId, reason}；订阅方（main_screen）负责系统气泡 + 转发后端。
+  /// 与 listenSharedText / listenOpenConversation 共享单槽 handler。
+  static void Function() listenFireguardKill(
+      void Function(String taskId, String reason) onKill) {
+    _onFireguardKill = onKill;
+    _installSystemHandler();
+    return () {
+      _onFireguardKill = null;
     };
   }
 
