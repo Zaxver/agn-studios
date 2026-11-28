@@ -1057,6 +1057,16 @@ const Map<String, String> _en = {
   '已授权账号': 'Authorized accounts',
   '暂无已授权账号': 'No authorized accounts yet',
   '检查余额': 'Check usage',
+  // ── v4 需求清单 12-A（第九十二批）：语音 ASR/TTS（系统引擎方案） ──
+  '长按说话': 'Hold to talk',
+  '正在聆听…（松开结束）': 'Listening… (release to finish)',
+  '需要麦克风权限才能语音输入': 'Microphone permission required for voice input',
+  '语音识别不可用：': 'Speech recognition unavailable: ',
+  '语音识别失败：': 'Speech recognition failed: ',
+  '朗读': 'Read aloud',
+  '该消息没有可朗读的文本': 'Nothing to read aloud in this message',
+  '朗读不可用：': 'Text-to-speech unavailable: ',
+  '正在朗读… 点击停止': 'Reading aloud… Tap to stop',
   '创建时间 {p0} · {p1}': 'Created {p0} · {p1}',
   '邮箱 {p0} · 计划 {p1}': 'Email {p0} · Plan {p1}',
 };
@@ -2072,6 +2082,16 @@ const Map<String, String> _ja = {
   '已授权账号': '認可済みアカウント',
   '暂无已授权账号': '認可済みアカウントはまだありません',
   '检查余额': '利用状況を確認',
+  // ── v4 需求清单 12-A（第九十二批）：语音 ASR/TTS（系统引擎方案） ──
+  '长按说话': '長押しで話す',
+  '正在聆听…（松开结束）': '音声認識中…（指を離すと終了）',
+  '需要麦克风权限才能语音输入': '音声入力にはマイク権限が必要です',
+  '语音识别不可用：': '音声認識を利用できません：',
+  '语音识别失败：': '音声認識に失敗しました：',
+  '朗读': '読み上げ',
+  '该消息没有可朗读的文本': '読み上げるテキストがありません',
+  '朗读不可用：': '読み上げを利用できません：',
+  '正在朗读… 点击停止': '読み上げ中… タップで停止',
   '创建时间 {p0} · {p1}': '作成 {p0} · {p1}',
   '邮箱 {p0} · 计划 {p1}': 'メール {p0} · プラン {p1}',
 };

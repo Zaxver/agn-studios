@@ -25,6 +25,8 @@ import '../services/brand.dart';
 import '../services/conversation_png.dart';
 // v1.4.34 审计 M2（第四十四批）：生成中前台服务（通知 + 切后台保活）。
 import '../services/foreground_service_channel.dart';
+// v4 需求清单 12-A（第九十二批）：语音 ASR/TTS（系统引擎方案）。
+import '../services/voice_service.dart';
 // v1.4.33 P0-2/3/5：统一桥接分发（原生设备通道 / 浏览器 Agent / 既有 system）。
 import '../services/bridge_dispatch.dart' show BridgeDispatcher;
 import '../services/device_tool_router.dart' show DeviceToolExecutor;
@@ -373,6 +375,11 @@ class _MainScreenState extends State<MainScreen> {
   int? _editingQueueIdx;
   bool _queuePaused = false; // 断网等原因主对话中断 → 队列暂停
   final _effortBtnKey = GlobalKey(); // 推理等级面板锚点
+  // === v4 需求清单 12-A（第九十二批）：语音（长按说话 + 朗读） ===
+  bool _listening = false; // ASR 识别中（输入栏显示「正在聆听…」）
+  bool _asrSession = false; // 本次长按会话有效（松手后置 false）
+  bool _ttsActive = false; // 正在朗读（SnackBar「正在朗读… 点击停止」）
+  StreamSubscription<Map<String, dynamic>>? _voiceSub;
 
   // === 生成计时（真实统计：首 token 延迟 / 总时长 / tok/s） ===
   DateTime? _genStart;
@@ -655,6 +662,10 @@ class _MainScreenState extends State<MainScreen> {
     _shareTextSub?.call();
     _extTriggerSub?.call();
     _openConvSub?.call();
+    // v4 需求清单 12-A（第九十二批）：语音订阅清理 + 停止朗读
+    // （离开页面时 TTS 若还在播，直接静默停掉，避免后台持续出声）。
+    _voiceSub?.cancel();
+    VoiceChannel.ttsStop();
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     // 先取消订阅再关连接：close 触发的 onDone 回调若在 defunct element
@@ -2867,6 +2878,149 @@ class _MainScreenState extends State<MainScreen> {
     _snack(tr('已重新生成（旧回复归档为分支，可用 ‹ › 切换）'));
   }
 
+  // ============ v4 需求清单 12-A（第九十二批）：语音（长按说话 + 朗读） ============
+  /// 订阅语音通道事件（ASR partial/final + TTS 完成回调）。
+  void _ensureVoiceSubscription() {
+    _voiceSub ??= VoiceChannel.events.listen((ev) {
+      if (!mounted) return;
+      final method = (ev['__method'] ?? '') as String;
+      if (method == 'onAsrPartial') {
+        // partial 结果：实时显示在输入栏 hint（识别中的语音预览）。
+        _lastAsrPartial = (ev['text'] ?? '') as String;
+        if (_asrSession) setState(() {});
+      } else if (method == 'onAsrFinal') {
+        final text = (ev['text'] ?? '') as String;
+        if (!_asrSession) return;
+        _asrSession = false;
+        _listening = false;
+        setState(() {
+          if (text.trim().isNotEmpty) {
+            // 追加到输入框已有内容后（微信风格：语音填入输入框待确认）。
+            final cur = _inputCtrl.text;
+            _inputCtrl.text =
+                cur.isEmpty ? text : '$cur$text'.replaceAll(RegExp(r'\s+$'), '');
+            _inputCtrl.selection = TextSelection.fromPosition(
+                TextPosition(offset: _inputCtrl.text.length));
+          }
+        });
+      } else if (method == 'onAsrError') {
+        if (!_asrSession) return;
+        _asrSession = false;
+        _listening = false;
+        setState(() {});
+        _snack(tr('语音识别失败：') + ((ev['message'] ?? '') as String),
+            warn: true);
+      } else if (method == 'onAsrReady') {
+        // 引擎就绪（识别即将开始）。
+        if (_asrSession) setState(() {});
+      }
+    });
+  }
+
+  String _lastAsrPartial = '';
+
+  /// 长按说话开始：请求权限 → asrStart；失败如实提示。
+  Future<void> _startVoiceInput() async {
+    _ensureVoiceSubscription();
+    // 先确认运行时权限（既有先例：MainActivity requestPermission）。
+    final granted =
+        await SystemChannel.requestAndroidPermission('microphone');
+    if (!mounted) return;
+    if (!granted) {
+      _snack(tr('需要麦克风权限才能语音输入'), warn: true);
+      return;
+    }
+    final r = await VoiceChannel.asrStart();
+    if (!mounted) return;
+    if (r['ok'] != true) {
+      _snack(tr('语音识别不可用：') + ((r['error'] ?? '') as String),
+          warn: true);
+      return;
+    }
+    setState(() {
+      _listening = true;
+      _asrSession = true;
+      _lastAsrPartial = '';
+    });
+  }
+
+  /// 长按说话结束（松手）：asrStop 取 final 结果（由 onAsrFinal 事件填入）。
+  Future<void> _endVoiceInput() async {
+    if (!_asrSession) return;
+    final r = await VoiceChannel.asrStop();
+    if (!mounted) return;
+    if (r['ok'] != true) {
+      // stop 失败：取消识别，如实提示。
+      _asrSession = false;
+      _listening = false;
+      setState(() {});
+      _snack(tr('语音识别不可用：') + ((r['error'] ?? '') as String),
+          warn: true);
+      return;
+    }
+    // final 结果由 onAsrFinal 事件到达后填入输入框；超时兜底 3.5s。
+    Timer(const Duration(milliseconds: 3500), () {
+      if (!mounted || !_asrSession) return;
+      _asrSession = false;
+      _listening = false;
+      setState(() {});
+    });
+  }
+
+  /// 消息菜单「朗读」：Markdown 剥离 → TTS 播放；SnackBar 可中断。
+  Future<void> _speakMessage(ChatMessage msg) async {
+    final text = stripMarkdownForSpeech(msg.content);
+    if (text.isEmpty) {
+      _snack(tr('该消息没有可朗读的文本'));
+      return;
+    }
+    final r = await VoiceChannel.ttsSpeak(text);
+    if (!mounted) return;
+    if (r['ok'] != true) {
+      _snack(tr('朗读不可用：') + ((r['error'] ?? '') as String), warn: true);
+      return;
+    }
+    setState(() => _ttsActive = true);
+    // SnackBar「正在朗读… 点击停止」（点击动作调 ttsStop）。
+    final snackBar = SnackBar(
+      content: Text(tr('正在朗读… 点击停止')),
+      duration: const Duration(days: 1),
+      action: SnackBarAction(
+        label: tr('停止'),
+        onPressed: _stopSpeaking,
+      ),
+    );
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(snackBar);
+    // 朗读结束检测（轮询 ttsStatus，2s 间隔；离开页面由 dispose 清理）。
+    _pollTtsDone();
+  }
+
+  /// 停止朗读（SnackBar 按钮 / 新朗读打断旧朗读）。
+  Future<void> _stopSpeaking() async {
+    await VoiceChannel.ttsStop();
+    if (!mounted) return;
+    setState(() => _ttsActive = false);
+    ScaffoldMessenger.of(context).clearSnackBars();
+  }
+
+  /// 轮询 TTS 朗读状态：结束后清 SnackBar（最多 10 分钟防泄漏）。
+  void _pollTtsDone() {
+    Future<void>(() async {
+      for (var i = 0; i < 300; i++) {
+        await Future<void>.delayed(const Duration(seconds: 2));
+        if (!mounted || !_ttsActive) return;
+        final st = await VoiceChannel.ttsStatus();
+        if (!mounted) return;
+        if (st['ok'] == true && st['speaking'] != true) {
+          await _stopSpeaking();
+          return;
+        }
+      }
+    });
+  }
+
   /// 长按消息 → 右键菜单（经典风格）
   void _showMsgMenu(ChatMessage msg, Offset pos) {
     final isUser = msg.role == 'user';
@@ -2882,6 +3036,8 @@ class _MainScreenState extends State<MainScreen> {
       if (!isUser) ('quote', tr('引用')),
       // v3 报告 B8（第六十批）：消息收藏（跨会话收藏 + 备注，REST 已有）。
       ('favorite', tr('收藏')),
+      // v4 需求清单 12-A（第九十二批）：消息朗读（系统 TTS）。
+      ('speak', tr('朗读')),
     ];
     showMenu(
       context: context,
@@ -2934,6 +3090,9 @@ class _MainScreenState extends State<MainScreen> {
         case 'favorite':
           // v3 报告 B8（第六十批）：跨会话收藏（幂等，已收藏时如实提示）。
           _favoriteMessage(msg);
+        case 'speak':
+          // v4 需求清单 12-A（第九十二批）：消息朗读（系统 TTS）。
+          _speakMessage(msg);
       }
     });
   }
@@ -3267,9 +3426,15 @@ class _MainScreenState extends State<MainScreen> {
                           style: TextStyle(
                               fontSize: 14, color: AppC.fg),
                           decoration: InputDecoration(
-                            hintText: _attachmentPanelOpen
-                                ? tr('输入消息，可附带附件…')
-                                : tr('输入消息…'),
+                            // v4 12-A：识别中显示 partial 实时预览（无 partial
+                            // 时显示「正在聆听…」）。
+                            hintText: _listening
+                                ? (_lastAsrPartial.trim().isNotEmpty
+                                    ? _lastAsrPartial
+                                    : tr('正在聆听…（松开结束）'))
+                                : _attachmentPanelOpen
+                                    ? tr('输入消息，可附带附件…')
+                                    : tr('输入消息…'),
                             hintStyle: TextStyle(
                                 color: Colors.grey[600], fontSize: 14),
                             contentPadding: const EdgeInsets.symmetric(
@@ -3311,6 +3476,11 @@ class _MainScreenState extends State<MainScreen> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            // v4 需求清单 12-A（第九十二批）：麦克风——
+                            // 长按说话（onLongPressStart 开始 ASR →
+                            // onLongPressEnd 结束取 final 填入输入框；
+                            // 微信风格贴合现有交互）。
+                            _buildMicButton(),
                             _buildModelPickerButton(),
                             _buildPersonaButton(),
                           ],
@@ -3586,6 +3756,35 @@ class _MainScreenState extends State<MainScreen> {
           child: Icon(icon,
               size: 19,
               color: active ? Brand.primary : Colors.grey[500]),
+        ),
+      ),
+    );
+  }
+
+  /// v4 需求清单 12-A（第九十二批）：麦克风按钮——长按说话
+  /// （onLongPressStart 开始 ASR → onLongPressEnd 结束取最终结果
+  /// 填入输入框；识别中高亮 + 输入框 hint「正在聆听…」）。
+  Widget _buildMicButton() {
+    return Tooltip(
+      message: tr('长按说话'),
+      child: GestureDetector(
+        onLongPressStart: (_) => _startVoiceInput(),
+        onLongPressEnd: (_) => _endVoiceInput(),
+        child: Container(
+          margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
+          width: 34,
+          height: 34,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: _listening
+                ? Brand.primary.withValues(alpha: 0.15)
+                : Colors.transparent,
+          ),
+          child: Icon(
+            Icons.mic,
+            size: 19,
+            color: _listening ? Brand.primary : Colors.grey[500],
+          ),
         ),
       ),
     );
