@@ -48,7 +48,6 @@ void main() {
   });
 
   test('F5: l10n extras_tab_plugins 八语言', () {
-    final n = '_pluginTabMark_'.length; // 防误删占位
     final count = "'extras_tab_plugins'".allMatches(l10n).length;
     expect(count, 8);
     expect(l10n.contains("'extras_tab_plugins': '插件'"), isTrue);
