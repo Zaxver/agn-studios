@@ -29,7 +29,11 @@ class ModelIconMatcher {
     _IconRule(RegExp(r'qwen|qwq|qvq'), 'qwen-color.png'),
     _IconRule(RegExp(r'doubao|豆包|火山'), 'doubao-color.png'),
     _IconRule(RegExp(r'openrouter'), 'openrouter.png'),
-    _IconRule(RegExp(r'zhipu|智谱|glm'), 'zhipu-color.png'),
+    // v4 第 89 批：z.ai 官方 Z 字图标接线——补 provider 名（z.ai / zai /
+    // bigmodel）与智谱系模型（codegeex / cogview / cogvideox，名字不含 glm）
+    _IconRule(
+        RegExp(r'zhipu|z\.ai|zai|bigmodel|智谱|glm|codegeex|cogview|cogvideox'),
+        'zhipu-color.png'),
     _IconRule(RegExp(r'mistral'), 'mistral-color.png'),
     _IconRule(RegExp(r'meta\b|llama|muse'), 'meta-color.png'),
     _IconRule(RegExp(r'hunyuan|tencent|\bhy(\b|\d)'), 'hunyuan-color.png'),
@@ -45,8 +49,9 @@ class ModelIconMatcher {
     _IconRule(RegExp(r'minimax'), 'minimax-color.png'),
     _IconRule(RegExp(r'xai'), 'xai.png'),
     _IconRule(RegExp(r'juhenext'), 'juhenext.png'),
-    _IconRule(RegExp(r'kimi|k3'), 'kimi-color.png'),
-    _IconRule(RegExp(r'moonshot|月之暗面'), 'moonshot.png'),
+    // v4 第 89 批：Kimi K 字官方图标接线——月之暗面品牌统一为 Kimi，
+    // 原 moonshot 规则并入本条（moonshot.png 资产保留未删）
+    _IconRule(RegExp(r'kimi|moonshot|月之暗面|k3'), 'kimi-color.png'),
     _IconRule(RegExp(r'302'), '302ai.png'),
     _IconRule(RegExp(r'step|阶跃'), 'stepfun-color.png'),
     _IconRule(RegExp(r'intern|书生'), 'internlm-color.png'),
