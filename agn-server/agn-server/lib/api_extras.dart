@@ -22,6 +22,8 @@ import 'workflow_engine.dart' show WorkflowDef, runWorkflow;
 
 import 'cloud_sync.dart';
 import 'conversation_meta.dart';
+// v4 目标系统（第 94 批）：goal 状态机纯函数（meta 体系复用存 goal_state）。
+import 'goal.dart';
 import 'dart:typed_data' show Uint8List;
 import 'importer.dart' show importFrom;
 import 'migration_rikka_operit.dart'
@@ -60,6 +62,12 @@ class ApiExtras {
     root.post('/api/tool-permissions', _setToolPermissions);
     root.get('/api/messages/search', _searchMessages);
     root.patch('/api/conversations/<id>/meta', _patchConvMeta);
+    // v4 目标系统（第 94 批）：会话级 goal——POST 设定 / GET 查询 /
+    // PATCH 完成（{status:'done'}）/ DELETE 清除。
+    root.post('/api/conversations/<id>/goal', _setConvGoal);
+    root.get('/api/conversations/<id>/goal', _getConvGoal);
+    root.patch('/api/conversations/<id>/goal', _patchConvGoal);
+    root.delete('/api/conversations/<id>/goal', _deleteConvGoal);
     root.post('/api/conversations/bulk', _bulkConversations);
     root.get('/api/folders', _getFolders);
     root.post('/api/translate', _translate);
@@ -250,6 +258,58 @@ class ApiExtras {
     return _json({'error': 'not found'}, 404);
   }
 
+  // ---------------- v4 目标系统（第 94 批）：会话级 goal ----------------
+  int _convIndex(String id) {
+    for (var i = 0; i < store.conversations.length; i++) {
+      if ((store.conversations[i]['id'] ?? '').toString() == id) return i;
+    }
+    return -1;
+  }
+  Future<Response> _setConvGoal(Request req, String id) async {
+    final body = await _body(req);
+    final i = _convIndex(id);
+    if (i < 0) return _json({'error': 'not found'}, 404);
+    final text = (body['text'] ?? '').toString();
+    try {
+      store.conversations[i] = setGoal(store.conversations[i], text);
+    } on ArgumentError {
+      return _json({'error': 'text is required'}, 400);
+    }
+    store.markDirty();
+    return _json(getGoalState(store.conversations[i]));
+  }
+  Response _getConvGoal(Request req, String id) {
+    final i = _convIndex(id);
+    if (i < 0) return _json({'error': 'not found'}, 404);
+    return _json(getGoalState(store.conversations[i]));
+  }
+  Future<Response> _patchConvGoal(Request req, String id) async {
+    final body = await _body(req);
+    final i = _convIndex(id);
+    if (i < 0) return _json({'error': 'not found'}, 404);
+    final status = (body['status'] ?? '').toString();
+    if (status != 'done') {
+      return _json({'error': 'unsupported status: $status'}, 400);
+    }
+    try {
+      store.conversations[i] = completeGoal(store.conversations[i]);
+    } on StateError catch (e) {
+      return _json({'error': e.message}, 409);
+    }
+    store.markDirty();
+    return _json(getGoalState(store.conversations[i]));
+  }
+  Future<Response> _deleteConvGoal(Request req, String id) async {
+    final i = _convIndex(id);
+    if (i < 0) return _json({'error': 'not found'}, 404);
+    try {
+      store.conversations[i] = clearGoal(store.conversations[i]);
+    } on StateError catch (e) {
+      return _json({'error': e.message}, 409);
+    }
+    store.markDirty();
+    return _json(getGoalState(store.conversations[i]));
+  }
   Future<Response> _bulkConversations(Request req) async {
     final body = await _body(req);
     final ids = ((body['ids'] as List?) ?? const [])
