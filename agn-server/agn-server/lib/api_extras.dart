@@ -33,8 +33,13 @@ import 'ids.dart' show Ids;
 import 'llm.dart' show LlmService;
 import 'tool_confirm_gate.dart' show parseConfirmDecision;
 // v1.4.34 审计 O1：Skills 三路导入（本地 ZIP / 单 Markdown / GitHub URL）。
+// v4 审计 R2（第九十五批）：github_mirror 镜像 + mirrorWrap 导出。
 import 'skill_importer.dart'
-    show importSkillFromGithub, importSkillFromMarkdown, importSkillFromZipBytes;
+    show
+        importSkillFromGithub,
+        importSkillFromMarkdown,
+        importSkillFromZipBytes,
+        kDefaultGithubMirror;
 import 'document_parser.dart';
 import 'message_index.dart';
 import 'model_registry.dart';
@@ -1658,8 +1663,12 @@ class ApiExtras {
         return _json({'error': 'github_url is required'}, 400);
       }
       final branch = (body['branch'] ?? '').toString().trim();
+      // v4 R2（第九十五批）：GitHub 拉取镜像——store.config['github_mirror']
+      // 缺省 gh-proxy；空串 = 直连。直连失败自动镜像重试一次。
+      final mirrorRaw = store.config['github_mirror'];
+      final mirror = mirrorRaw is String ? mirrorRaw : kDefaultGithubMirror;
       final r = await importSkillFromGithub(
-          ghUrl, branch: branch.isEmpty ? null : branch);
+          ghUrl, branch: branch.isEmpty ? null : branch, mirror: mirror);
       if (r.imported == 0) {
         return _json({
           'ok': false,

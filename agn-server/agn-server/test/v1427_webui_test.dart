@@ -214,14 +214,18 @@ void main() {
   });
 
   test('11. 不含外部 CDN / 外链（全部同源相对路径）', () {
-    expect(html.contains('http://'), isFalse);
-    expect(html.contains('https://'), isFalse);
-    expect(html.toLowerCase().contains('cdn'), isFalse);
-    expect(html.contains('unpkg'), isFalse);
-    expect(html.contains('jsdelivr'), isFalse);
-    expect(html.contains('googleapis'), isFalse);
-    expect(html.contains('<script src='), isFalse); // JS 全部内联
-    expect(html.contains('prefers-color-scheme'), isTrue); // 深/浅色自适应
+    // v4 R2（第九十五批）：github_mirror 默认值 https://gh-proxy.com/ 是
+    // 配置数据文案（输入框默认值/占位），不是外链资源引用——排除后再断言
+    // 其余内容零外链（守卫本意：不加载任何外部 script/style/API）。
+    final htmlNoMirrorData = html.replaceAll('https://gh-proxy.com/', '');
+    expect(htmlNoMirrorData.contains('http://'), isFalse);
+    expect(htmlNoMirrorData.contains('https://'), isFalse);
+    expect(htmlNoMirrorData.toLowerCase().contains('cdn'), isFalse);
+    expect(htmlNoMirrorData.contains('unpkg'), isFalse);
+    expect(htmlNoMirrorData.contains('jsdelivr'), isFalse);
+    expect(htmlNoMirrorData.contains('googleapis'), isFalse);
+    expect(htmlNoMirrorData.contains('<script src='), isFalse); // JS 全部内联
+    expect(htmlNoMirrorData.contains('prefers-color-scheme'), isTrue); // 深/浅色自适应
   });
 
   test('12. 结构配对：<script / </script> 与 <style / </style> 成对', () {

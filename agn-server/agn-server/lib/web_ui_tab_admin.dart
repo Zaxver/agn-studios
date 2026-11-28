@@ -198,14 +198,34 @@ function recycleKeys(){
 }
 
 /* ===== 人格/技能 tab ===== */
+var GITHUB_MIRROR=null; /* null=未知（未拉取）；''=直连；其他=镜像前缀 */
+function loadGithubMirror(){
+  return fetchJSON("/api/config").then(function(c){
+    var m=c&&c.github_mirror;
+    GITHUB_MIRROR=(typeof m==="string")?m.trim():"https://gh-proxy.com/";
+  }).catch(function(){ GITHUB_MIRROR="https://gh-proxy.com/"; });
+}
+/* v4 R2（第九十五批）：GitHub 域白名单（与后端 skill_importer.dart kMirrorGithubHosts 同款）。 */
+var GH_MIRROR_HOSTS=["github.com","codeload.github.com","raw.githubusercontent.com","api.github.com"];
+/* v4 R2：mirrorWrap 前端同款纯函数（WebUI 为纯 JS 字符串无法 import 后端导出，
+   与后端 skill_importer.dart mirrorWrap 行为一致：仅重写 GitHub 四域、空镜像原样返回、
+   斜杠规范化不产生 //）。注意：拉取由后端执行（后端做直连失败→镜像重试），
+   此函数仅用于 UI 展示实际请求地址，不重写发往后端的导入 URL（重写会导致后端
+   _parseGithubUrl bad_url）。 */
+function mirrorWrapJs(url, mirror){
+  var m=String(mirror||"").trim(); if(!m) return url;
+  var u; try{ u=new URL(url.trim()); }catch(e){ return url; }
+  if(GH_MIRROR_HOSTS.indexOf(u.hostname)<0) return url;
+  return m.replace(/\/+$/,"")+"/"+url;
+}
 function tabPersonasSkills(){
-  Promise.all([fetchJSON("/api/personas"), fetchJSON("/api/skills"), fetchJSON("/api/skill-repo")])
+  Promise.all([fetchJSON("/api/personas"), fetchJSON("/api/skills"), fetchJSON("/api/skill-repo"), loadGithubMirror()])
     .then(function(r){
       TAB_DATA.personas=(r[0]&&r[0].personas)||[];
       TAB_DATA.skills=(r[1]&&r[1].skills)||[];
       TAB_DATA.skillRepo=(r[2]&&r[2].skills)||[];
       renderPersonasSkills();
-    }).catch(function(e){ settingsErr("GET /api/personas + /api/skills + /api/skill-repo", e); });
+    }).catch(function(e){ settingsErr("GET /api/personas + /api/skills", e); });
 }
 function renderPersonasSkills(){
   var ps=TAB_DATA.personas||[];
@@ -236,6 +256,8 @@ function renderPersonasSkills(){
     +"<h3 class='mtab-h'>技能列表（"+sk.length+"）</h3>"+(skillRows||"<div class='hint'>（暂无技能）</div>")
     +"<h3 class='mtab-h'>导入技能</h3>"
     +"<div class='field'><label>GitHub 仓库 URL（owner/repo 或完整链接）</label><input id='skGhUrl' placeholder='github.com/user/skills-repo 形式'></div>"
+    +"<div class='field'><label>GitHub 拉取镜像（可选，直连失败时自动走镜像重试）</label><input id='skGhMirror' value='"+esc(GITHUB_MIRROR==null?"https://gh-proxy.com/":GITHUB_MIRROR)+"' placeholder='https://gh-proxy.com/（留空 = 直连）'></div>"
+    +"<div class='btns'><button onclick='saveGhMirror()'>保存镜像（PATCH /api/config）</button></div>"
     +"<div class='btns'><button class='primary' onclick='importSkillGithub()'>从 GitHub 导入（POST /api/skills/import）</button></div>"
     +"<div class='field'><label>或粘贴单条 Markdown 技能</label><textarea id='skMd' style='width:100%;min-height:80px' placeholder='# 技能名&#10;技能描述…'></textarea></div>"
     +"<div class='btns'><button class='primary' onclick='importSkillMd()'>导入 Markdown（POST /api/skills/import）</button></div>"
@@ -280,13 +302,23 @@ function installRepoSkill(i){
   fetchJSON("/api/skills", {method:"POST", body:JSON.stringify({name:s.name, desc:s.desc||"", prompt:s.prompt||"", source:"repo", enabled:false})})
     .then(function(){ tabPersonasSkills(); }).catch(function(e){ settingsErr("POST /api/skills（安装仓库技能）", e); });
 }
+function saveGhMirror(){
+  var m=document.getElementById("skGhMirror").value.trim();
+  fetchJSON("/api/config", {method:"PATCH", body:JSON.stringify({github_mirror:m})})
+    .then(function(){
+      GITHUB_MIRROR=m;
+      setStatus((m?("镜像已保存："+m):"镜像已清空（直连）"), "good");
+    }).catch(function(e){ settingsErr("PATCH /api/config（github_mirror）", e); });
+}
 function importSkillGithub(){
   var u=document.getElementById("skGhUrl").value.trim();
   if(!u){ settingsErr("导入技能", "请填写 GitHub URL"); return; }
   var out=document.getElementById("skImportOut");
-  out.textContent="正在从 GitHub 拉取技能…";
+  var via=GITHUB_MIRROR?mirrorWrapJs(u, GITHUB_MIRROR):null;
+  out.textContent="正在从 GitHub 拉取技能…"
+    +(via&&via!==u?("（直连失败将自动走镜像："+via+"）"):(GITHUB_MIRROR===null?"":"（未配置镜像，直连模式）"));
   fetchJSON("/api/skills/import", {method:"POST", body:JSON.stringify({github_url:u})})
-    .then(function(d){ out.textContent="导入结果：" + JSON.stringify(d, null, 2); tabPersonasSkills(); })
+    .then(function(d){ out.textContent="导入结果："+JSON.stringify(d, null, 2); tabPersonasSkills(); })
     .catch(function(e){ out.innerHTML="<div class='errbox'>"+esc(e.message)+"</div>"; });
 }
 function importSkillMd(){
