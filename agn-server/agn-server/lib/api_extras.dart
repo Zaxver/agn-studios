@@ -47,6 +47,9 @@ import 'message_index.dart';
 import 'model_registry.dart';
 import 'provider_spec.dart';
 import 'store.dart';
+import 'agn_export.dart';
+import 'deepseek_web_importer.dart';
+import 'export_targets.dart';
 import 'userscripts.dart';
 import 'tool_permissions.dart';
 
@@ -136,6 +139,18 @@ class ApiExtras {
     // v1.4.34 审计 R2：RikkaHub / Operit 双向互导
     root.post('/api/migrate/import', _migrateImport);
     root.post('/api/migrate/export', _migrateExport);
+    // v4 需求清单八章（第 104 批）：数据导出与导入。
+    // GET /api/export：AGN 自有格式全量导出（.agn.json，敏感凭据已过滤）；
+    // POST /api/import：.agn.json 导入（会话按 id 去重跳过，事务式：
+    // 校验全部通过才落库，任一步失败回滚已写入部分）；
+    // POST /api/export/target：导出为其他家格式（dshgo/operit/rikkahub）；
+    // POST /api/import/deepseek：DeepSeek 网页端单会话 JSON 导入。
+    root.get('/api/export', _agnExport);
+    // POST /api/import 已由上方 M4 的 _importExternalData 注册（shelf_router
+    // 不查重复、先匹配者胜）；AGN 自有格式在其中按 format=='agn-export'
+    // 委派 _agnImportCore，避免重复注册导致本批实现永不被调用。
+    root.post('/api/export/target', _exportToTarget);
+    root.post('/api/import/deepseek', _importDeepSeekWeb);
     // v1.4.34 审计 J3：主题预设库 + 助手预设导入。
     // GET /api/theme-presets 列 8 套内置预设；POST /api/theme-presets/apply
     // 应用三键补丁（深合并进 general）；POST /api/assistants/import
@@ -1529,6 +1544,12 @@ class ApiExtras {
     if (format.isEmpty) {
       return _json({'error': 'format is required (chatbox/cherrystudio/deepseek)'}, 400);
     }
+    // v4 审计批：AGN 自有格式（.agn.json）导入委派 AGN 导入核心逻辑。
+    // shelf 的 Request body 只能读一次，故此处把已解析的 body 直接传入，
+    // 不再重复读流（_agnImportCore 只处理 Map）。
+    if (format.toLowerCase() == kAgnExportFormat) {
+      return _agnImportCore(body);
+    }
     if (!['chatbox', 'cherrystudio', 'cherry_studio', 'deepseek']
         .contains(format.toLowerCase())) {
       return _json({'error': 'unknown format: $format'}, 400);
@@ -1648,6 +1669,163 @@ class ApiExtras {
       return _json(r, 400);
     }
     return _json(r);
+  }
+  // ================= v4 第八章（第 104 批）：数据导出与导入 =================
+  /// GET /api/export —— AGN 自有格式全量导出（.agn.json 内容）。
+  ///
+  /// 敏感过滤在纯函数层（sanitizeConfigForExport）；此处导出后再自检一次
+  /// （findSensitiveLeaks 非空 → 500，绝不把带凭据的文件交出去）。
+  Response _agnExport(Request req) {
+    final export = buildAgnExport(
+      conversations: store.conversations,
+      memories: store.memories,
+      config: store.config,
+    );
+    final leaks = findSensitiveLeaks(export);
+    if (leaks.isNotEmpty) {
+      return _json({
+        'ok': false,
+        'error': '导出自检发现敏感字段泄漏（已拦截）: ${leaks.join(', ')}',
+      }, 500);
+    }
+    return _json(export);
+  }
+  /// POST /api/import —— .agn.json 导入。
+  /// body：导出文件 JSON 对象本体（GET /api/export 的产物）。
+  ///
+  /// 事务式：importAgnExport 全量校验通过后才在 commit 回调落库；
+  /// commit 内任何异常（cast 崩溃等）→ 快照回滚（与 _restoreLocalBackup
+  /// 同构），已写入部分全部还原，绝不留半截数据。
+  /// .agn.json 导入核心（body 已解析；由 _importExternalData 在
+  /// format=='agn-export' 时委派，shelf Request body 只能读一次）。
+  Response _agnImportCore(Map<String, dynamic> body) {
+    if (body.isEmpty) {
+      return _json({'ok': false, 'error': '导入内容为空（需要 .agn.json 导出文件的 JSON 对象）'}, 400);
+    }
+    // 快照（事务回滚用）
+    final snapConvs = List<Map<String, dynamic>>.from(store.conversations);
+    final snapMemories = List<Map<String, dynamic>>.from(store.memories);
+    final snapConfig = Map<String, dynamic>.from(store.config);
+    final result = importAgnExport(
+      body,
+      existingConversationIds:
+          store.conversations.map((c) => (c['id'] ?? '').toString()),
+      commit: ({
+        required conversations,
+        required memories,
+        required config,
+      }) {
+        try {
+          store.conversations.addAll(conversations);
+          store.memories.addAll(memories);
+          if (config.isNotEmpty) {
+            mergeConfigInto(store.config, config);
+          }
+          store.markDirty();
+        } catch (e) {
+          // 回滚（事务保证：无部分写入）
+          store.conversations
+            ..clear()
+            ..addAll(snapConvs);
+          store.memories
+            ..clear()
+            ..addAll(snapMemories);
+          store.config
+            ..clear()
+            ..addAll(snapConfig);
+          store.markDirty();
+          rethrow;
+        }
+      },
+    );
+    if (!result.ok) {
+      return _json({'ok': false, 'error': result.error}, 400);
+    }
+    return _json({
+      'ok': true,
+      'conversations_imported': result.conversationsImported,
+      'conversations_skipped': result.conversationsSkipped,
+      'memories_imported': result.memoriesImported,
+      'config_merged': result.configMerged,
+    });
+  }
+
+  /// POST /api/export/target —— 导出为其他家格式。
+  /// body：{format: dshgo|operit|rikkahub, conversation_ids?: [...], all?: bool}
+  /// 与 /api/migrate/export 同防误操作口径：不传 ids 且非 all → 400。
+  Future<Response> _exportToTarget(Request req) async {
+    final body = await _body(req);
+    final format = (body['format'] ?? '').toString().trim().toLowerCase();
+    if (format.isEmpty) {
+      return _json({'ok': false,
+        'error': 'format is required（dshgo / operit / rikkahub）'}, 400);
+    }
+    if (!kExportTargetFormats.containsKey(format)) {
+      return _json({'ok': false,
+        'error': 'unknown format: $format（支持 dshgo / operit / rikkahub）'}, 400);
+    }
+    final ids = body['conversation_ids'];
+    final all = body['all'] == true;
+    if (ids is! List && !all) {
+      return _json({
+        'ok': false,
+        'error': '需指定 conversation_ids 数组，或 all: true 导出全部',
+      }, 400);
+    }
+    final selected = all
+        ? store.conversations
+        : store.conversations.where((c) => ids.contains(c['id'])).toList();
+    if (selected.isEmpty) {
+      return _json({'ok': false,
+        'error': '未匹配到任何会话（ids 无效或库为空）'}, 422);
+    }
+    final r = exportToTarget(format, selected);
+    if (r['ok'] != true) {
+      return _json(r, 400);
+    }
+    return _json(r);
+  }
+  /// POST /api/import/deepseek —— DeepSeek 网页端单会话 JSON 导入。
+  /// body：{data: <单会话 JSON 对象>}（网页端导出 ZIP 内 chat_sessions/
+  /// <uuid>.json 的内容）。
+  Future<Response> _importDeepSeekWeb(Request req) async {
+    final body = await _body(req);
+    final data = body['data'];
+    if (data is! Map) {
+      return _json({
+        'ok': false,
+        'error': 'data 必须为 DeepSeek 网页端单会话 JSON 对象',
+      }, 400);
+    }
+    final Map<String, dynamic> conv;
+    try {
+      conv = parseDeepSeekWeb(data);
+    } on FormatException catch (e) {
+      return _json({'ok': false, 'error': e.message}, 400);
+    }
+    final skippedFrags = conv.remove('ds_skipped_fragments');
+    // 会话 id 去重：已存在同 id → 422 如实报（前端可提示用户）
+    final id = (conv['id'] ?? '').toString();
+    if (store.conversations.any((c) => (c['id'] ?? '') == id)) {
+      return _json({
+        'ok': false,
+        'error': '会话已存在（id=$id，重复导入请先删除）',
+        'imported': 0,
+      }, 422);
+    }
+    store.conversations.insert(0, conv);
+    store.markDirty();
+    return _json({
+      'ok': true,
+      'imported': 1,
+      'conversation': {
+        'id': conv['id'],
+        'title': conv['title'],
+        'messages': (conv['messages'] as List).length,
+      },
+      if (skippedFrags is Map && skippedFrags.isNotEmpty)
+        'skipped_fragments': skippedFrags,
+    });
   }
   // ================= v1.4.34 审计 J3：主题预设 + 助手预设 =================
   /// config 深合并（与 Api._mergeInto 同构：只覆盖同名键、保留未提及子键）。
