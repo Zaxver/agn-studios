@@ -231,8 +231,10 @@ class _AgnAppState extends State<AgnApp> {
                       // v4 第 109 批：patch 检查未完成 → 显示极简加载页，
                       // 防止先渲染主界面再跳 patch 界面的闪屏（_patchChecked 门禁）。
                       ? (!_patchChecked
+                          // 静态占位（禁用 CircularProgressIndicator：永动帧源
+                          // 会让 pumpAndSettle 永不收敛——87 批前车之鉴）。
                           ? const Scaffold(
-                              body: Center(child: CircularProgressIndicator()))
+                              body: Center(child: Icon(Icons.schedule)))
                           : (_patchRunning && _patchState != null
                               // v4 第 109 批：有激活/未完成 patch → 先进 patch 模式
                               ? PatchRunScreen(
