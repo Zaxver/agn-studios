@@ -2,9 +2,12 @@
 library;
 
 import 'web_ui_tab_admin.dart' show webUiTabAdminJs;
+import 'web_ui_tab_engine.dart' show webUiTabEngineJs;
 
 /// 完整页面片段（原样保留既有 Dart 转义）+ 第七十六批管理四 tab 逻辑块
-/// （web_ui_tab_admin.dart：渠道/模型、人格/技能、记忆库、使用统计）。
+/// （web_ui_tab_admin.dart：渠道/模型、人格/技能、记忆库、使用统计）
+/// + 第一百零八批「引擎」tab 逻辑块（web_ui_tab_engine.dart：Agent 循环 /
+/// 命令执行 / 引擎参数；拼在末尾，既有块内容逐字不变）。
 const String webUiJsBlock = '''
 
 "use strict";
@@ -621,6 +624,7 @@ function switchTab(tab){
   else if(tab==="psn") tabPersonasSkills();
   else if(tab==="mem") tabMemories();
   else if(tab==="usage") tabUsage();
+  else if(tab==="engine") tabEngine();
 }
 function tabPerm(){
   fetchJSON("/api/tool-permissions").then(function(d){
@@ -839,4 +843,4 @@ document.addEventListener("keydown", function(e){
   }
 });
 bootstrap();
-''' + webUiTabAdminJs;
+''' + webUiTabAdminJs + webUiTabEngineJs;

@@ -91,6 +91,8 @@ main{flex:1;display:flex;flex-direction:column;min-width:0}
 .ubar-p{background:var(--accent);height:100%}
 .ubar-c{background:var(--ok);height:100%}
 .ubar-v{width:150px;flex:none;font-size:11px;color:var(--muted);text-align:right;white-space:nowrap}
+/* ===== 引擎 tab 新组件（v4 审计批，第 108 批）：复用既有 CSS 变量 ===== */
+.eng-range{font-size:11px;color:var(--muted);margin:4px 0 2px}
 /* 手机布局适配（v3 7.1 #18，第七十六批）：照抄既有 @media 一行式风格 */
 @media (max-width:720px){#sidebar{width:170px}.ubar-l{width:78px}.ubar-v{width:104px;font-size:10px}.chklist{max-height:180px}.card{padding:12px}header{gap:8px}}
 </style>''';

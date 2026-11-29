@@ -87,6 +87,7 @@ const String webUiBodyBlock = '''<body>
       <button data-tab="psn" onclick="switchTab('psn')">人格/技能</button>
       <button data-tab="mem" onclick="switchTab('mem')">记忆库</button>
       <button data-tab="usage" onclick="switchTab('usage')">使用统计</button>
+      <button data-tab="engine" onclick="switchTab('engine')">引擎</button>
     </div>
     <div id="settingsBody"><pre>加载中…</pre></div>
     <div class="btns"><button onclick="closeSettings()">关闭</button></div>
