@@ -228,9 +228,14 @@ class _AgnAppState extends State<AgnApp> {
               home: showSplash
                   ? _SplashGate(api: api)
                   : (_oobeCompleted
-                      ? (_patchRunning && _patchState != null
-                          // v4 第 109 批：有激活/未完成 patch → 先进 patch 模式
-                          ? PatchRunScreen(
+                      // v4 第 109 批：patch 检查未完成 → 显示极简加载页，
+                      // 防止先渲染主界面再跳 patch 界面的闪屏（_patchChecked 门禁）。
+                      ? (!_patchChecked
+                          ? const Scaffold(
+                              body: Center(child: CircularProgressIndicator()))
+                          : (_patchRunning && _patchState != null
+                              // v4 第 109 批：有激活/未完成 patch → 先进 patch 模式
+                              ? PatchRunScreen(
                               state: _patchState!,
                               patchName: _patchName,
                               patchId: _patchId,
@@ -241,8 +246,8 @@ class _AgnAppState extends State<AgnApp> {
                                 if (!mounted) return;
                                 setState(() => _patchRunning = false);
                               },
-                            )
-                          : MainScreen(api: api))
+                              )
+                          : MainScreen(api: api)))
                       : OobeScreen(onComplete: _onOobeComplete)),
               builder: (ctx, child) => MediaQuery(
                 data: MediaQuery.of(ctx)

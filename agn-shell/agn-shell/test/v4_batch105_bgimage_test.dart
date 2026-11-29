@@ -8,9 +8,7 @@
 /// - 落盘命名与扩展名推断（相册临时文件持久化约定）
 @Timeout(Duration(seconds: 240))
 library;
-
 import 'dart:io';
-import 'package:flutter/painting.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:agn_app/services/chat_bg.dart';
 
