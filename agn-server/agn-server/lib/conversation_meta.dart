@@ -12,6 +12,23 @@ Map<String, dynamic> _readMetaRaw(Map<String, dynamic> conv) {
   return meta;
 }
 
+/// v4 需求清单六章（第一百批）：会话模式三态（chat / code / dual）。
+///
+/// 语义：chat = 纯聊天（气泡强制、隐藏思考、预设回答，行为实现归 101/102 批）；
+/// code = 编码/工具模式；dual = 双模式兼容，由模型自行取舍。
+/// 缺省及非法值一律回退 [kDefaultConversationMode]（'code'）——与现状一致：
+/// 本批之前所有会话的既有形态就是 code 形态，升级零感知。
+const List<String> kConversationModes = <String>['chat', 'code', 'dual'];
+const String kDefaultConversationMode = 'code';
+
+/// 模式值归一：命中白名单返回规范化小写值，否则返回 null（调用方决定
+/// 保留原值 / 回退默认）。纯函数，不抛异常。
+String? normalizeConversationMode(dynamic v) {
+  if (v == null) return null;
+  final s = v.toString().trim().toLowerCase();
+  return kConversationModes.contains(s) ? s : null;
+}
+
 bool? _asBool(dynamic v) {
   if (v is bool) return v;
   if (v is num) return v != 0;
@@ -50,10 +67,19 @@ Map<String, dynamic> applyConversationMeta(
     meta['tags'] = v;
     result['tags'] = v;
   }
-
   if (patch.containsKey('group') && patch['group'] != null) {
     result['group'] = patch['group'].toString();
   }
+
+  // v4 第一百批：会话模式——白名单三态，非法值忽略（不落库、不报错）。
+  if (patch.containsKey('mode')) {
+    final m = normalizeConversationMode(patch['mode']);
+    if (m != null) {
+      meta['mode'] = m;
+      result['mode'] = m; // 镜像顶层（列表接口也带得到）
+    }
+  }
+
 
   // 字段不存在时不凭空写入 meta；有内容则整体替换为新拷贝。
   if (meta.isNotEmpty) result['meta'] = meta;
@@ -81,6 +107,9 @@ Map<String, dynamic> readConversationMeta(Map<String, dynamic> conv) {
     'tags': asTags(pick('tags', <String>[])),
     'archived': asBool(pick('archived', false), false),
     'group': (conv['group'] ?? meta['group'] ?? '').toString(),
+    // v4 第一百批：会话模式（meta 优先、顶层兼容、非法/缺失回退 code）。
+    'mode': normalizeConversationMode(pick('mode', null)) ??
+        kDefaultConversationMode,
   };
 }
 

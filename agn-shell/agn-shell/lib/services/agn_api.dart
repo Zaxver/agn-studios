@@ -662,6 +662,8 @@ class AgnApi {
       folder: pickStr('folder'),
       favorite: pickBool('favorite'),
       locked: pickBool('locked'),
+      // v4 第一百批：mode 归一（meta 优先、顶层兼容、非法/缺失 → code）。
+      mode: normalizeConvMode(pickStr('mode')) ?? kDefaultConvMode,
       messages: ((j['messages'] as List?) ?? [])
             .map((m) => ChatMessage.fromJson({
                   'id': m['id'],

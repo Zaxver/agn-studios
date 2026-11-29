@@ -761,6 +761,8 @@ class _MainScreenState extends State<MainScreen> {
         folder: patch.containsKey('folder') ? patch['folder']?.toString() : null,
         favorite: patch['favorite'] is bool ? patch['favorite'] as bool : null,
         locked: patch['locked'] is bool ? patch['locked'] as bool : null,
+        // v4 第一百批：会话模式乐观更新（非法值透传 null，保留原值）。
+        mode: normalizeConvMode(patch['mode']),
       );
     });
     try {
@@ -849,6 +851,59 @@ class _MainScreenState extends State<MainScreen> {
     // 空 folder 输入 = 移出所有文件夹（取消分类）。确定按钮已拦空串。
     await _patchConvMeta(c, {'folder': choice});
     if (mounted) _snack(trParams('已移入「{p0}」', {'p0': choice}));
+  }
+
+  /// v4 需求清单六章（第一百批）：模式值的显示文案（长按菜单右侧徽标 +
+  /// 选择对话框复用）。
+  String _convModeLabel(String mode) {
+    switch (normalizeConvMode(mode) ?? kDefaultConvMode) {
+      case 'chat':
+        return tr('聊天模式');
+      case 'dual':
+        return tr('双模式兼容');
+      default:
+        return tr('代码模式');
+    }
+  }
+
+  /// v4 需求清单六章（第一百批）：会话模式选择对话框（chat / code / dual）。
+  /// 仅空会话可达此处（调用方已做锁定判定），选中即 PATCH meta.mode。
+  Future<void> _pickConvMode(Conversation c) async {
+    final current = normalizeConvMode(c.mode) ?? kDefaultConvMode;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        backgroundColor: AppC.card,
+        title: Text(tr('会话模式'), style: const TextStyle(fontSize: 15)),
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+            child: Text(tr('发起会话后模式不可更改'),
+                style: TextStyle(fontSize: 11, color: Colors.grey[500])),
+          ),
+          for (final m in kConvModes)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, m),
+              child: Row(children: [
+                Icon(
+                    current == m
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                    size: 16,
+                    color: current == m ? AppC.link : Colors.grey[600]),
+                const SizedBox(width: 10),
+                Text(_convModeLabel(m),
+                    style: TextStyle(
+                        fontSize: 13,
+                        color: current == m ? AppC.link : AppC.fg)),
+              ]),
+            ),
+        ],
+      ),
+    );
+    if (choice == null || choice == current || !mounted) return;
+    await _patchConvMeta(c, {'mode': choice});
+    if (mounted) _snack(trParams('已切换到{p0}', {'p0': _convModeLabel(choice)}));
   }
 
   /// v4 第 96 批：Conversation → 纯函数层 Map 视图（复用 ConvMetaUi）。
@@ -6157,6 +6212,22 @@ final childRuns = c.id == _subAgentRunsConvId
               Text(tr('移入文件夹'),
                   style: TextStyle(fontSize: 13, color: AppC.fg)),
             ])),
+        // v4 需求清单六章（第一百批）：会话模式子菜单入口（三选）。
+        // 已有消息的会话模式已锁定——入口仍显示（灰化 + 提示），点开弹提示。
+        PopupMenuItem(
+            value: 'convMode',
+            height: 42,
+            child: Row(children: [
+              Icon(Icons.tune, size: 16, color: AppC.fg),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(tr('会话模式'),
+                    style: TextStyle(fontSize: 13, color: AppC.fg)),
+              ),
+              Text(
+                  tr(_convModeLabel(c.mode)),
+                  style: TextStyle(fontSize: 11, color: Colors.grey[500])),
+            ])),
         PopupMenuItem(
             value: 'archive',
             height: 42,
@@ -6215,6 +6286,14 @@ final childRuns = c.id == _subAgentRunsConvId
           break;
         case 'folder':
           await _pickFolder(c);
+          break;
+        // v4 第一百批：会话模式选择——空会话可选，有消息则锁定提示。
+        case 'convMode':
+          if (isConvModeLocked(c.messages)) {
+            _snack(tr('已有消息，模式已锁定'));
+            break;
+          }
+          await _pickConvMode(c);
           break;
         case 'archive':
           await widget.api.updateGroup(c.id, '归档');
