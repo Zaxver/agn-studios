@@ -945,40 +945,118 @@ class _DataPage extends StatefulWidget {
 
 class _DataPageState extends State<_DataPage> with _Cfg {
   // v1.4.0：移除 ChatGPT 兼容格式（需求：去掉 GPT 格式），仅保留 AGN 格式
-  String _mergePolicy = 'skip'; // skip / overwrite / keep_both
-  final Set<String> _scope = {'chats', 'settings'};
+  // v4 审计批（第 104 批）：导出改为服务端权威端点（GET /api/export），
+  // 敏感凭据由后端过滤，前端不再自行拼装（旧路径会把 extras.sync 明文带走）。
+  final Set<String> _scope = {'chats', 'settings', 'memories', 'personas'};
   bool _busy = false;
-
+  String _targetFormat = 'dshgo';
   @override
   AgnApi get api => widget.api;
+
+  /// 本地文件保存目录（既有先例：应用文档目录 + 时间戳文件名）。
+  Future<String> _stampName(String prefix, String ext) async {
+    final dir = await getApplicationDocumentsDirectory();
+    final stamp = DateTime.now()
+        .toIso8601String()
+        .replaceAll(':', '-')
+        .replaceAll('.', '-')
+        .substring(0, 19);
+    return '${dir.path}/$prefix-$stamp.$ext';
+  }
+
+  String get _stamp => DateTime.now()
+      .toIso8601String()
+      .replaceAll(':', '-')
+      .replaceAll('.', '-')
+      .substring(0, 19);
 
   Future<void> _export() async {
     setState(() => _busy = true);
     try {
-      final data = await api.exportAllData();
-      // 按导出范围裁剪（未勾选的不写入文件）
+      final data = await api.exportAgnData();
+      // 按导出范围裁剪（未勾选的不写入文件；note 为敏感项提示，始终保留）
       final scoped = <String, dynamic>{
+        'format': data['format'],
         'version': data['version'],
         'exported_at': data['exported_at'],
+        if (_scope.contains('settings') && data['config'] != null)
+          'config': data['config'],
+        if (_scope.contains('chats') && data['conversations'] != null)
+          'conversations': data['conversations'],
+        if (_scope.contains('memories') && data['memories'] != null)
+          'memories': data['memories'],
+        if (data['note'] != null) 'note': data['note'],
       };
-      if (_scope.contains('settings')) scoped['config'] = data['config'];
-      if (_scope.contains('chats')) scoped['conversations'] = data['conversations'];
-      if (_scope.contains('personas')) scoped['personas'] = data['personas'];
-      if (_scope.contains('memories')) scoped['memories'] = data['memories'];
-
       final content = const JsonEncoder.withIndent('  ').convert(scoped);
-      const ext = 'agn.json';
-      final dir = await getApplicationDocumentsDirectory();
-      final stamp = DateTime.now().toIso8601String()
-          .replaceAll(':', '-')
-          .replaceAll('.', '-')
-          .substring(0, 19);
-      final f = File('${dir.path}/agn-backup-$stamp.$ext');
+      final path = await _stampName('agn-backup', 'agn.json');
+      final f = File(path);
       await f.writeAsString(content);
       if (!mounted) return;
-      TopToast.show(context, trParams('已导出到：{p0}', {'p0': f.path}));
+      final n = ((scoped['conversations'] as List?) ?? const []).length;
+      TopToast.show(
+          context,
+          trParams('已导出 {p0} 个对话到：{p1}',
+              {'p0': n, 'p1': f.path}));
     } catch (e) {
-      if (mounted) TopToast.show(context, trParams('导出失败: {p0}', {'p0': e}), error: true);
+      if (mounted) {
+        TopToast.show(context, trParams('导出失败: {p0}', {'p0': e}),
+            error: true);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// 导出为其他家格式（dshgo / operit / rikkahub）。
+  /// dshgo 返回 files 文本数组（单会话文件），逐个落盘。
+  Future<void> _exportToTarget() async {
+    setState(() => _busy = true);
+    try {
+      final r = await api.exportToTargetFormat(
+        format: _targetFormat,
+        all: true,
+      );
+      final dir = await getApplicationDocumentsDirectory();
+      final files = (r['files'] as List?) ?? const [];
+      if (files.isEmpty) {
+        // operit / rikkahub 是单文件聚合格式（服务端返回 chats / conversations）
+        final data = r['chats'] ?? r['conversations'];
+        if (data is List && data.isNotEmpty) {
+          final ext = _targetFormat == 'operit' ? 'operit.json' : 'rikka.json';
+          final f = File('${dir.path}/agn-$_targetFormat-$_stamp.$ext');
+          await f.writeAsString(
+              const JsonEncoder.withIndent('  ').convert(data));
+          if (!mounted) return;
+          TopToast.show(
+              context,
+              trParams('已导出 {p0} 个对话到：{p1}',
+                  {'p0': data.length, 'p1': f.path}));
+          return;
+        }
+        if (!mounted) return;
+        TopToast.show(context, tr('无可导出的会话'));
+        return;
+      }
+      var i = 0;
+      String? first;
+      for (final t in files) {
+        i++;
+        final f = File('${dir.path}/dshgo-$_stamp-$i.dshgo');
+        await f.writeAsString(t as String);
+        first ??= f.path;
+      }
+      if (!mounted) return;
+      TopToast.show(
+          context,
+          files.length == 1
+              ? trParams('已导出到：{p0}', {'p0': first ?? ''})
+              : trParams('已导出 {p0} 个 .dshgo 文件到：{p1}',
+                  {'p0': files.length, 'p1': dir.path}));
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, trParams('导出失败: {p0}', {'p0': e}),
+            error: true);
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -996,24 +1074,60 @@ class _DataPageState extends State<_DataPage> with _Cfg {
       final bytes = await files.first.readAsBytes();
       final data = jsonDecode(utf8.decode(bytes));
       if (data is! Map<String, dynamic>) {
+        if (!mounted) return;
         TopToast.show(context, tr('文件格式不正确（需要 JSON 对象）'));
         return;
       }
-      final result = await api.importAllData(data, mergePolicy: _mergePolicy);
+      setState(() => _busy = true);
+      // 三种来源分流：AGN 自有格式 / DeepSeek 网页端单会话 / 旧版前端备份
+      if (data['format'] == 'agn-export') {
+        final r = await api.importAgnData(data);
+        if (!mounted) return;
+        TopToast.show(
+            context,
+            trParams('导入完成：对话 +{p0}（跳过 {p1}）· 记忆 +{p2}',
+                {
+                  'p0': r['conversations_imported'] ?? 0,
+                  'p1': r['conversations_skipped'] ?? 0,
+                  'p2': r['memories_imported'] ?? 0,
+                }));
+        return;
+      }
+      if (data['messages'] is List && data['current_message_id'] != null) {
+        // DeepSeek 网页端 chat_sessions/<uuid>.json
+        final r = await api.importDeepSeekWeb(data);
+        if (!mounted) return;
+        final c = r['conversation'];
+        final title = c is Map ? (c['title'] ?? '') : '';
+        final msgN = c is Map ? (c['messages'] ?? 0) : 0;
+        TopToast.show(
+            context,
+            trParams('已导入 DeepSeek 会话「{p0}」（{p1} 条消息）',
+                {'p0': title, 'p1': msgN}));
+        return;
+      }
+      // 旧版前端拼装的备份（向后兼容：仍走前端合并逻辑）
+      final result = await api.importAllData(data, mergePolicy: 'skip');
       if (!mounted) return;
-      TopToast.show(context, result.ok
-          ? trParams('导入完成（{p0}）：对话 +{p1} · 记忆 +{p2} · 角色卡 +{p3}', {'p0': _mergePolicyLabel, 'p1': result.conversations, 'p2': result.memories, 'p3': result.personas})
-          : tr('导入失败'));
+      TopToast.show(
+          context,
+          result.ok
+              ? trParams('导入完成：对话 +{p0} · 记忆 +{p1} · 角色卡 +{p2}',
+                  {
+                    'p0': result.conversations,
+                    'p1': result.memories,
+                    'p2': result.personas,
+                  })
+              : tr('导入失败'));
     } catch (e) {
-      if (mounted) TopToast.show(context, trParams('导入失败: {p0}', {'p0': e}), error: true);
+      if (mounted) {
+        TopToast.show(context, trParams('导入失败: {p0}', {'p0': e}),
+            error: true);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
-
-  String get _mergePolicyLabel => switch (_mergePolicy) {
-        'overwrite' => tr('覆盖同名项'),
-        'keep_both' => tr('保留双方'),
-        _ => tr('跳过重复项'),
-      };
 
   Future<void> _confirmClearConversations() async {
     final ok = await showDialog<bool>(
@@ -1105,6 +1219,64 @@ class _DataPageState extends State<_DataPage> with _Cfg {
                   icon: const Icon(Icons.file_download_outlined, size: 18),
                   label: Text(tr('导出到本地存储')),
                 ),
+                _secLabel(tr('导出为其他格式')),
+                _secNote(tr('转成 dsh-go / Operit / RikkaHub 的格式；'
+                    'dsh-go 为单会话文件，多会话逐个保存。')),
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.swap_horiz,
+                      size: 20, color: Brand.primary),
+                  title: Text(tr('导出格式'), style: TextStyle(fontSize: 14)),
+                  subtitle: Text(
+                      switch (_targetFormat) {
+                        'operit' => tr('.operit（Operit 对话格式）'),
+                        'rikkahub' => tr('.rikka（RikkaHub 对话格式）'),
+                        _ => tr('.dshgo（dsh-go 对话文件）'),
+                      },
+                      style:
+                          TextStyle(fontSize: 11, color: Colors.grey[600])),
+                  trailing: const Icon(Icons.chevron_right,
+                      size: 18, color: Colors.grey),
+                  onTap: () async {
+                    final v = await showModalBottomSheet<String>(
+                      context: context,
+                      backgroundColor: AppC.sheet2,
+                      builder: (ctx) => SafeArea(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (final (k, t) in [
+                              ('dshgo', tr('.dshgo（dsh-go 对话文件）')),
+                              ('operit', tr('.operit（Operit 对话格式）')),
+                              ('rikkahub', tr('.rikka（RikkaHub 对话格式）')),
+                            ])
+                              ListTile(
+                                dense: true,
+                                title: Text(t,
+                                    style: const TextStyle(fontSize: 13)),
+                                trailing: _targetFormat == k
+                                    ? Icon(Icons.check,
+                                        size: 16, color: Brand.primary)
+                                    : null,
+                                onTap: () => Navigator.pop(ctx, k),
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                    if (v != null) setState(() => _targetFormat = v);
+                  },
+                ),
+                const SizedBox(height: 8),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                      backgroundColor: AppC.card2,
+                      foregroundColor: Colors.white),
+                  onPressed: _exportToTarget,
+                  icon: const Icon(Icons.file_upload_outlined, size: 18),
+                  label: Text(tr('导出为其他格式')),
+                ),
                 _secLabel(tr('恢复')),
                 ListTile(
                   dense: true,
@@ -1119,45 +1291,8 @@ class _DataPageState extends State<_DataPage> with _Cfg {
                       size: 18, color: Colors.grey),
                   onTap: _import,
                 ),
-                ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.merge_outlined,
-                      size: 20, color: Brand.primary),
-                  title: Text(trParams('恢复时合并策略：{p0}', {'p0': _mergePolicyLabel}),
-                      style: const TextStyle(fontSize: 14)),
-                  trailing: const Icon(Icons.chevron_right,
-                      size: 18, color: Colors.grey),
-                  onTap: () async {
-                    final v = await showModalBottomSheet<String>(
-                      context: context,
-                      backgroundColor: AppC.sheet2,
-                      builder: (ctx) => SafeArea(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            for (final (k, t) in [
-                              ('skip', tr('跳过重复项（推荐）')),
-                              ('overwrite', tr('覆盖同名项')),
-                              ('keep_both', tr('保留双方（可能重复）')),
-                            ])
-                              ListTile(
-                                dense: true,
-                                title: Text(t,
-                                    style: const TextStyle(fontSize: 13)),
-                                trailing: _mergePolicy == k
-                                    ? Icon(Icons.check,
-                                        size: 16, color: Brand.primary)
-                                    : null,
-                                onTap: () => Navigator.pop(ctx, k),
-                              ),
-                          ],
-                        ),
-                      ),
-                    );
-                    if (v != null) setState(() => _mergePolicy = v);
-                  },
-                ),
+                _secNote(tr('支持 AGN 自有格式（.agn.json，会话按 id 去重跳过）、'
+                    'DeepSeek 网页端导出的单会话 JSON、旧版备份文件。')),
                 _secLabel(tr('清理')),
                 ListTile(
                   dense: true,

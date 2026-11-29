@@ -2327,6 +2327,55 @@ class AgnApi {
     };
   }
 
+  // ============ v4 审计批（第 104 批）：数据导出与导入（服务端端点） ============
+  /// AGN 自有格式全量导出（GET /api/export）——返回 .agn.json 内容本体。
+  /// 敏感凭据（API Key / vault / 云同步密码 / 网关令牌）由服务端过滤，
+  /// 前端不做二次拼装，直接落盘即为完整导出文件。
+  Future<Map<String, dynamic>> exportAgnData() async {
+    _ensure();
+    final d = await _http('GET', '/api/export');
+    if (d is Map<String, dynamic>) return d;
+    throw '导出返回异常: $d';
+  }
+
+  /// AGN 自有格式导入（POST /api/import）——body 为导出文件 JSON 本体。
+  /// 会话按 id 去重（已存在 → skipped），事务式：任一校验失败零写入。
+  Future<Map<String, dynamic>> importAgnData(Map<String, dynamic> data) async {
+    _ensure();
+    final d = await _http('POST', '/api/import', data);
+    if (d is Map<String, dynamic>) return d;
+    throw '导入返回异常: $d';
+  }
+
+  /// 导出为其他家格式（POST /api/export/target）。
+  /// [format]：dshgo / operit / rikkahub（别名 dsh-go、rikka 由服务端归一）。
+  /// [ids] 指定会话；[all]=true 导出全部。dshgo 返回 files 文本数组
+  /// （单会话文件，多会话需逐个保存）。
+  Future<Map<String, dynamic>> exportToTargetFormat({
+    required String format,
+    List<String>? ids,
+    bool all = false,
+  }) async {
+    _ensure();
+    final body = <String, dynamic>{
+      'format': format,
+      if (all) 'all': true,
+      if (ids != null && ids.isNotEmpty) 'conversation_ids': ids,
+    };
+    final d = await _http('POST', '/api/export/target', body);
+    if (d is Map<String, dynamic>) return d;
+    throw '导出返回异常: $d';
+  }
+
+  /// DeepSeek 网页端单会话 JSON 导入（POST /api/import/deepseek）。
+  /// [data] 为 chat_sessions/<uuid>.json 解析出的会话对象。
+  Future<Map<String, dynamic>> importDeepSeekWeb(Map<String, dynamic> data) async {
+    _ensure();
+    final d = await _http('POST', '/api/import/deepseek', {'data': data});
+    if (d is Map<String, dynamic>) return d;
+    throw '导入返回异常: $d';
+  }
+
   /// 导入备份数据。
   /// - config：整体覆盖（恢复设置的既有语义）
   /// - conversations / memories / personas：按 [mergePolicy] 真实合并
