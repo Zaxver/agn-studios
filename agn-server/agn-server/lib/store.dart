@@ -117,7 +117,16 @@ class Store {
           'system_prompt': '',
           // v1.4.0：上下文长度每模型自配（models[].ctx），不再有全局选项；
           // 自动压缩阈值改百分比 50-95
-          'auto_compress': <String, dynamic>{'enabled': true, 'threshold_pct': 80, 'keep_recent': 6},
+          // v4 第 103 批：双引擎分档——soft_threshold_pct 软压缩档（LLM 智能摘要，
+          // 默认 50），threshold_pct 硬压缩档（既有截断式，默认 80）；
+          // compress_model 专用压缩模型（'' 缺省 → summary/title/主模型回退）。
+          'auto_compress': <String, dynamic>{
+            'enabled': true,
+            'threshold_pct': 80,
+            'soft_threshold_pct': 50,
+            'compress_model': '',
+            'keep_recent': 6,
+          },
           'summary': <String, dynamic>{'enabled': false, 'by_count': false, 'count_threshold': 30},
           'image_history_turns': 5,
           'media_history_turns': 3,
@@ -503,6 +512,75 @@ class Store {
     c['updatedAt'] = _now();
     markDirty();
     return msgId;
+  }
+
+  // ================= 摘要消息（v4 第 103 批：软压缩） =================
+  /// 落库一条上下文摘要消息（role='system', type='summary'）。
+  ///
+  /// 特殊标记 [type]='summary'：前端据此渲染「上下文摘要」卡片（可编辑）；
+  /// [structured] 与 [parts] 记在 metadata 里，供四段卡片渲染与二次编辑；
+  /// [covered] 记录本次摘要覆盖的消息 id 列表（便于回溯「摘要覆盖了哪些轮次」）。
+  /// 同会话已存在 type='summary' 的消息时**替换**它（只保留最新一条摘要，
+  /// 避免多份摘要互相矛盾、也避免历史被反复堆叠）；被替换的旧摘要 id 通过
+  /// [replacedId] 返回，没有旧摘要时为空串。
+  ({String id, String replacedId}) upsertSummaryMessage(
+    String convId,
+    String content, {
+    Map<String, dynamic>? parts,
+    bool structured = false,
+    List<String> covered = const [],
+    String model = '',
+    String promptVersion = '',
+  }) {
+    final c = convById(convId);
+    if (c == null) return (id: '', replacedId: '');
+    final msgs = c['messages'] as List;
+    var replacedId = '';
+    for (var i = msgs.length - 1; i >= 0; i--) {
+      final m = msgs[i];
+      if (m is Map && m['type'] == 'summary') {
+        replacedId = (m['id'] ?? '').toString();
+        msgs.removeAt(i);
+        break;
+      }
+    }
+    final now = _now();
+    final msgId = Ids.timeOrdered('m');
+    final record = <String, dynamic>{
+      'id': msgId,
+      'role': 'system',
+      'type': 'summary',
+      'content': content,
+      'timestamp': now,
+      'summary': <String, dynamic>{
+        'structured': structured,
+        if (parts != null) 'parts': parts,
+        if (covered.isNotEmpty) 'covered': covered,
+        if (model.isNotEmpty) 'model': model,
+        if (promptVersion.isNotEmpty) 'prompt_version': promptVersion,
+        'created_at': now,
+      },
+    };
+    // 摘要追加到会话末尾（它就是本轮的产物，前端按 type='summary' 渲染卡片）；
+    // 历史组装时由 llm 侧单独抽出来注入，不与普通轮次混算预算。
+    msgs.add(record);
+    c['updatedAt'] = now;
+    markDirty();
+    return (id: msgId, replacedId: replacedId);
+  }
+
+  /// 读取会话中最新一条摘要消息（没有则 null）。
+  Map<String, dynamic>? latestSummaryMessage(String convId) {
+    final c = convById(convId);
+    if (c == null) return null;
+    final msgs = (c['messages'] as List?) ?? const [];
+    for (var i = msgs.length - 1; i >= 0; i--) {
+      final m = msgs[i];
+      if (m is Map && m['type'] == 'summary') {
+        return Map<String, dynamic>.from(m);
+      }
+    }
+    return null;
   }
 
   void appendExchange(String convId, String userText, String assistantText,
