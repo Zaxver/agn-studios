@@ -32,6 +32,8 @@ import '../services/bridge_dispatch.dart' show BridgeDispatcher;
 import '../services/device_tool_router.dart' show DeviceToolExecutor;
 import '../services/system_channel.dart';
 import '../services/message_queue.dart';
+// v4 需求清单六章（第 102 批）：chat 模式三预设回答 chip 纯逻辑层。
+import '../services/suggest_replies_ui.dart';
 // v4 审计批（第 96 批）：会话元数据 UI（置顶/收藏/锁定/文件夹/归档 +
 // 侧栏筛选/搜索/排序纯函数）。
 import '../services/conv_meta_ui.dart';
@@ -157,6 +159,12 @@ class _MainScreenState extends State<MainScreen> {
   RenderConfig _renderConfig = const RenderConfig();
   bool _renderConfigLoaded = false;
   bool _sending = false;
+  // v4 需求清单六章（第 102 批）：chat 模式三预设回答 chip。
+  // 数据源 = 后端回合结束后经 WS 下发的 suggest_replies 事件；点击只
+  // **填入输入框不直接发送**（用户可再编辑，见 suggest_replies_ui 注释）。
+  List<String> _suggestChips = const [];
+  /// chip 归属会话（切会话即清，防跨会话残留）。
+  String? _suggestChipsConvId;
   // v1.4.11：当前流式回复所属会话（发送时记录）——生成中切到别的会话时，
   // 旧会话的流式内容/完成事件按会话隔离，不再串到当前界面
   String? _streamConvId;
@@ -1028,6 +1036,47 @@ class _MainScreenState extends State<MainScreen> {
         evConv != _currentConvId;
   }
 
+  /// v4 需求清单六章（第 102 批）：当前会话是否 code 模式。
+  /// code 模式整块不出建议 chip（规格）。Conversation.mode 缺失（第 100 批
+  /// 字段未落库）→ 视为非 code（按 chat），不影响既有行为。
+  bool _isCodeModeConv() {
+    final m = (_currentConv?.mode ?? '').toString().trim().toLowerCase();
+    return m == 'code' || m == 'coding' || m == 'programming';
+  }
+
+  /// v4 需求清单六章（第 102 批）：点击建议 chip → **填入输入框**（不直接发送）。
+  /// 用户可再编辑后自己按发送，保留最终控制权（决策理由见
+  /// `suggest_replies_ui.dart` 的 composeInputAfterChipTap 文档）。
+  void _applySuggestChip(String chip) {
+    final next = composeInputAfterChipTap(_inputCtrl.text, chip);
+    if (next == _inputCtrl.text) return;
+    setState(() {
+      // 已采用建议 → chip 使命完成，立即清空（放在改文本之前：即便
+      // TextField.onChanged 被程序化赋值触发，_suggestChips 已空 → 幂等无害）
+      final clear = shouldClearSuggestChips(inputDirty: true);
+      if (clear) {
+        _suggestChips = const [];
+        _suggestChipsConvId = null;
+      }
+      _inputCtrl.text = next;
+      // 光标移到末尾（与手动输入一致性）
+      _inputCtrl.selection =
+          TextSelection.collapsed(offset: _inputCtrl.text.length);
+    });
+  }
+
+  /// v4 需求清单六章（第 102 批）：用户手动改动输入框 → 建议 chip 已过时，
+  /// 立即清除（幂等：无 chip 时直接返回，避免程序化赋值引发无谓重建）。
+  void _clearSuggestChipsOnInput() {
+    if (_suggestChips.isEmpty) return;
+    if (!shouldClearSuggestChips(inputDirty: true)) return;
+    if (!mounted) return;
+    setState(() {
+      _suggestChips = const [];
+      _suggestChipsConvId = null;
+    });
+  }
+
   void _handleWsMessage(Map<String, dynamic> data) {
     // v1.4.12：流式内容块追加——同类连续块合并（思考流/正文流），
     // 异类（思考→正文→工具→正文…）自然分块，保序渲染互不覆盖
@@ -1351,6 +1400,28 @@ class _MainScreenState extends State<MainScreen> {
           _maybeSendNextQueued();
         }
         break;
+      case kSuggestRepliesEventType:
+        // v4 需求清单六章（第 102 批）：chat 模式三预设回答——后端回合结束
+        // 后异步预思考，此处挂 chip（输入框下方横排）。会话隔离沿用
+        // _evForHiddenConv 同语义；生成中/code 模式不挂（纯函数判定）。
+        // 事件可能永不到达（无 Key/超时/解析失败/非 chat）→ 长期零 chip 可运行。
+        if (!suggestEventForConv(data, _currentConvId)) break;
+        {
+          final chips = parseSuggestChips(data);
+          if (!shouldShowSuggestChips(
+            chips: chips,
+            codeMode: _isCodeModeConv(),
+            sending: _sending,
+          )) {
+            break;
+          }
+          setState(() {
+            _suggestChips = chips;
+            _suggestChipsConvId = (data['conversation_id'] ?? _currentConvId)
+                ?.toString();
+          });
+        }
+        break;
       case 'error':
         // v1.4.11：会话隔离——错误属于其他会话（生成中切走了）→ 静默收尾，
         // 不把错误红框画到当前会话（回原会话可看到落库的部分内容）
@@ -1419,6 +1490,11 @@ class _MainScreenState extends State<MainScreen> {
         _currentConvId = id;
         _currentConv = conv;
         _pendingText = '';
+        // v4 需求清单六章（第 102 批）：切会话 → 清建议 chip（防跨会话残留）
+        if (shouldClearSuggestChips(convChanged: true)) {
+          _suggestChips = const [];
+          _suggestChipsConvId = null;
+        }
         _applyStatsFor(id); // v1.4.13：统计随会话切换
         // v4 目标系统（第 94 批）：切会话先清旧卡片（防跨会话串显示），
         // 真实 goal 由紧随其后的 _refreshGoal 异步拉取填充。
@@ -1668,6 +1744,11 @@ class _MainScreenState extends State<MainScreen> {
       _sending = true;
       _attachments.clear();
       _attachmentPanelOpen = false;
+      // v4 需求清单六章（第 102 批）：新一轮发送 → 清建议 chip（已过时）
+      if (shouldClearSuggestChips(sending: true)) {
+        _suggestChips = const [];
+        _suggestChipsConvId = null;
+      }
       if (!resend && _currentConv != null) {
         localUserMsg = ChatMessage(
           id: 'p${DateTime.now().millisecondsSinceEpoch}',
@@ -4075,6 +4156,9 @@ class _MainScreenState extends State<MainScreen> {
                           textInputAction: _enterToSend
                               ? TextInputAction.send
                               : TextInputAction.newline,
+                          // v4 需求清单六章（第 102 批）：用户动手输入 → 建议 chip
+                          // 已过时立即清除（程序化赋值时 _suggestChips 已空，幂等）
+                          onChanged: (_) => _clearSuggestChipsOnInput(),
                           onSubmitted: _enterToSend
                               ? (_) {
                                   if (!_isInputEmpty) _sendMessage();
@@ -4207,7 +4291,10 @@ class _MainScreenState extends State<MainScreen> {
                 ],
               ),
             ),
-            // —— token 统计行 ——
+            // —— v4 需求清单六章（第 102 批）：chat 模式三预设回答 chip
+            // （AI 回复完成后在输入框下方横排，点击填入输入框不直接发送）——
+            _buildSuggestChips(),
+// —— token 统计行 ——
             _buildTokenCounter(),
           ],
         ),
@@ -5551,6 +5638,70 @@ for (final p in widget.api.personas)
     return '${s}s';
   }
 
+  /// v4 需求清单六章（第 102 批）：三预设回答 chip 区。
+  ///
+  /// 位置：输入框下方、token 统计行上方（规格「输入框下方弹出」）。
+  /// 显示条件（全部满足）：非 code 模式、非生成中、有归属当前会话的条目。
+  /// 点击 = 填入输入框（不直接发送，用户可再编辑）。
+  Widget _buildSuggestChips() {
+    if (_isCodeModeConv()) return const SizedBox.shrink();
+    if (_sending) return const SizedBox.shrink();
+    if (_suggestChips.isEmpty) return const SizedBox.shrink();
+    // 归属校验：切会话后旧会话的 chip 不再显示（即便 _selectConv 清理遗漏）
+    if (_suggestChipsConvId != null &&
+        _currentConvId != null &&
+        _suggestChipsConvId != _currentConvId) {
+      return const SizedBox.shrink();
+    }
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 2, 10, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(left: 2, bottom: 3),
+            child: Text(
+              tr('建议回复'),
+              style: TextStyle(fontSize: 10, color: Colors.grey[600]),
+            ),
+          ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final chip in _suggestChips)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6, bottom: 2),
+                    child: GestureDetector(
+                      onTap: () => _applySuggestChip(chip),
+                      child: Container(
+                        constraints: const BoxConstraints(maxWidth: 220),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: AppC.card2,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: Brand.primary.withValues(alpha: 0.35),
+                            width: 0.8,
+                          ),
+                        ),
+                        child: Text(
+                          chip,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: AppC.fg),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
   Widget _buildTokenCounter() {
     // 真实统计：来自最近一次生成的 usage / 实测计时；无数据显示 —
     final cfg = (widget.api.configSnapshot['agent'] ?? const {})

@@ -662,6 +662,8 @@ class AgnApi {
       folder: pickStr('folder'),
       favorite: pickBool('favorite'),
       locked: pickBool('locked'),
+      // v4 第 102 批：会话模式（第 100 批 mode 字段）——缺失 → ''（按 chat）
+      mode: pickStr('mode'),
       messages: ((j['messages'] as List?) ?? [])
             .map((m) => ChatMessage.fromJson({
                   'id': m['id'],

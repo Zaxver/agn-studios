@@ -1098,6 +1098,8 @@ const Map<String, String> _en = {
   '该消息没有可朗读的文本': 'Nothing to read aloud in this message',
   '朗读不可用：': 'Text-to-speech unavailable: ',
   '正在朗读… 点击停止': 'Reading aloud… Tap to stop',
+  // ── v4 需求清单六章（第一百零二批）：chat 模式三预设回答 ──
+  '建议回复': 'Suggested replies',
   '创建时间 {p0} · {p1}': 'Created {p0} · {p1}',
   '邮箱 {p0} · 计划 {p1}': 'Email {p0} · Plan {p1}',
   // —— v4 目标系统（第 94 批）：会话级 goal 卡片 / 斜杠命令 ——
@@ -2203,6 +2205,8 @@ const Map<String, String> _ja = {
   '该消息没有可朗读的文本': '読み上げるテキストがありません',
   '朗读不可用：': '読み上げを利用できません：',
   '正在朗读… 点击停止': '読み上げ中… タップで停止',
+  // ── v4 需求清单六章（第一百零二批）：chat 模式三预设回答 ──
+  '建议回复': '返信候補',
   '创建时间 {p0} · {p1}': '作成 {p0} · {p1}',
   '邮箱 {p0} · 计划 {p1}': 'メール {p0} · プラン {p1}',
   // —— v4 目标系统（第 94 批）：会话级 goal 卡片 / 斜杠命令 ——

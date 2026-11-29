@@ -14,7 +14,10 @@ class Conversation {
   final String folder;
   final bool favorite;
   final bool locked;
-
+  /// v4 需求清单六章（第 102 批）：会话模式（第 100 批提供的 `mode` 字段）。
+  /// 本基线该字段可能尚未落库 → 解析缺省为 ''（= 未声明，按 chat 处理），
+  /// 一旦后端下发 'code' / 'chat' 等真实值即按值判定，前向兼容零破坏。
+  final String mode;
   Conversation({
     required this.id,
     required this.title,
@@ -26,6 +29,7 @@ class Conversation {
     this.folder = '',
     this.favorite = false,
     this.locked = false,
+    this.mode = '',
   });
 
   /// 归档会话：副本 + 新 group（group 为 final，归档时整体替换）
@@ -43,6 +47,7 @@ class Conversation {
         folder: folder ?? this.folder,
         favorite: favorite ?? this.favorite,
         locked: locked ?? this.locked,
+        mode: mode,
       );
 
   factory Conversation.fromJson(Map<String, dynamic> json) {
@@ -57,6 +62,8 @@ class Conversation {
       createdAt: json['created_at'] ?? json['createdAt'] ?? '',
       updatedAt: json['updated_at'] ?? json['updatedAt'] ?? '',
       workspace: json['workspace'],
+      // v4 第 102 批：mode 字段前向兼容（缺失 → ''，按 chat 处理）
+      mode: (json['mode'] ?? '').toString(),
     );
   }
 }
