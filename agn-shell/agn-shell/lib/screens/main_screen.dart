@@ -39,6 +39,8 @@ import '../services/suggest_replies_ui.dart';
 import '../services/conv_meta_ui.dart';
 import '../services/chat_mode_ui.dart';
 import '../services/a11y_keeper.dart';
+// v4 需求清单 13-D（第一百零五批）：聊天背景自定义图片（纯函数层）。
+import '../services/chat_bg.dart';
 import 'settings_screen.dart';
 import 'gateway_screen.dart';
 import 'workspace_screen.dart';
@@ -518,6 +520,42 @@ class _MainScreenState extends State<MainScreen> {
   bool get _chatShowThinking =>
       readChatShowThinking(_generalCfg);
 
+  /// v4 需求清单 13-D（第一百零五批）：当前聊天背景文件。
+  /// null = 未设置 / 配置无效 / 文件已被删除 —— 调用方按「无背景」渲染，
+  /// 与改动前零差异。
+  File? get _chatBgFile => ChatBg.hasBackground(
+      widget.api.dataDirPath, _generalCfg[ChatBg.pathKey])
+      ? ChatBg.resolveFile(
+          widget.api.dataDirPath, _generalCfg[ChatBg.pathKey])
+      : null;
+
+  /// 暗化蒙层强度（非法值回退默认 0.3）。
+  double get _chatBgDim =>
+      ChatBg.clampDim(_generalCfg[ChatBg.dimKey]);
+
+  /// v4 需求清单 13-D（第一百零五批）：聊天背景层——背景图 + 之上黑色
+  /// 半透明蒙层（保证气泡文字可读）。图片解码失败时 errorBuilder 给出透明
+  /// 结果，聊天界面等于回到无背景态，不会黑屏也不会弹错。
+  Widget _buildChatBgLayer() {
+    final f = _chatBgFile;
+    if (f == null) return const SizedBox.shrink();
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Image.file(
+          f,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+        ),
+        // 蒙层：ForegroundContainer 用 IgnorePointer 等价——纯装饰层，
+        // 绝不能吞掉消息区的手势（滚动/长按/左滑引用）。
+        IgnorePointer(
+          child: Container(color: ChatBg.dimColor(_chatBgDim)),
+        ),
+      ],
+    );
+  }
 
   BorderRadius get _userBubbleRadius => switch (_bubbleStyle) {
         '直角' => BorderRadius.circular(4),
@@ -2095,6 +2133,11 @@ class _MainScreenState extends State<MainScreen> {
             Expanded(
               child: Stack(
                 children: [
+                  // v4 需求清单 13-D（第一百零五批）：聊天背景层。
+                  // 位于消息列表之下；无背景 / 文件失效时返回 SizedBox.shrink()
+                  // ——布局与改动前零差异（不占位、不遮挡）。
+                  if (_chatBgFile != null)
+                    Positioned.fill(child: _buildChatBgLayer()),
                   Positioned.fill(child: _buildMessageList()),
                   // 附件面板打开时：点击消息区任意位置关闭面板
                   if (_attachmentPanelOpen)

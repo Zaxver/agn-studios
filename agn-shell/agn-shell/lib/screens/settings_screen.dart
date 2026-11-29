@@ -14,12 +14,14 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:agn_server/skill_importer.dart' show kDefaultGithubMirror;
 import '../models/agn_models.dart';
 import '../services/agn_api.dart';
 import '../services/brand.dart';
 import '../services/agn_theme.dart';
 import '../services/dynamic_color_service.dart';
+import '../services/chat_bg.dart';
 import '../services/search_source_config.dart';
 import '../services/chat_mode_ui.dart';
 import '../services/system_channel.dart';
@@ -752,6 +754,8 @@ class _ThemePageState extends State<_ThemePage> with _Cfg {
 
   bool _dcBusy = false;
   Map<String, dynamic>? _dcResult;
+  /// v4 需求清单 13-D（第一百零五批）：聊天背景选图进行中（防重入）。
+  bool _bgBusy = false;
 
   Future<void> _resolveDynamicColor() async {
     setState(() => _dcBusy = true);
@@ -780,6 +784,162 @@ class _ThemePageState extends State<_ThemePage> with _Cfg {
     }
   }
 
+  /// v4 需求清单 13-D（第一百零五批）：从相册选图 → 立刻拷贝进应用持久
+  /// 目录（相册临时文件随时可能被系统清理）→ 配置写相对路径。
+  /// 与角色卡头像（`dataDirPath/avatars/`）同构，只是目录换成 `chat_bg/`。
+  Future<void> _pickChatBg() async {
+    if (_bgBusy) return;
+    setState(() => _bgBusy = true);
+    try {
+      final x = await ImagePicker()
+          .pickImage(source: ImageSource.gallery, imageQuality: 85);
+      if (x == null) return;
+      final dataDir = api.dataDirPath;
+      if (dataDir == null || dataDir.isEmpty) {
+        if (mounted) {
+          TopToast.show(context, tr('应用数据目录不可用，无法保存背景图'),
+              error: true);
+        }
+        return;
+      }
+      final rel = await ChatBg.copyInto(
+        File(x.path),
+        Directory('$dataDir/${ChatBg.dirName}'),
+        originalName: x.name,
+      );
+      patch({
+        'general': {ChatBg.pathKey: rel}
+      });
+      if (mounted) TopToast.show(context, tr('已更换聊天背景'));
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, trParams('选择失败: {p0}', {'p0': e}),
+            error: true);
+      }
+    } finally {
+      if (mounted) setState(() => _bgBusy = false);
+    }
+  }
+
+  /// 恢复默认背景：清空路径键（图片文件本身保留，避免误删仍在别处引用的
+  /// 同一张图；后台清理交给系统存储管理），聊天界面即回到无背景态。
+  void _resetChatBg() {
+    patch({
+      'general': {ChatBg.pathKey: ''}
+    });
+    TopToast.show(context, tr('已恢复默认背景'));
+  }
+
+  /// 蒙层强度滑条：即时预览（本地乐观合并），松手后值已随 patch 落盘。
+  void _setChatBgDim(double v) {
+    patch({
+      'general': {ChatBg.dimKey: double.parse(v.toStringAsFixed(2))}
+    });
+  }
+
+  /// v4 需求清单 13-D（第一百零五批）：聊天背景设置区——
+  /// 缩略图预览（真实读取当前背景文件）+ 相册选图 + 恢复默认 + 暗化蒙层滑条。
+  /// [bgExists] 为 false 时（未设置 / 文件已被删除）显示占位图标，文字如实
+  /// 说明，绝不冒充"已设置"。
+  Widget _buildChatBgSection(
+      String bgPath, double bgDim, File? bgFile, bool bgExists) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            // 当前背景缩略图（16:9 预览，裁剪填充）
+            Container(
+              width: 96,
+              height: 54,
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(
+                color: AppC.field,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppC.border, width: 1),
+              ),
+              child: bgExists && bgFile != null
+                  ? Image.file(
+                      bgFile,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => Center(
+                          child: Icon(Icons.broken_image_outlined,
+                              size: 20, color: AppC.fgSoft)),
+                    )
+                  : Center(
+                      child: Icon(Icons.image_outlined,
+                          size: 20, color: AppC.fgSoft)),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    bgExists ? tr('当前背景已设置') : tr('背景未设置'),
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    // 配置了但文件不见了 → 如实告知会按无背景显示
+                    (bgPath.isNotEmpty && !bgExists)
+                        ? tr('图片文件已失效，聊天界面按无背景显示')
+                        : tr('选择一张图片作为聊天界面的背景层'),
+                    style: TextStyle(fontSize: 10.5, color: AppC.fg3),
+                    maxLines: 3,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            OutlinedButton.icon(
+              onPressed: _bgBusy ? null : _pickChatBg,
+              icon: _bgBusy
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.photo_outlined, size: 16),
+              label: Text(tr('从相册选择'), style: const TextStyle(fontSize: 12)),
+            ),
+            const SizedBox(width: 8),
+            TextButton(
+              onPressed: bgPath.isEmpty ? null : _resetChatBg,
+              child: Text(tr('恢复默认背景'),
+                  style: const TextStyle(fontSize: 12)),
+            ),
+          ],
+        ),
+        // 蒙层强度滑条：只在有可用背景时有意义（无背景时禁用，避免误解）
+        Row(
+          children: [
+            Text(tr('暗化蒙层'),
+                style: TextStyle(fontSize: 12, color: AppC.fg2)),
+            Expanded(
+              child: Slider(
+                value: bgDim,
+                min: ChatBg.minDim,
+                max: ChatBg.maxDim,
+                divisions: 16,
+                activeColor: Brand.primary,
+                label: bgDim.toStringAsFixed(2),
+                onChanged: bgExists ? _setChatBgDim : null,
+              ),
+            ),
+            Text(bgDim.toStringAsFixed(2),
+                style: TextStyle(fontSize: 11.5, color: AppC.fg3)),
+          ],
+        ),
+        _secNote(tr('蒙层用于压暗背景，保证气泡文字清晰可读（默认 0.30）')),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final pureBlack = cfg(['general', 'pure_black'], true) as bool;
@@ -795,6 +955,11 @@ class _ThemePageState extends State<_ThemePage> with _Cfg {
     final generalRaw = cfg(['general'], null);
     final chatThinking = readChatShowThinking(
         generalRaw is Map ? Map<String, dynamic>.from(generalRaw) : null);
+    // v4 需求清单 13-D（第一百零五批）：聊天背景（相对路径 + 暗化蒙层强度）。
+    final bgPath = (cfg(['general', ChatBg.pathKey], '') as String?) ?? '';
+    final bgDim = ChatBg.clampDim(cfg(['general', ChatBg.dimKey], ChatBg.defaultDim));
+    final bgFile = ChatBg.resolveFile(api.dataDirPath, bgPath);
+    final bgExists = bgFile != null && ChatBg.hasBackground(api.dataDirPath, bgPath);
     return _SubScaffold(
       title: tr('主题和外观'),
       body: ListView(
@@ -851,6 +1016,9 @@ class _ThemePageState extends State<_ThemePage> with _Cfg {
           _secLabel(tr('聊天气泡样式')),
           _chips([(tr('圆角'), '圆角'), (tr('直角'), '直角'), (tr('气泡尾巴'), '气泡尾巴')],
               bubble, (v) => patch({'general': {'bubble_style': v}})),
+          // v4 需求清单 13-D（第一百零五批）：聊天背景自定义图片。
+          _secLabel(tr('聊天背景')),
+          _buildChatBgSection(bgPath, bgDim, bgFile, bgExists),
           _secLabel(tr('行为')),
           _swTile(tr('OLED 纯黑背景'), tr('关闭后使用深灰背景，更省电但对比低'), pureBlack,
               (v) => patch({'general': {'pure_black': v}})),

@@ -32,14 +32,8 @@ class Conversation {
   final String folder;
   final bool favorite;
   final bool locked;
-<<<<<<< HEAD
   /// v4 需求清单六章（第一百批）：会话模式 'chat'/'code'/'dual'，
   /// 缺省 'code'（与服务端 meta.mode 默认一致）。发起会话后不可更改。
-=======
-  /// v4 需求清单六章（第 102 批）：会话模式（第 100 批提供的 `mode` 字段）。
-  /// 本基线该字段可能尚未落库 → 解析缺省为 ''（= 未声明，按 chat 处理），
-  /// 一旦后端下发 'code' / 'chat' 等真实值即按值判定，前向兼容零破坏。
->>>>>>> feat/102-presuggest
   final String mode;
   Conversation({
     required this.id,
@@ -52,11 +46,7 @@ class Conversation {
     this.folder = '',
     this.favorite = false,
     this.locked = false,
-<<<<<<< HEAD
     this.mode = kDefaultConvMode,
-=======
-    this.mode = '',
->>>>>>> feat/102-presuggest
   });
 
   /// 归档会话：副本 + 新 group（group 为 final，归档时整体替换）
@@ -76,11 +66,7 @@ class Conversation {
         folder: folder ?? this.folder,
         favorite: favorite ?? this.favorite,
         locked: locked ?? this.locked,
-<<<<<<< HEAD
         mode: mode ?? this.mode,
-=======
-        mode: mode,
->>>>>>> feat/102-presuggest
       );
 
   factory Conversation.fromJson(Map<String, dynamic> json) {
@@ -102,12 +88,7 @@ class Conversation {
       createdAt: json['created_at'] ?? json['createdAt'] ?? '',
       updatedAt: json['updated_at'] ?? json['updatedAt'] ?? '',
       workspace: json['workspace'],
-<<<<<<< HEAD
       mode: normalizeConvMode(rawMode) ?? kDefaultConvMode,
-=======
-      // v4 第 102 批：mode 字段前向兼容（缺失 → ''，按 chat 处理）
-      mode: (json['mode'] ?? '').toString(),
->>>>>>> feat/102-presuggest
     );
   }
 }
