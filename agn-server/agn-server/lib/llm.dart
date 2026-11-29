@@ -3159,6 +3159,15 @@ thinkingMs: ttftMs,
     'time_info',
   };
 
+  /// v4 审计批（第 108 批）：工具测试器可试跑的工具名（只读视图）。
+  /// 与 [runToolForTester] 的分派口径完全一致——advanced + v1428 两个集合
+  /// 的并集，不含任何有副作用的文件/终端/桥接工具。仅供 WebUI 引擎页
+  /// 命令执行区列候选，不改变任何执行行为。
+  static Set<String> get testerToolNames => <String>{
+        ..._advancedToolNames,
+        ...v1428ToolNames,
+      };
+
   /// v1.4.33 P1-12：LLM 驱动多轮深度搜索（plan=llm 分支）。
   /// 复用 DeepSearchPlanner 纯逻辑状态机；命中完全来自 webSearch 执行器，
   /// 无命中如实返回，绝不伪造。LLM 规划失败回落确定性后缀并如实标注。

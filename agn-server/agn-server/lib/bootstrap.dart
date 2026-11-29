@@ -17,6 +17,7 @@ import 'package:shelf_router/shelf_router.dart';
 import 'package:agn_server/agn_ffi.dart';
 import 'package:agn_server/api.dart';
 import 'package:agn_server/api_advanced.dart';
+import 'package:agn_server/api_engine.dart';
 import 'package:agn_server/api_extras.dart';
 import 'package:agn_server/api_v1428.dart';
 import 'package:agn_server/api_v1429.dart';
@@ -138,6 +139,11 @@ class AgnServer {
     // 系统级真执行 / OAuth / SSH / 浏览器 Agent / JS 引擎仍需真机或后续期，
     // 本版一律不冒充完成（G7）。
     ApiV1430(store, registry: chat.registry, llm: chat.llm).register(root);
+    // v4 审计批（第 108 批）：WebUI「引擎」页数据面——引擎参数读写
+    // （白名单 + 范围严格校验，落库走 store.config 点路径深合并，与
+    // PATCH /api/config 同一真源）+ Agent 循环状态（并行任务表 + 会话表
+    // 纯推导）+ 可试跑工具名。命令执行复用第 77 批 POST /api/tools/run。
+    ApiEngine(store, registry: chat.registry).register(root);
     // v1.4.30：第 3 期第 2 批「软件侧收口」——OAuth2 账号态 / SSH-SFTP 工作区 /
     // 浏览器 Agent 数据层 / 角色卡真上游生成 / Material 3 取色算法 / Rust JS 子集
     // 搜索原语。全部为无需真机、可离线完整验证的软件能力；真授权页 UI /
