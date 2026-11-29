@@ -38,6 +38,9 @@ import '../services/suggest_replies_ui.dart';
 // 侧栏筛选/搜索/排序纯函数）。
 import '../services/conv_meta_ui.dart';
 import '../services/chat_mode_ui.dart';
+// v4 审计批（第 106 批）：被杀恢复——中断判定 + 启动目的地 +
+// 上次会话 id 本地记录（纯服务层）。
+import '../services/resume_service.dart';
 import '../services/a11y_keeper.dart';
 // v4 需求清单 13-D（第一百零五批）：聊天背景自定义图片（纯函数层）。
 import '../services/chat_bg.dart';
@@ -1087,11 +1090,81 @@ class _MainScreenState extends State<MainScreen> {
           }
         }
         if (convs.isNotEmpty && _currentConvId == null) {
-          await _selectConv(convs.first.id);
+          // v4 审计批（第 106 批）：启动目的地——设置 general.startup_destination
+          // 为 'last' 且本地记录了 last_conv_id（仍在列表里）→ 直接进上次会话；
+          // 其余（默认首页 / 记录缺失 / 会话已删）→ 沿用旧行为进最近会话。
+          final general = Map<String, dynamic>.from(
+              (widget.api.configSnapshot['general'] ?? const {}) as Map);
+          final lastId = await ResumeStore.loadLastConvId();
+          final target = ResumeUi.resolveStartupConv(
+            general['startup_destination']?.toString(),
+            lastId,
+            convs.map((c) => c.id).toList(),
+          );
+          await _selectConv(
+              target.isNotEmpty ? target : convs.first.id);
+          // 进入会话后检查「上次是否在生成中被中断」→ 询问是否续发
+          //（与启动目的地设置完全独立：无中断时零打扰）。
+          unawaited(_maybeOfferResume());
         }
       }
     } catch (e) {
       debugPrint('Load error: $e');
+    }
+  }
+
+  /// v4 审计批（第 106 批）：被杀恢复——续发询问只弹一次（本次启动内）。
+  bool _resumePromptShown = false;
+
+  /// 检测当前会话是否处于「生成中被中断」形态，是则弹窗询问续发。
+  ///
+  /// 判定与续发锚点全部由 [ResumeUi.detectInterrupt] 纯函数给出（依据后端
+  /// stream_journal 恢复出的 `interrupted: true` 标记 + 「最后一条 user 无
+  /// assistant 收尾」/ 工具循环未收尾三种落库形态）。续发走既有
+  /// [_resendMessage] 链路（resend 模式：不重复落 user 消息，旧内容归档为
+  /// 分支，可 ‹ › 切回）。
+  Future<void> _maybeOfferResume() async {
+    if (_resumePromptShown) return;
+    if (!mounted || _currentConv == null || _sending) return;
+    final conv = _currentConv!;
+    final msgs = [
+      for (final m in conv.messages)
+        <String, dynamic>{
+          'role': m.role,
+          'content': m.content,
+          'interrupted': m.interrupted,
+        }
+    ];
+    final r = ResumeUi.detectInterrupt(msgs);
+    if (!r.interrupted || r.anchorText.trim().isEmpty) return;
+    if (r.anchorIndex < 0 || r.anchorIndex >= conv.messages.length) return;
+    _resumePromptShown = true;
+    final anchor = conv.messages[r.anchorIndex];
+    if (!mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppC.card,
+        title: Text(tr('上次会话在生成中被中断，是否自动继续？'),
+            style: TextStyle(fontSize: 15, color: AppC.fg)),
+        content: Text(
+            trParams('会话「{p0}」的最后一条消息尚未收到完整回复，可把这条消息重新发送一次。',
+                {'p0': conv.title}),
+            style:
+                TextStyle(fontSize: 12.5, height: 1.5, color: AppC.fgSoft)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(tr('不继续'))),
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(tr('继续发送'))),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (ok == true) {
+      await _resendMessage(anchor);
     }
   }
 
@@ -1601,6 +1674,9 @@ class _MainScreenState extends State<MainScreen> {
           _suggestChipsConvId = null;
         }
         _applyStatsFor(id); // v1.4.13：统计随会话切换
+        // v4 审计批（第 106 批）：记录「上次会话」供启动目的地设置使用
+        //（本地文件，失败静默；空 id 不记录）。
+        if (id.isNotEmpty) unawaited(ResumeStore.saveLastConvId(id));
         // v4 目标系统（第 94 批）：切会话先清旧卡片（防跨会话串显示），
         // 真实 goal 由紧随其后的 _refreshGoal 异步拉取填充。
         _goalDoneTimer?.cancel();

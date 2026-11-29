@@ -25,6 +25,8 @@ import '../services/chat_bg.dart';
 import '../services/search_source_config.dart';
 import '../services/chat_mode_ui.dart';
 import '../services/system_channel.dart';
+// v4 审计批（第 106 批）：启动进入档位归一化（与 main_screen 启动路径同源）。
+import '../services/resume_service.dart';
 import '../widgets/top_toast.dart';
 import '../widgets/chart_view.dart';
 import '../widgets/stats_charts.dart';
@@ -108,6 +110,12 @@ class _SettingsScreenState extends State<SettingsScreen>
       },
     ].join(' · ');
     final waifuOn = general['waifu'] == true;
+    // v4 审计批（第 106 批）：启动进入副标题（首页 / 上次会话）。
+    final startupDesc = ResumeUi.normalizeStartup(
+                general['startup_destination']?.toString()) ==
+            ResumeUi.lastSession
+        ? tr('上次会话')
+        : tr('首页');
     final backendDesc = (serverCfg['start_local'] == true)
         ? ((serverCfg['broadcast_lan'] == true) ? tr('App 自带后端 · 局域网') : tr('App 自带后端 · 仅本机'))
         // v1.4.1：远程模式带完整地址；未配置地址时明示（旧显示「:11828」）
@@ -199,6 +207,11 @@ class _SettingsScreenState extends State<SettingsScreen>
                 page: _DataPage(api: api)),
             _tile(context, Icons.dns_outlined, tr('后端'), backendDesc,
                 page: _BackendPage(api: api)),
+            // v4 审计批（第 106 批）：启动进入（首页 / 上次会话），
+            // 与「生成中断续发」弹窗完全独立。
+            _tile(context, Icons.open_in_new_outlined, tr('启动进入'),
+                startupDesc,
+                page: _StartupPage(api: api)),
                   ],
                 ),
                 ListView(
@@ -709,13 +722,81 @@ class _LanguagePageState extends State<_LanguagePage> with _Cfg {
   }
 }
 
+/// v4 审计批（第 106 批）：启动进入设置页——「首页 / 上次会话」单选。
+///
+/// 写 config.general.startup_destination（'home' 缺省 / 'last'）；
+/// main_screen 启动路径用 [ResumeUi.normalizeStartup] +
+/// [ResumeUi.resolveStartupConv] 同一套归一规则读取。与本页的
+/// 「生成中断续发」弹窗完全独立——弹窗只看消息形态，反馈只在本页。
+class _StartupPage extends StatefulWidget {
+  final AgnApi api;
+  const _StartupPage({required this.api});
+  @override
+  State<_StartupPage> createState() => _StartupPageState();
+}
+class _StartupPageState extends State<_StartupPage> with _Cfg {
+  @override
+  AgnApi get api => widget.api;
+  @override
+  Widget build(BuildContext context) {
+    final cur = ResumeUi.normalizeStartup(
+        cfg(['general', 'startup_destination'], ResumeUi.home)?.toString());
+    return _SubScaffold(
+      title: tr('启动进入'),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: [
+          _secLabel(tr('启动进入')),
+          // v3.32 起 RadioListTile 的 groupValue/onChanged 已弃用——
+          // 用 RadioGroup 祖先统一管理选中态（本 Flutter 3.38 环境）。
+          RadioGroup<String>(
+            groupValue: cur,
+            onChanged: (v) {
+              if (v == null) return;
+              patch({
+                'general': {'startup_destination': v}
+              });
+            },
+            child: Column(children: [
+              RadioListTile<String>(
+                value: ResumeUi.home,
+                activeColor: Brand.primary,
+                contentPadding: EdgeInsets.zero,
+                title: Text(tr('首页'), style: const TextStyle(fontSize: 14)),
+                subtitle: Text(tr('进入最近一个会话（默认行为）'),
+                    style: TextStyle(fontSize: 11, color: Colors.grey[600])),
+              ),
+              RadioListTile<String>(
+                value: ResumeUi.lastSession,
+                activeColor: Brand.primary,
+                contentPadding: EdgeInsets.zero,
+                title: Text(tr('上次会话'), style: const TextStyle(fontSize: 14)),
+                subtitle: Text(tr('回到退出前最后停留的会话'),
+                    style: TextStyle(fontSize: 11, color: Colors.grey[600])),
+              ),
+            ]),
+          ),
+          FutureBuilder<String>(
+            future: ResumeStore.loadLastConvId(),
+            builder: (ctx, snap) {
+              final id = snap.data ?? '';
+              return _secNote(id.isEmpty
+                  ? tr('尚无上次会话记录（下次切会话后会记下）')
+                  : trParams('当前记录：{p0}', {'p0': id}));
+            },
+          ),
+          _secNote(tr('设置应用启动后进入哪个页面；与「生成中断续发」弹窗互相独立。')),
+        ],
+      ),
+    );
+  }
+}
 class _ThemePage extends StatefulWidget {
   final AgnApi api;
   const _ThemePage({required this.api});
   @override
   State<_ThemePage> createState() => _ThemePageState();
 }
-
 class _ThemePageState extends State<_ThemePage> with _Cfg {
   @override
   AgnApi get api => widget.api;
