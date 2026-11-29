@@ -113,6 +113,10 @@ class _AgnAppState extends State<AgnApp> {
 
   void _onOobeComplete() {
     setState(() => _oobeCompleted = true);
+    // v4 第 109 批验收修复：OOBE 走完后同样要查 patch（原实现只有
+    // 「启动时 OOBE 已完成」路径才查——首次安装走完 OOBE 的用户会永远
+    // 卡在 _patchChecked=false 占位页，主界面不上屏）。
+    unawaited(_checkPatch());
   }
 
   // ---------------- v4 需求清单 13-F（第 109 批）：patch 模式 ----------------
