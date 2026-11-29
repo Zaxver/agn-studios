@@ -29,6 +29,24 @@
 | 19 | 78 | 第七章 7.2 插件生态（调研+渐进） | ✅ 已推 |
 | 20 | 77 | 第七章 7.3 订阅登录完整链路 | ✅ 已推 |
 | 21 | — | 7.9 终端连接（已确认无需）/ 7.10 PhoneSkill（备查） | ➖ 排除 |
+| 22 | 87-99 | v4 第一波 12 批（effort 皮肤动画/预设 17 家/图标/熔断/红线/语音/搜索UI/goal/镜像/convmeta/子代理UI/搜索Provider/TopBar 收纳） | ✅ 已推 |
+
+## 〇.2、v4 批次路线图（LineCode 审计批）
+| # | 批 | 内容 | 状态 |
+|---|---|---|---|
+| v4-1 | 87 | effort-slider 视觉重做（四皮肤+五动画+Liquid Glass） | ✅ 已推 |
+| v4-2 | 88 | 预设提供商补齐 5 家至 17 家基准 | ✅ 已推 |
+| v4-3 | 89 | Kimi K 字 + z.ai Z 字图标接线 | ✅ 已推 |
+| v4-4 | 90 | 防起火装置（内存 OOM 熔断） | ✅ 已推 |
+| v4-5 | 91 | 解除语音 G3/G8 红线 | ✅ 已推 |
+| v4-6 | 92 | 语音 ASR/TTS 第一期（系统引擎） | ✅ 已推 |
+| v4-7 | 93 | 搜索源前端配置 UI | ✅ 已推 |
+| v4-8 | 94 | goal 目标系统 | ✅ 已推 |
+| v4-9 | 95 | GitHub 镜像直连修复 | ✅ 已推 |
+| v4-10 | 96 | 会话元数据 UI（置顶/收藏/锁定/文件夹/归档+筛选+搜索） | ✅ 已推 |
+| v4-11 | 97 | 子代理 UI（聊天框上方条+侧栏会话树） | ✅ 已推 |
+| v4-12 | 98 | 搜索 Provider 新增（bing_rss/serpapi/bing_api） | ✅ 已推 |
+| v4-13 | 99 | TopBar 按钮收纳（更多菜单） | ✅ 已推 |
 
 > 注：7.1/7.2/7.3 量级大，将在 60-75 批完成后逐项评估拆批。
 
@@ -77,6 +95,19 @@
 | 74 | 应用名单精细权限 | 扩展功能页（工具权限 tab 底部）：①按包名添加应用 + 三态策略（不碰/每一步都确认/照常）；②从「不碰」放宽（含删除）弹「我知道风险，仍然修改」确认；③保存后策略推送 Kotlin 无障碍策略门：前台 App 为 block 时 ui_* 操作返回 blocked_by_policy；④confirm 态当前如实拦截提示需人工（73 批确认协议接入后升级）；⑤策略持久化 config.extras.app_policies，App 重启进扩展页自动重推 |
 | 75 | A11yKeeper + 不打扰模式 | 扩展功能页（工具权限 tab 底部，Android 14+ 才显示）：①特权通道四态（Shizuku/Sui/Root/自连 ADB）检测展示（建议 Shizuku，不替用户选）；②「保持通道」开关：开启后 2 秒 tick 查无障碍连接态，断连自动经 Shizuku/su 写 secure.enabled_accessibility_services 重绑（remove 1 秒后 add）；③a11y_keep 工具（AI 可查 status/主动 heal）；④无特权通道时如实报错不伪造；⑤连续 3 次自愈失败自动停手（防刷 settings put），恢复即清零 |
 | 78 | 插件生态 AGNP v1 | 扩展功能页新「插件」tab（第 7 个）：①已安装插件列表（GET /api/tool-pkgs）+ 展开式设置面板（GET /api/plugins/<名>/settings）：四型控件（toggle 开关/select 下拉/text 文本/number 数字）+ 保存（POST settings）；②工具调用测试区：选 tool + JSON 参数 + 调用（POST /api/plugins/<名>/invoke）+ 结果 JSON 展示；③执行链（后端 REST → llm.bridgeToolPublic → 前端 WS bridge → QuickJS sandbox:'tools'）：前端在线时真实执行，离线如实报「桥不可用」；④必填设置未配置时 invoke 被 settings_gate 拒绝（错误文案含缺哪项）；⑤安装（POST /api/tool-pkgs/install 带 scripts 字段）后脚本登记 extras.plugin_scripts，篡改源码后 invoke 报 integrity_check；⑥卸载自动清脚本+设置 |
+| 87 | effort-slider 视觉重做 | 思考深度面板：①四皮肤切换（fluid 蓝紫粉默认/nebula 星云+星点闪烁/holo 扫描线/chrome 金属）底部圆点切换；②入场动画 340ms（fade+上移+scale）；③拖动松手弹性吸附（过冲回弹）+脉冲环；④激活填充段流光扫过；⑤激活档位刻度发光；⑥面板 Glass 毛玻璃+亮边；⑦读数大字+模型标签+tps；⑧六档/闪电开关/onChanged 语义零回归 |
+| 88 | 预设提供商 17 家 | 设置→添加 Provider→预设下拉：①新增 5 家（Mimo/Mimo Token 计划/Together AI/MiniMax/Codex）预填 Base URL 正确；②17 家基准全在位无重复 id；③Ollama/LM Studio localhost 白名单不受影响 |
+| 89 | Kimi/z.ai 图标 | Provider 列表/模型选择：①Kimi（Moonshot）系模型显示 kimi-color.png K 字图标；②GLM 系显示 zhipu-color.png Z 字图标；③其他模型图标不受影响 |
+| 90 | 防起火装置 | ①低内存触发（后台跑 3-4 个 shell 任务后施压）：按占用从大到小逐个终止；②会话保留聊天继续；③消息区出现「内存耗尽」系统提示；④AI 后续回复体现策略调整 |
+| 91 | 语音红线解除 | 源码级：G3/G8「永久红线」注释全清、native_capabilities 语音条目「移植中」状态（代码级验收已完成，真机无行为变化） |
+| 92 | 语音 ASR/TTS | ①输入栏长按麦克风说话→松开识别文本入输入框（「正在聆听…」状态）；②消息长按→「朗读」TTS 播放（SnackBar 可停止）；③无识别引擎设备如实报 unavailable 不伪造；④Agent 工具 speech_transcribe/speech_speak 可调（桥接） |
+| 93 | 搜索源配置 UI | 设置→联网搜索源：①下拉全 provider（含新三家 bing_rss/serpapi/bing_api）；②key 型源显示 Key 输入；③custom 源端点+{q} 占位提示；④保存后真实搜索生效 |
+| 94 | goal 目标系统 | ①输入框 /goal 文本 设定→聊天框上方出现目标卡片；②完成✓→绿色 done 态 2 秒自动清除；③清除×；④system prompt 注入【当前会话目标】（AI 行为围绕目标） |
+| 95 | GitHub 镜像 | ①技能导入默认走 gh-proxy.com 镜像；②直连失败自动切镜像重试；③设置页 GitHub 镜像地址可改/清空=直连；④WebUI 导入同生效 |
+| 96 | 会话元数据 UI | ①会话长按菜单新增：置顶/收藏/锁定/移入文件夹/归档；②置顶会话排最前；③侧栏筛选栏（全部/收藏/归档+文件夹下拉+搜索框）；④锁定会话删除被拦截；⑤星标/图钉角标 |
+| 97 | 子代理 UI | ①agent 调用后聊天框上方逐个出现子代理卡片（spinner/✓/✗状态）；②条区超高纵向滚动；③点卡片展开详情（角色/任务/工具/进度/输出）；④侧栏当前会话下出现 ↵ 缩进子会话项 |
+| 98 | 搜索 Provider 新增 | ①配置 bing_rss 后搜索免 Key 出结果；②serpapi Key 在 query 参数；③bing_api Key 在 Ocp-Apim-Subscription-Key header；④默认源仍 ddg（行为零回归） |
+| 99 | TopBar 收纳 | 主页右上角仅剩：工作区/终端/网关/设置/⋯更多——更多菜单含 MCP 配置/扩展功能/高级设置/工具测试器；点击直达各自页面 |
 | 76 | WebUI 管理四 tab | 浏览器开 WebUI（局域网 UI 地址）验证：①新四 tab（渠道/模型、人格/技能、记忆库、使用统计）出现在 tab 栏；②渠道/模型：添加渠道（base/名称/协议）→ 获取模型（勾选导入）→ Key 批量添加/删除/冷却管理 → 测试连接；③人格/技能：persona 增删改 + skill 启停/删除/内置仓库安装/GitHub URL 导入；④记忆库：条目增删改查 + 巩固操作；⑤使用统计：usage records 聚合 + 纯 CSS 柱状图渲染；⑥既有九 tab 零回归 |
 | 77 | 订阅登录三模式 | OAuthAuthorizeScreen（设置→账号管理进入）：①SegmentedButton 三模式切换（通用 PKCE / ChatGPT 一键授权 / Grok 设备码）；②通用 PKCE 逐字保留（Web+本地回调）；③ChatGPT：一键授权（POST /api/account/chatgpt/auth→回显 verifier）→WebView→exchange；④Grok 设备码：start 展示 user_code + poll 阻塞轮询直到授权；⑤账号管理：列表 + revoke + 检查余额（GET /api/account/<id>/usage：ChatGPT→backend-api/me、Grok→accounts.x.ai/api/user，401 引导重授权）；⑥token 均落 vault 不回显明文 |
 

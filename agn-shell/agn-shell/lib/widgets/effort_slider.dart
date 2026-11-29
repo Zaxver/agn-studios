@@ -228,24 +228,22 @@ class _EffortPanelState extends State<EffortPanel>
   late final AnimationController _inCtrl = AnimationController(
       vsync: this, duration: const Duration(milliseconds: 340))
     ..forward();
-
-  // 流光：2.4s linear 无限循环扫过激活填充段
+  // 流光：2.4s linear 无限循环扫过激活填充段。
+  // 无限动画尊重系统「移除动画」无障碍开关（MediaQuery.disableAnimations）：
+  // 测试（pumpAndSettle 永不收敛）与减动效场景下停在静态帧——视觉降级但
+  // 结构与语义不变（第 87 批验收修复）。
   late final AnimationController _flowCtrl = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 2400))
-    ..repeat();
-
+      vsync: this, duration: const Duration(milliseconds: 2400));
   // 吸附脉冲环：620ms easeOut，一次触发
   late final AnimationController _ringCtrl = AnimationController(
       vsync: this, duration: const Duration(milliseconds: 620));
-
   // 弹性吸附：松手后珠子滑向最近档位（时长随位移自适应）
   late final AnimationController _snapCtrl = AnimationController(
       vsync: this, duration: const Duration(milliseconds: 200));
 
-  // 星点闪烁：3.8s ease-in-out 循环（nebula）
+  // 星点闪烁：3.8s ease-in-out 循环（nebula）——同样尊重 disableAnimations。
   late final AnimationController _twinkleCtrl = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 3800))
-    ..repeat(reverse: true);
+      vsync: this, duration: const Duration(milliseconds: 3800));
 
   // 拖动中的真实指尖位置（null = 未拖动 / 已吸附）
   double? _dragPx;
@@ -305,6 +303,14 @@ class _EffortPanelState extends State<EffortPanel>
 
   @override
   Widget build(BuildContext context) {
+    // 无限动画启动门禁：系统「移除动画」开关关闭时（真机正常态）才启动
+    // 流光/星点闪烁循环；测试与减动效场景停静态帧，pumpAndSettle 可收敛。
+    if (_flowCtrl.status != AnimationStatus.forward &&
+        _flowCtrl.status != AnimationStatus.reverse &&
+        !(MediaQuery.maybeDisableAnimationsOf(context) ?? false)) {
+      _flowCtrl.repeat();
+      _twinkleCtrl.repeat(reverse: true);
+    }
     return AnimatedBuilder(
       animation: _inCtrl,
       builder: (ctx, _) {
@@ -669,17 +675,21 @@ class _Spinner extends StatefulWidget {
 }
 
 class _SpinnerState extends State<_Spinner> with SingleTickerProviderStateMixin {
+  // es-spin 忙碌旋转 0.7s/圈；尊重系统「移除动画」开关（测试环境停静态帧，
+  // pumpAndSettle 可收敛——第 87 批验收修复，与 flow/twinkle 同口径）。
   late final AnimationController _c = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 700))
-    ..repeat();
+      vsync: this, duration: const Duration(milliseconds: 700));
   @override
   void dispose() {
     _c.dispose();
     super.dispose();
   }
-
   @override
   Widget build(BuildContext context) {
+    if (_c.status == AnimationStatus.dismissed &&
+        !(MediaQuery.maybeDisableAnimationsOf(context) ?? false)) {
+      _c.repeat();
+    }
     return AnimatedBuilder(
       animation: _c,
       builder: (ctx, _) => CustomPaint(

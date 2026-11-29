@@ -42,24 +42,24 @@ void main() {
       }
     });
 
-    test('T3 数量断言口径同步：T1 42（含 A11yKeeper）、T3 byName 62', () {
+    test('T3 数量断言口径同步：T1 44（含 A11yKeeper + 92 批语音 2 工具）、T3 byName 64', () {
       // 与 v1433_device_tools_test.dart 的 T1/T3 断言完全同口径：
       // 8 个新工具全部属于浏览器族（kBrowserToolNames），deviceToolSchemas
       // 总数 41 不变；T3 byName（设备 29 + 浏览器 12→20）53 → 61。
       final s = deviceToolSchemas();
-      expect(s.length, 42,
+      expect(s.length, 44,
           reason: '41（v3 第六十六批基线，B66 新增全在浏览器族）'
-              ' + A11yKeeper 1（v3 第七十五批）');
+              ' + A11yKeeper 1（v3 第七十五批）+ 语音 2（v4 第九十二批）');
       expect(browserToolSchemas().length, 20,
           reason: 'B10 后 12 个 + B66 新增 8 个');
       final byName = <String>{};
       for (final d in [...deviceToolSchemas(), ...browserToolSchemas()]) {
         byName.add((d['function'] as Map<String, dynamic>)['name'] as String);
       }
-      expect(byName.length, 62,
+      expect(byName.length, 64,
           reason: '29 设备 + 20 浏览器（B10 +7、B5 +10、I6 +3、M3 +3、'
               'C1部分 +1、B12 +2、K3 +1、音乐 +6、B66 +8（v3 第六十六批）、'
-              'A11yKeeper +1（v3 第七十五批））');
+              'A11yKeeper +1（v3 第七十五批）、语音 +2（v4 第九十二批））');
       // schemaNames 集合与声明一一对应（无重复注册）
       final browserNames = browserToolSchemas()
           .map((d) => (d['function'] as Map<String, dynamic>)['name'] as String)

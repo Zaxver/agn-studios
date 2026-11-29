@@ -2324,57 +2324,86 @@ class _MainScreenState extends State<MainScreen> {
             ),
             tooltip: tr('网关'),
           ),
-          // v1.4.24：MCP server 配置 + 按工具启用（后端 /api/mcp/*）
-          IconButton(
-            icon: const Icon(Icons.hub_outlined, size: 20),
-            visualDensity: VisualDensity.compact,
-            onPressed: () => Navigator.push(context,
-              MaterialPageRoute(builder: (_) => const McpScreen())),
-            tooltip: tr('MCP 配置'),
-          ),
-          // v1.4.25：扩展功能页（工具权限 / 消息搜索 / 翻译 / 同步 / 定时）
-          IconButton(
-            icon: const Icon(Icons.extension_outlined, size: 20),
-            visualDensity: VisualDensity.compact,
-            onPressed: () => Navigator.push(context,
-              MaterialPageRoute(builder: (_) => const ExtrasScreen())),
-            tooltip: tr('扩展功能'),
-          ),
-          // v1.4.26：高级设置页（transformer / 渲染 / 工具运行时 / 深度搜索 / 记忆 / 辅助）
-          IconButton(
-            icon: const Icon(Icons.tune_outlined, size: 20),
-            visualDensity: VisualDensity.compact,
-            onPressed: () => Navigator.push(context,
-              MaterialPageRoute(builder: (_) => const AdvancedScreen())),
-            tooltip: tr('高级设置'),
-          ),
-          // v1.4.28 P2-12：工具测试器接线到导航。onRun 走真实后端 /api/tools/run，
-          // 绝不本地伪造结果；失败由页面显示错误与重试。
-          IconButton(
-            icon: const Icon(Icons.science_outlined, size: 20),
-            visualDensity: VisualDensity.compact,
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => ToolTesterScreen(
-                  onRun: (tool, args) async {
-                    final r = await widget.api.runToolV28(tool, args);
-                    if (r['ok'] == false || r['success'] == false) {
-                      return '执行失败：${r['output'] ?? r['error'] ?? '未知原因'}';
-                    }
-                    return (r['output'] ?? r['result'] ?? '').toString();
-                  },
-                ),
-              ),
-            ),
-            tooltip: tr('工具测试器'),
-          ),
+          // 设置
           IconButton(
             icon: const Icon(Icons.settings_outlined, size: 20),
             visualDensity: VisualDensity.compact,
             onPressed: () => Navigator.push(context,
               MaterialPageRoute(builder: (_) => SettingsScreen(api: widget.api))),
             tooltip: tr('设置'),
+          ),
+          // v4（第九十九批）：TopBar 按钮收纳——保留工作区/终端/网关/设置四个
+          // 直达按钮，其余（MCP/扩展/高级/工具测试器）收进「更多」弹出菜单，
+          // 主界面顶部一排按钮过多的问题（主人 2026-11-28 指示）。
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.more_horiz, size: 20),
+            tooltip: tr('更多功能'),
+            onSelected: (v) {
+              switch (v) {
+                case 'mcp':
+                  Navigator.push(context,
+                      MaterialPageRoute(builder: (_) => const McpScreen()));
+                  break;
+                case 'extras':
+                  Navigator.push(context,
+                      MaterialPageRoute(builder: (_) => const ExtrasScreen()));
+                  break;
+                case 'advanced':
+                  Navigator.push(context,
+                      MaterialPageRoute(builder: (_) => const AdvancedScreen()));
+                  break;
+                case 'tester':
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => ToolTesterScreen(
+                        onRun: (tool, args) async {
+                          final r = await widget.api.runToolV28(tool, args);
+                          if (r['ok'] == false || r['success'] == false) {
+                            return '执行失败：${r['output'] ?? r['error'] ?? '未知原因'}';
+                          }
+                          return (r['output'] ?? r['result'] ?? '').toString();
+                        },
+                      ),
+                    ),
+                  );
+                  break;
+              }
+            },
+            itemBuilder: (ctx) => [
+              PopupMenuItem(
+                value: 'mcp',
+                child: Row(children: [
+                  const Icon(Icons.hub_outlined, size: 18),
+                  const SizedBox(width: 10),
+                  Text(tr('MCP 配置')),
+                ]),
+              ),
+              PopupMenuItem(
+                value: 'extras',
+                child: Row(children: [
+                  const Icon(Icons.extension_outlined, size: 18),
+                  const SizedBox(width: 10),
+                  Text(tr('扩展功能')),
+                ]),
+              ),
+              PopupMenuItem(
+                value: 'advanced',
+                child: Row(children: [
+                  const Icon(Icons.tune_outlined, size: 18),
+                  const SizedBox(width: 10),
+                  Text(tr('高级设置')),
+                ]),
+              ),
+              PopupMenuItem(
+                value: 'tester',
+                child: Row(children: [
+                  const Icon(Icons.science_outlined, size: 18),
+                  const SizedBox(width: 10),
+                  Text(tr('工具测试器')),
+                ]),
+              ),
+            ],
           ),
         ],
       ),

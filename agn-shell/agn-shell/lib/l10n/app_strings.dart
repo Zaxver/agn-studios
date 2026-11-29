@@ -54,6 +54,7 @@ const Map<String, String> _en = {
   '暂无世界书条目（可通过 Tavern V2 JSON 导入）': 'No lorebook entries (import a Tavern V2 JSON card to add them)',
   '扩展功能': 'More Tools',
   'MCP 配置': 'MCP Settings',
+  '更多功能': 'More',
   '高级设置': 'Advanced Settings',
   ' · 输入 ¥{p0} · {p1}': ' · in ¥{p0} · {p1}',
   '+ 新建': '+ New',
@@ -1099,7 +1100,6 @@ const Map<String, String> _en = {
   '正在朗读… 点击停止': 'Reading aloud… Tap to stop',
   '创建时间 {p0} · {p1}': 'Created {p0} · {p1}',
   '邮箱 {p0} · 计划 {p1}': 'Email {p0} · Plan {p1}',
-<<<<<<< HEAD
   // —— v4 目标系统（第 94 批）：会话级 goal 卡片 / 斜杠命令 ——
   '当前目标': 'Current goal',
   '目标已完成': 'Goal completed',
@@ -1134,7 +1134,6 @@ const Map<String, String> _en = {
   'Web Search 提示：该源需要提供 API Key': 'Web Search hint: this provider requires an API Key',
   '源详情': 'Provider details',
   'js 源由脚本驱动（buildRequest/parseResponse），配置脚本后生效': 'js provider is script-driven (buildRequest/parseResponse); takes effect after the script is configured',
-=======
   // —— v4 审计批（第 97 批）：子代理 UI ——
   '任务描述': 'Task description',
   '所用工具': 'Tools used',
@@ -1150,7 +1149,6 @@ const Map<String, String> _en = {
       'Registry declares no tool whitelist (default permission trimming)',
   '自动匹配目标，工具以委派执行结果为准':
       'Auto-matched target; tools are per delegation result',
->>>>>>> feat/97-subagentui
 };
 
 const Map<String, String> _ja = {
@@ -1161,6 +1159,7 @@ const Map<String, String> _ja = {
   '暂无世界书条目（可通过 Tavern V2 JSON 导入）': '世界書の項目なし（Tavern V2 JSON を読み込むと追加できます）',
   '扩展功能': '拡張機能',
   'MCP 配置': 'MCP 設定',
+  '更多功能': 'その他',
   '高级设置': '詳細設定',
   ' · 输入 ¥{p0} · {p1}': ' · 入力 ¥{p0} · {p1}',
   '+ 新建': '+ 新規作成',
@@ -2206,7 +2205,6 @@ const Map<String, String> _ja = {
   '正在朗读… 点击停止': '読み上げ中… タップで停止',
   '创建时间 {p0} · {p1}': '作成 {p0} · {p1}',
   '邮箱 {p0} · 计划 {p1}': 'メール {p0} · プラン {p1}',
-<<<<<<< HEAD
   // —— v4 目标系统（第 94 批）：会话级 goal 卡片 / 斜杠命令 ——
   '当前目标': '現在の目標',
   '目标已完成': '目標を達成しました',
@@ -2241,7 +2239,6 @@ const Map<String, String> _ja = {
   'Web Search 提示：该源需要提供 API Key': 'Web Search ヒント：このプロバイダーには API Key が必要です',
   '源详情': 'プロバイダー詳細',
   'js 源由脚本驱动（buildRequest/parseResponse），配置脚本后生效': 'js プロバイダーはスクリプト駆動（buildRequest/parseResponse）、スクリプト設定後に有効化',
-=======
   // —— v4 审计批（第 97 批）：子代理 UI ——
   '任务描述': 'タスク説明',
   '所用工具': '使用ツール',
@@ -2257,5 +2254,4 @@ const Map<String, String> _ja = {
       'レジストリにツール許可リストなし（既定は権限ルールで絞り込み）',
   '自动匹配目标，工具以委派执行结果为准':
       '自動マッチ対象、ツールは委譲実行結果による',
->>>>>>> feat/97-subagentui
 };

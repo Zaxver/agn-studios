@@ -596,8 +596,16 @@ void main() {
     });
 
     testWidgets('推理等级面板：6 档 + 闪电模式 + 真实 tok/s', (tester) async {
+      // v4 第 87 批：effort 面板含无限循环动画（流光/星点），测试环境声明
+      // 「移除动画」（MediaQuery.disableAnimations=true），面板停在静态帧，
+      // pumpAndSettle 才能收敛；功能断言（档位/闪电/tok/s）不受影响。
       await tester.pumpWidget(MaterialApp(
         theme: ThemeData.dark(useMaterial3: true),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(disableAnimations: true),
+          child: child!,
+        ),
         home: MainScreen(api: AgnApi()),
       ));
       await settleReal(tester);
@@ -612,8 +620,10 @@ void main() {
       await settleReal(tester);
       expect(find.text('推理等级'), findsOneWidget);
       // v1.4.0：6 档 off/low/medium/high/xhigh/max（Ultra 已改名 max）
+      // v4 第 87 批：档名出现在两处（读数区大字 + 刻度标签），断言改为
+      // findsWidgets（≥1 处即可，档位语义不变）。
       for (final lv in ['off', 'low', 'medium', 'high', 'xhigh', 'max']) {
-        expect(find.text(lv), findsOneWidget);
+        expect(find.text(lv), findsWidgets);
       }
       expect(find.text('Ultra'), findsNothing);
       expect(find.text('闪电'), findsOneWidget);
