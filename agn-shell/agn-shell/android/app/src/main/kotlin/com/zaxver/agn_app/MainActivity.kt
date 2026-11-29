@@ -82,6 +82,8 @@ class MainActivity : FlutterActivity() {
         try { ScreenPickChannel(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         // v4 需求清单 12-A（第九十二批）：语音 ASR/TTS 通道（系统引擎方案）
         try { VoiceBridge(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
+        // v4 需求清单 12-D（第一百零七批）：通知 / 提醒通道（四类通知 + 本地提醒）
+        try { NotifyBridge(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "agn/system")
         channel?.setMethodCallHandler { call, result ->
             try {
@@ -167,6 +169,23 @@ class MainActivity : FlutterActivity() {
     // 冷启动（onCreate 路径）与热启动（onNewIntent）统一：提取分享文本 →
     // 事件经 "agn/system" 通道发给 Dart（Dart 侧订阅后预填输入框）。
     private var pendingShareText: String? = null
+    // ---------- v4 需求清单 12-D（第一百零七批）：前台状态维护 ----------
+    // 通知抑制判定用：App 在前台时不弹系统通知（用户就在看屏幕），
+    // 由 NotifyBridge.send 内 isAppForeground 读取。onResume/onPause 是
+    // FlutterActivity 既有生命周期，此处只做一行状态同步，不干预主流程。
+    override fun onResume() {
+        super.onResume()
+        try { NotifyBridge.setAppForeground(true) } catch (e: Exception) { /* no-op */ }
+    }
+    override fun onPause() {
+        try {
+            NotifyBridge.setAppForeground(false)
+        } catch (e: Exception) {
+            /* no-op */
+        }
+        super.onPause()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // FlutterActivity 默认不转发 onNewIntent，这里手动处理（热启动分享）
@@ -617,6 +636,25 @@ class MainActivity : FlutterActivity() {
                         sendNotification(
                             args["title"]?.toString() ?: "AGN",
                             args["body"]?.toString() ?: "")
+                    }
+                    // v4 需求清单 12-D（第一百零七批）：Agent 可发四类通知。
+                    // kind: done/error/confirm/question；conv_id 用于点击深链跳会话。
+                    // 前台抑制与权限检查复用 NotifyBridge 同一份实现（不复制逻辑）。
+                    "notify_send" -> {
+                        val r = NotifyBridge.send(
+                            this,
+                            args["kind"]?.toString() ?: "done",
+                            args["title"]?.toString() ?: "AGN",
+                            args["body"]?.toString() ?: "",
+                            args["conv_id"]?.toString() ?: "",
+                            args["force"] == true)
+                        if (r["ok"] == true) {
+                            if (r["suppressed"] != null)
+                                Pair("已抑制（App 在前台，无需系统通知）", true)
+                            else Pair("通知已发送（${r["kind"]}）", true)
+                        } else {
+                            Pair(r["error"]?.toString() ?: "通知失败", false)
+                        }
                     }
                     "press_key" -> {
                         val key = args["key"]?.toString() ?: ""

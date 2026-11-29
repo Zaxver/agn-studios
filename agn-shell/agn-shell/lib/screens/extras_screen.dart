@@ -20,6 +20,8 @@ import '../services/agn_api.dart';
 import '../services/agn_theme.dart';
 import '../services/device_tool_router.dart' show DeviceToolExecutor;
 import '../services/system_channel.dart' show SystemChannel;
+// v4 需求清单 12-D（第一百零七批）：通知 / 提醒（四类通知 + 本地提醒列表）。
+import '../services/notify_service.dart';
 import '../services/a11y_keeper.dart' show globalA11yKeeper;
 
 class ExtrasScreen extends StatefulWidget {
@@ -117,6 +119,16 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
   // ⑤ 快捷与辅助
   List<String> _quickPhrases = <String>[];
   final List<TextEditingController> _quickCtrls = <TextEditingController>[];
+  // v4 需求清单 12-D（第一百零七批）：⑧ 通知与提醒（本地提醒列表）。
+  // 数据在 Kotlin SharedPreferences（NotifyBridge），页面只做增删改 +
+  // 展示；到点由 AlarmManager 触发 NotifyReminderReceiver 弹通知。
+  List<LocalReminder> _reminders = <LocalReminder>[];
+  String _remRepeat = 'once';
+  final TextEditingController _remTitleCtrl = TextEditingController();
+  final TextEditingController _remBodyCtrl = TextEditingController();
+  DateTime _remDate = DateTime.now().add(const Duration(hours: 1));
+  TimeOfDay _remTime = TimeOfDay.fromDateTime(
+      DateTime.now().add(const Duration(hours: 1)));
 
   // ⑥ 同步与定时
   String _syncKind = 'local';
@@ -152,6 +164,8 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
     _askOptionsCtrl,
     _triggerValueCtrl,
     ..._syncCtrls.values,
+    _remTitleCtrl,
+    _remBodyCtrl,
   ];
 
   /// 本页文案解析：extras_* 语义键 → 当前语言文案（回退 en → zh → key）。
@@ -178,6 +192,9 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
   void initState() {
     super.initState();
     _load();
+    // v4 需求清单 12-D（第一百零七批）：本地提醒列表加载（原生通道；
+    // 桌面/测试环境 MissingPluginException → 空列表，如实显示暂无）。
+    _reloadReminders();
     // v1.4.28 §4.2-18：翻译历史落盘后重启回填；独立拉取，失败不影响整页。
     _loadTranslateHistory();
   }
@@ -497,7 +514,7 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 7,
+      length: 8,
       child: Scaffold(
         backgroundColor: AgC.bg,
         appBar: AppBar(
@@ -530,6 +547,8 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
               Tab(text: tr('extras_tab_sync')),
               // v3 审计报告 7.2（第七十八批）：插件生态 AGNP v1。
               Tab(text: tr('extras_tab_plugins')),
+              // v4 需求清单 12-D（第一百零七批）：通知与提醒。
+              Tab(text: tr('extras_tab_notify')),
             ],
           ),
         ),
@@ -552,6 +571,7 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
         _buildQuickTab(),
         _buildSyncTab(),
         _buildPluginsTab(),
+        _buildNotifyTab(),
       ],
     );
   }
@@ -1969,5 +1989,187 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
       if (!mounted) return;
       _snack('${tr('extras_failed')}: $e');
     }
+  }
+
+  // ===================== ⑧ 通知与提醒（v4 需求清单 12-D · 第一百零七批） =====================
+  /// 提醒列表：本地闹钟（一次/每天），存储在 Kotlin SharedPreferences
+  /// （NotifyBridge），到点由 AlarmManager 弹通知。页面提供增删改；
+  /// 改 = 删旧 + 加新（AlarmManager 无原地更新语义）。
+  Widget _buildNotifyTab() => ListView(
+        padding: const EdgeInsets.all(12),
+        children: [
+          _note(tr('extras_notify_note')),
+          _section(tr('extras_reminders')),
+          if (_reminders.isEmpty) _empty(),
+          ..._reminders.map(_reminderTile),
+          const Divider(),
+          _section(tr('extras_reminder_add')),
+          _buildReminderEditor(),
+        ],
+      );
+
+  Widget _reminderTile(LocalReminder r) {
+    final now = DateTime.now();
+    final expired = reminderExpired(at: r.at, now: now, repeat: r.repeat);
+    final dateStr =
+        '${r.at.year}-${r.at.month.toString().padLeft(2, '0')}-${r.at.day.toString().padLeft(2, '0')} '
+        '${r.at.hour.toString().padLeft(2, '0')}:${r.at.minute.toString().padLeft(2, '0')}';
+    return Card(
+      color: AgC.card,
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      child: ListTile(
+        dense: true,
+        title: Text(r.title.isEmpty ? tr('extras_empty') : r.title,
+            style: TextStyle(fontSize: 12, color: AgC.textPrimary)),
+        subtitle: Text(
+            '$dateStr · ${r.repeat.label}'
+            '${expired ? ' · ${tr('extras_reminder_expired')}' : ''}'
+            '${r.body.isEmpty ? '' : '\n${r.body}'}',
+            style: TextStyle(fontSize: 11, color: AgC.textSecondary)),
+        isThreeLine: r.body.isNotEmpty,
+        trailing: IconButton(
+          tooltip: tr('extras_delete'),
+          icon: Icon(Icons.delete_outline, color: AgC.errText),
+          onPressed: () => _deleteReminder(r.id),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildReminderEditor() => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: _remTitleCtrl,
+            style: _fieldStyle,
+            decoration: _dec(tr('extras_reminder_title')),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _remBodyCtrl,
+            style: _fieldStyle,
+            decoration: _dec(tr('extras_reminder_body')),
+            maxLines: 2,
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: DropdownButton<String>(
+                  value: _remRepeat,
+                  isExpanded: true,
+                  style: _fieldStyle,
+                  items: <String>['once', 'daily']
+                      .map((t) => DropdownMenuItem<String>(
+                          value: t, child: Text(parseReminderRepeat(t).label)))
+                      .toList(),
+                  onChanged: (v) {
+                    setState(() {
+                      _remRepeat = v ?? 'once';
+                    });
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _btn(
+                    '${_remDate.year}-${_remDate.month.toString().padLeft(2, '0')}-${_remDate.day.toString().padLeft(2, '0')}',
+                    _pickReminderDate),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _btn(
+                    '${_remTime.hour.toString().padLeft(2, '0')}:${_remTime.minute.toString().padLeft(2, '0')}',
+                    _pickReminderTime),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _btn(tr('extras_reminder_add_btn'), _addReminder),
+        ],
+      );
+
+  Future<void> _pickReminderDate() async {
+    final d = await showDatePicker(
+      context: context,
+      initialDate: _remDate,
+      firstDate: DateTime.now().subtract(const Duration(days: 1)),
+      lastDate: DateTime.now().add(const Duration(days: 365 * 3)),
+    );
+    if (d != null) setState(() => _remDate = d);
+  }
+
+  Future<void> _pickReminderTime() async {
+    final t = await showTimePicker(context: context, initialTime: _remTime);
+    if (t != null) setState(() => _remTime = t);
+  }
+
+  Future<void> _addReminder() async {
+    final title = _remTitleCtrl.text.trim();
+    if (title.isEmpty) {
+      _snack(tr('extras_reminder_need_title'));
+      return;
+    }
+    final at = DateTime(_remDate.year, _remDate.month, _remDate.day,
+        _remTime.hour, _remTime.minute);
+    final repeat = parseReminderRepeat(_remRepeat);
+    // daily：即使今天时刻已过，也如实排到下一个该时刻（明天）。
+    final fireAt =
+        nextReminderAt(at: at, now: DateTime.now(), repeat: repeat);
+    final id = newReminderId(at: fireAt, seed: title);
+    final r = await NotifyChannel.schedule(LocalReminder(
+      id: id,
+      title: title,
+      body: _remBodyCtrl.text.trim(),
+      at: fireAt,
+      repeat: repeat,
+    ));
+    if (r['ok'] == true) {
+      _remTitleCtrl.clear();
+      _remBodyCtrl.clear();
+      await _reloadReminders();
+      if (!mounted) return;
+      _snack(r['exact'] == false
+          ? tr('extras_reminder_saved_inexact')
+          : tr('extras_saved'));
+    } else {
+      _snack('${tr('extras_failed')}: ${r['error'] ?? ''}');
+    }
+  }
+
+  Future<void> _deleteReminder(String id) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AgC.card,
+        title: Text(tr('extras_confirm_delete'),
+            style: TextStyle(fontSize: 15, color: AgC.textPrimary)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(tr('extras_cancel'))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(tr('extras_delete'))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final r = await NotifyChannel.cancel(id);
+    if (r['ok'] == true) {
+      await _reloadReminders();
+      if (!mounted) return;
+      _snack(tr('extras_saved'));
+    } else {
+      _snack('${tr('extras_failed')}: ${r['error'] ?? ''}');
+    }
+  }
+
+  Future<void> _reloadReminders() async {
+    final items = await NotifyChannel.list();
+    if (!mounted) return;
+    setState(() {
+      _reminders = sortReminders(items, DateTime.now());
+    });
   }
 }
