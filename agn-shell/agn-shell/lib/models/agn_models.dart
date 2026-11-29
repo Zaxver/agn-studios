@@ -52,6 +52,7 @@ class Conversation {
   /// 归档会话：副本 + 新 group（group 为 final，归档时整体替换）
   /// v4 第 96 批：copyWith 追加元数据可选参（收藏/锁定/文件夹切换用，
   /// 缺省参数不传则原值保留，既有调用点零破坏）。
+  /// v4 第 101 批：追加 mode 可选参（chat 模式气泡渲染用）。
   Conversation copyWith(
           {String? group,
           String? folder,

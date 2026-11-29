@@ -21,6 +21,7 @@ import '../services/brand.dart';
 import '../services/agn_theme.dart';
 import '../services/dynamic_color_service.dart';
 import '../services/search_source_config.dart';
+import '../services/chat_mode_ui.dart';
 import '../services/system_channel.dart';
 import '../widgets/top_toast.dart';
 import '../widgets/chart_view.dart';
@@ -788,6 +789,12 @@ class _ThemePageState extends State<_ThemePage> with _Cfg {
     final bubble = cfg(['general', 'bubble_style'], '圆角') as String;
     final ts = cfg(['general', 'show_timestamp'], true) as bool;
     final anim = cfg(['general', 'msg_animation'], true) as bool;
+    // v4 第 101 批：chat 模式专属——显示思考过程（默认关）。
+    // 读取走 chat_mode_ui.readChatShowThinking（容错 bool/num/字符串，缺省 false）；
+    // 写入键 chat_show_thinking，与 main_screen._chatShowThinking 同通道。
+    final generalRaw = cfg(['general'], null);
+    final chatThinking = readChatShowThinking(
+        generalRaw is Map ? Map<String, dynamic>.from(generalRaw) : null);
     return _SubScaffold(
       title: tr('主题和外观'),
       body: ListView(
@@ -851,6 +858,17 @@ class _ThemePageState extends State<_ThemePage> with _Cfg {
               (v) => patch({'general': {'show_timestamp': v}})),
           _swTile(tr('消息发送动画'), tr('关闭后消息立即上屏（低性能设备推荐）'), anim,
               (v) => patch({'general': {'msg_animation': v}})),
+          // v4 第 101 批：chat 模式专属外观（v4 需求清单第六章 + 13-H#10）。
+          // chat 模式 = 强制双气泡（微信/QQ 风格左右分列），思考与工具卡默认收起。
+          _secLabel(tr('chat 模式')),
+          _secNote(tr('chat 会话强制左右双气泡；思考过程与工具调用默认隐藏，保持口语化对话感。')),
+          _swTile(
+              tr('显示思考过程'),
+              tr('chat 模式默认不展示思考块；开启后在气泡内显示可折叠思考卡'),
+              chatThinking,
+              (v) => patch({
+                    'general': {kChatShowThinkingKey: v}
+                  })),
         ],
       ),
     );

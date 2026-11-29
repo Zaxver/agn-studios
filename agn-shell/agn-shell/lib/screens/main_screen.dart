@@ -35,6 +35,7 @@ import '../services/message_queue.dart';
 // v4 审计批（第 96 批）：会话元数据 UI（置顶/收藏/锁定/文件夹/归档 +
 // 侧栏筛选/搜索/排序纯函数）。
 import '../services/conv_meta_ui.dart';
+import '../services/chat_mode_ui.dart';
 import '../services/a11y_keeper.dart';
 import 'settings_screen.dart';
 import 'gateway_screen.dart';
@@ -495,9 +496,20 @@ class _MainScreenState extends State<MainScreen> {
 
   /// 消息发送动画开关
   bool get _msgAnimation => _generalCfg['msg_animation'] as bool? ?? true;
-
   /// 回车发送（设置页「模型设置 → 行为」）：true=回车发送，false=回车换行
   bool get _enterToSend => _generalCfg['enter_to_send'] as bool? ?? true;
+
+  // === v4 第 101 批：chat 模式（v4 需求清单第六章 + 13-H#10） ===
+  /// 当前会话渲染模式策略。mode 由第 100 批数据层提供（Conversation.mode，
+  /// 服务端 meta.mode 镜像）；字段缺失/未知值时防御回落 code → 现有渲染零变化。
+  ChatBubbleStyle get _chatStyle =>
+      chatModeBubbleStyle(_currentConv?.mode);
+
+  /// chat 模式是否展示思考过程（设置键 chat_show_thinking，缺省 false）。
+  /// 仅在 chat 模式下生效；code / dual 保持思考块原有显示行为。
+  bool get _chatShowThinking =>
+      readChatShowThinking(_generalCfg);
+
 
   BorderRadius get _userBubbleRadius => switch (_bubbleStyle) {
         '直角' => BorderRadius.circular(4),
@@ -2550,14 +2562,47 @@ class _MainScreenState extends State<MainScreen> {
             _genStatus != null &&
             _genStatus!.state != 'error' &&
             _genStatus!.state != 'idle');
+    // v4 第 101 批：dual 模式在列表顶部插一条可切换提示条
+    //（零侵入：不插时不改变既有 index 语义；chat / code 恒为 false）。
+    final hintCount = _chatStyle.showSwitchHint ? 1 : 0;
     return ListView.builder(
       controller: _scrollCtrl,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      itemCount: msgs.length + (hasPending ? 1 : 0),
+      itemCount: msgs.length + (hasPending ? 1 : 0) + hintCount,
       itemBuilder: (ctx, i) {
+        if (hintCount == 1) {
+          if (i == 0) return _buildDualModeHint();
+          i -= 1;
+        }
         if (i < msgs.length) return _buildMessageItem(msgs[i]);
         return _buildPendingItem();
       },
+    );
+  }
+
+  /// v4 第 101 批：dual 模式提示条（现状渲染 + 一句可切换说明）。
+  Widget _buildDualModeHint() {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: AppC.card2,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: AppC.border, width: 0.8),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.info_outline, size: 13, color: AppC.fg3),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(tr(dualSwitchHintText),
+                  style: TextStyle(fontSize: 10.5, color: AppC.fg3)),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -2575,6 +2620,9 @@ class _MainScreenState extends State<MainScreen> {
   Widget _buildMessageItem(ChatMessage msg) {
     final isUser = msg.role == 'user';
     final selected = _selectedMsgIds.contains(msg.id);
+    // v4 第 101 批：chat 模式强制气泡（微信/QQ 风格左右分列）；
+    // code / dual 及 mode 缺失时走下面原有渲染（零变化）。
+    final bubbleMode = _chatStyle.forcedBubble;
     return GestureDetector(
       onLongPressStart: _multiSelect ? null : (d) => _showMsgMenu(msg, d.globalPosition),
       onTap: _multiSelect
@@ -2619,11 +2667,179 @@ class _MainScreenState extends State<MainScreen> {
                       ),
                     ),
                     child:
-                        isUser ? _buildUserMessage(msg) : _buildAiMessage(msg),
+                        bubbleMode
+                            ? _buildChatModeBubble(msg, isUser: isUser)
+                            : (isUser
+                                ? _buildUserMessage(msg)
+                                : _buildAiMessage(msg)),
                   )
-                : (isUser ? _buildUserMessage(msg) : _buildAiMessage(msg)),
+                : (bubbleMode
+                    ? _buildChatModeBubble(msg, isUser: isUser)
+                    : (isUser ? _buildUserMessage(msg) : _buildAiMessage(msg))),
           ),
         ],
+      ),
+    );
+  }
+
+  // ---------- v4 第 101 批：chat 模式强制双气泡 ----------
+  /// 微信 / QQ 风格左右分列气泡：
+  /// - 用户：右侧品牌色气泡 + 右侧首字圆标（'我'）；
+  /// - AI：左侧浅色（卡片色）气泡 + 左侧首字圆标（persona 名 / 'AGN'）；
+  /// - 时间戳走气泡内左下/右下小字，仍尊重「显示消息时间戳」开关；
+  /// - 思考块默认隐藏（设置键 chat_show_thinking 可开）；
+  /// - 工具卡折叠为单行灰字「已使用工具 N 次」，点击展开原卡；
+  /// - 长按菜单 / 左滑引用 / 多选手势由外层 GestureDetector 保留，与 mode 无关。
+  Widget _buildChatModeBubble(ChatMessage msg, {required bool isUser}) {
+    final personaL = (_activePersona?['name'] ?? '').toString();
+    final label = isUser ? '我' : avatarLabel(personaL.isNotEmpty ? personaL : 'AGN');
+    final avatar = _chatBubbleAvatar(label, isUser: isUser);
+    final time = compactTimestamp(msg.timestamp);
+    final bubble = Flexible(
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(11, 8, 11, 7),
+        decoration: BoxDecoration(
+          // 用户：品牌色（主题色 14% 叠底，保证亮暗两套都可读）；
+          // AI：卡片色 + 细边框，与「浅色气泡」语义一致。
+          color: isUser
+              ? Brand.primary.withValues(alpha: 0.16)
+              : AppC.card2,
+          borderRadius: BorderRadius.only(
+            topLeft: Radius.circular(isUser ? 14 : 4),
+            topRight: Radius.circular(isUser ? 4 : 14),
+            bottomLeft: const Radius.circular(14),
+            bottomRight: const Radius.circular(14),
+          ),
+          border: isUser ? null : Border.all(color: AppC.border, width: 0.8),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isUser)
+              _isCollapsed(msg)
+                  ? GestureDetector(
+                      onDoubleTap: () => _toggleExpand(msg),
+                      child: Text(msg.content,
+                          maxLines: 8,
+                          overflow: TextOverflow.fade,
+                          style: TextStyle(
+                              fontSize: 14, height: 1.5, color: AppC.fg)),
+                    )
+                  : Text(msg.content,
+                      style:
+                          TextStyle(fontSize: 14, height: 1.5, color: AppC.fg))
+            else
+              _buildChatBubbleAiBody(msg),
+            if (isUser && _isCollapsed(msg))
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(tr('双击展开'),
+                    style: TextStyle(fontSize: 10, color: Colors.grey[600])),
+              ),
+            if (time.isNotEmpty && _showTimestamp)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(time,
+                    style: TextStyle(fontSize: 9.5, color: Colors.grey[600])),
+              ),
+          ],
+        ),
+      ),
+    );
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        mainAxisAlignment:
+            isUser ? MainAxisAlignment.end : MainAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: isUser
+            ? [bubble, const SizedBox(width: 6), avatar]
+            : [avatar, const SizedBox(width: 6), bubble],
+      ),
+    );
+  }
+
+  /// chat 模式 AI 气泡正文：思考块（受设置开关控制）+ 正文 + 折叠工具卡。
+  Widget _buildChatBubbleAiBody(ChatMessage msg) {
+    final showThinking = _chatShowThinking;
+    final parts = msg.parts ?? const <Map<String, dynamic>>[];
+    // 统计整条消息的工具调用数（parts 内 tool 块 + 旧格式 toolCalls）
+    final toolCount = parts.where((p) => (p['kind'] ?? '') == 'tool').length +
+        (msg.toolCalls?.length ?? 0);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // 思考块：chat 模式默认隐藏（chat_show_thinking 可开）
+        if (showThinking) ...[
+          if (parts.isEmpty && (msg.thinking ?? '').isNotEmpty) ...[
+            _ThinkingCard(text: msg.thinking!, thinkingMs: msg.thinkingMs),
+            const SizedBox(height: 6),
+          ],
+          if (parts.isNotEmpty)
+            ...parts
+                .where((p) => (p['kind'] ?? '') == 'thinking')
+                .map((p) => Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: _ThinkingCard(
+                        text: (p['text'] ?? '').toString(),
+                        thinkingMs: (p['ms'] as num?)?.toInt(),
+                      ),
+                    )),
+        ],
+        // 正文：parts 里的 text 块拼接；无 parts 走原 content
+        if (parts.isNotEmpty)
+          _md(parts
+              .where((p) => (p['kind'] ?? 'text') == 'text')
+              .map((p) => (p['text'] ?? '').toString())
+              .join())
+        else
+          _md(msg.content),
+        // 工具卡：折叠为单行灰字，点击展开原卡
+        if (toolCount > 0) ...[
+          const SizedBox(height: 6),
+          _ChatToolSummary(
+            count: toolCount,
+            child: parts.isNotEmpty
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final p in parts)
+                        if ((p['kind'] ?? '') == 'tool' && p['call'] is ToolCall)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: _ToolCallsCard(
+                                calls: [p['call'] as ToolCall]),
+                          ),
+                    ],
+                  )
+                // 旧格式：工具卡独立渲染（正文已在上方单次渲染，不重复）
+                : _ToolCallsCard(calls: msg.toolCalls ?? const []),
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// 首字圆标头像（chat 模式）：用户用 '我'，AI 用 persona 名首字 / 'AGN'。
+  Widget _chatBubbleAvatar(String label, {required bool isUser}) {
+    return Container(
+      width: 28,
+      height: 28,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: isUser ? Brand.primary.withValues(alpha: 0.22) : AppC.card2,
+        shape: BoxShape.circle,
+        border: isUser ? null : Border.all(color: AppC.border, width: 0.8),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: label.length > 1 ? 9.5 : 13,
+          fontWeight: FontWeight.w700,
+          color: isUser ? Brand.primaryDeep : AppC.fg2,
+        ),
       ),
     );
   }
@@ -3156,7 +3372,88 @@ class _MainScreenState extends State<MainScreen> {
     return ModelIcon(name: _selectedModel ?? 'AGN', size: 28);
   }
 
+  /// v4 第 101 批：chat 模式的流式待回复气泡（左侧，与历史 AI 气泡同构）。
+  /// 复用 [_streamPartWidgets] 的时序块语义，但思考块受设置开关控制、
+  /// 工具块统一折叠为单行灰字（流式过程中不逐条铺开原卡）。
+  Widget _buildChatPendingBubble() {
+    final personaL = (_activePersona?['name'] ?? '').toString();
+    final label = avatarLabel(personaL.isNotEmpty ? personaL : 'AGN');
+    final avatar = _chatBubbleAvatar(label, isUser: false);
+    // 按设置过滤思考块（复制而非原地改，避免污染 _streamParts 状态）
+    final items = _chatShowThinking
+        ? _streamParts
+        : _streamParts.where((p) => (p['kind'] ?? '') != 'thinking').toList();
+    final toolCount =
+        items.where((p) => (p['kind'] ?? '') == 'tool').length;
+    // 无工具块时直接铺时序块；有工具块时把工具块收进折叠摘要
+    final Widget body;
+    if (toolCount == 0) {
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: _streamPartWidgets(items,
+            live: true, lastThinkingMs: _pendingThinkingMs),
+      );
+    } else {
+      final nonTool = items
+          .where((p) => (p['kind'] ?? '') != 'tool')
+          .toList();
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ..._streamPartWidgets(nonTool,
+              live: true, lastThinkingMs: _pendingThinkingMs),
+          _ChatToolSummary(
+            count: toolCount,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final p in items)
+                  if ((p['kind'] ?? '') == 'tool' && p['call'] is ToolCall)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child:
+                          _ToolCallsCard(calls: [p['call'] as ToolCall]),
+                    ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          avatar,
+          const SizedBox(width: 6),
+          Flexible(
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(11, 8, 11, 7),
+              decoration: BoxDecoration(
+                color: AppC.card2,
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(4),
+                  topRight: Radius.circular(14),
+                  bottomLeft: Radius.circular(14),
+                  bottomRight: Radius.circular(14),
+                ),
+                border: Border.all(color: AppC.border, width: 0.8),
+              ),
+              child: body,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildPendingItem() {
+    // v4 第 101 批：chat 模式下流式待回复同样走左侧气泡
+    //（思考块按 chat_show_thinking 隐藏，工具块折叠为单行灰字）。
+    if (_chatStyle.forcedBubble) return _buildChatPendingBubble();
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.only(bottom: 14),
@@ -6680,6 +6977,53 @@ class _ThinkingCardState extends State<_ThinkingCard> {
 // ================================================================
 // 工具调用卡片 — 「工具调用(n)」+ 每条调用名称/参数/结果
 // ================================================================
+/// v4 第 101 批：chat 模式工具卡折叠为单行灰字「已使用工具 N 次」，
+/// 点击展开原卡（[child] 即完整工具卡渲染产物）。展开状态归本组件内部管理，
+/// 不污染消息级状态。
+class _ChatToolSummary extends StatefulWidget {
+  final int count;
+  final Widget child;
+  const _ChatToolSummary({required this.count, required this.child});
+  @override
+  State<_ChatToolSummary> createState() => _ChatToolSummaryState();
+}
+
+class _ChatToolSummaryState extends State<_ChatToolSummary> {
+  bool _open = false;
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        InkWell(
+          onTap: () => setState(() => _open = !_open),
+          borderRadius: BorderRadius.circular(6),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.build_outlined, size: 12, color: AppC.fg3),
+                const SizedBox(width: 5),
+                Text(tr(toolUsageLabel(widget.count)),
+                    style: TextStyle(fontSize: 10.5, color: AppC.fg3)),
+                const SizedBox(width: 2),
+                Icon(
+                  _open ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
+                  size: 13,
+                  color: AppC.fg3,
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (_open) ...[const SizedBox(height: 4), widget.child],
+      ],
+    );
+  }
+}
+
 class _ToolCallsCard extends StatefulWidget {
   final List<ToolCall> calls;
   const _ToolCallsCard({required this.calls});
