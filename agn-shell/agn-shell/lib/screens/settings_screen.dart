@@ -22,6 +22,8 @@ import '../services/agn_theme.dart';
 import '../services/dynamic_color_service.dart';
 import '../services/search_source_config.dart';
 import '../services/system_channel.dart';
+// v4 需求清单 12-D（第一百零七批）：通知设置页（四类开关 + 前台抑制）。
+import '../services/notify_service.dart';
 import '../widgets/top_toast.dart';
 import '../widgets/chart_view.dart';
 import '../widgets/stats_charts.dart';
@@ -243,6 +245,11 @@ class _SettingsScreenState extends State<SettingsScreen>
             _tile(context, Icons.bug_report_outlined, tr('调试器'),
                 tr('权限 · Shizuku/ROOT · 电池 · 终端'),
                 page: DebugScreen(api: api)),
+            // v4 需求清单 12-D（第一百零七批）：通知设置入口（四类开关 +
+            // 前台抑制说明；应用内提醒管理在扩展功能页「通知与提醒」tab）。
+            _tile(context, Icons.notifications_outlined, tr('通知'),
+                tr('四类系统通知 · 前台抑制 · 应用内提醒'),
+                page: _NotifyPage(api: api)),
             _tile(context, Icons.login_outlined, 'OAuth 授权',
                 'WebView 授权码流程 · PKCE · token 交换',
                 page: OAuthAuthorizeScreen(api: api)),
@@ -3479,6 +3486,91 @@ class _TerminalPage extends StatefulWidget {
   const _TerminalPage({required this.api});
   @override
   State<_TerminalPage> createState() => _TerminalPageState();
+}
+
+// ================================================================
+// v4 需求清单 12-D（第一百零七批）：通知设置页
+// 四类开关（notify_done / notify_error / notify_confirm / notify_question，
+// 写 config.notify.*，默认全开）+ 前台抑制说明。
+// 如实边界：这里只写「是否发」的开关；系统级通知权限（Android 13+）在
+// OOBE / 调试器页申请，本页只读展示当前状态，不重复弹授权框。
+// ================================================================
+class _NotifyPage extends StatefulWidget {
+  final AgnApi api;
+  const _NotifyPage({required this.api});
+  @override
+  State<_NotifyPage> createState() => _NotifyPageState();
+}
+class _NotifyPageState extends State<_NotifyPage> with _Cfg {
+  @override
+  AgnApi get api => widget.api;
+  bool? _permGranted;
+  bool _permChecked = false;
+  @override
+  void initState() {
+    super.initState();
+    NotifyChannel.permission().then((r) {
+      if (!mounted) return;
+      setState(() {
+        _permGranted = r['granted'] == true;
+        _permChecked = true;
+      });
+    });
+  }
+  @override
+  Widget build(BuildContext context) {
+    final notifyCfg = cfg(['notify'], null);
+    // 归一化快照（缺项 = 默认全开；未知键丢弃）
+    final norm = normalizeNotifyConfig(
+        notifyCfg is Map ? Map<String, dynamic>.from(notifyCfg) : null);
+    final perm = _permChecked
+        ? (_permGranted == true
+            ? tr('已授予')
+            : tr('未授予（Android 13+ 需在系统设置或 OOBE 开启）'))
+        : tr('检测中…');
+    return _SubScaffold(
+      title: tr('通知'),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _secLabel(tr('系统通知权限')),
+          Text(perm,
+              style: TextStyle(fontSize: 12, color: AppC.fg3, height: 1.6)),
+          const SizedBox(height: 12),
+          _secLabel(tr('四类通知')),
+          for (final kind in NotifyKind.values)
+            _swTile(
+              trParams('通知类：{p0}（{p1}）', {
+                'p0': kind.label,
+                'p1': kind.wire,
+              }),
+              kind.wire == 'done'
+                  ? tr('回复生成结束时提示（仅 App 在后台时）')
+                  : kind.wire == 'error'
+                      ? tr('生成失败时提示（仅 App 在后台时）')
+                      : kind.wire == 'confirm'
+                          ? tr('工具确认卡出现时提示（含前台，30 秒超时）')
+                          : tr('AI 反问等你回答时提示（含前台）'),
+              norm[kind.settingKey] == true,
+              (v) => patch({'notify': {kind.settingKey: v}}),
+            ),
+          const SizedBox(height: 8),
+          _secLabel(tr('前台抑制')),
+          _swTile(
+              tr('App 在前台时不弹系统通知'),
+              tr('你在看着屏幕时，生成完成/出错不再弹横幅（确认卡与 AI 提问仍会提示，避免错过超时）。'),
+              norm['suppress_foreground'] == true,
+              (v) => patch({'notify': {'suppress_foreground': v}})),
+          const SizedBox(height: 8),
+          Text(tr('四类说明：生成完成 = 回复结束（仅后台时提示）；生成出错 = 请求失败（仅后台时）；待确认 = 工具确认卡出现（含前台，有 30 秒超时）；等待回答 = AI 反问需要你作答（含前台）。点击通知跳回对应会话。'),
+              style: TextStyle(fontSize: 12, color: AppC.fg3, height: 1.6)),
+          const SizedBox(height: 8),
+          Text(tr('应用内提醒（本地闹钟，一次/每天）在 扩展功能 → 通知与提醒 中管理。'),
+              style: TextStyle(fontSize: 12, color: AppC.fg3, height: 1.6)),
+        ],
+      ),
+    );
+  }
 }
 
 class _TerminalPageState extends State<_TerminalPage> with _Cfg {

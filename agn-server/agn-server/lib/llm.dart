@@ -4250,6 +4250,10 @@ thinkingMs: ttftMs,
         // agn/voice 通道（VoiceBridge.kt，系统引擎方案）执行。
         'speech_transcribe': 'speech_transcribe',
         'speech_speak': 'speech_speak',
+        // v4 需求清单 12-D（第一百零七批）：通知工具——前端按工具名
+        // 路由到 agn/system.bridgeTool（MainActivity runBridgeTool 的
+        // notify_send case → NotifyBridge.send 四类通知 + 深链）执行。
+        'notify_send': 'notify_send',
       };
       if (bridged.containsKey(name)) {
         return _clipResult(await _bridgeTool(bridged[name]!, args));

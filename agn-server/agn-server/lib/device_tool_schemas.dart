@@ -65,6 +65,8 @@ const Set<String> kDeviceToolNames = <String>{
   // v4 需求清单 12-A（第九十二批）：语音 ASR/TTS（系统引擎方案）。
   'speech_transcribe',
   'speech_speak',
+  // v4 需求清单 12-D（第一百零七批）：通知桥接工具（Agent 可发通知）。
+  'notify_send',
 };
 
 /// 浏览器 Agent 工具（需前端有活跃的 WebView 页面，否则如实不可用）。
@@ -504,6 +506,26 @@ List<Map<String, dynamic>> deviceToolSchemas() => <Map<String, dynamic>>[
               'description': '音调 0.1-3.0（默认 1.0）'
             },
           }, req: <String>['text']),
+      // ── v4 需求清单 12-D（第一百零七批）：通知桥接工具 ──
+      _fn('notify_send',
+          '向用户发送一条系统通知（对齐 dsh-go 四类通知语义）。'
+          'kind 取 done/error/confirm/question（完成/出错/待确认/提问），'
+          '各走独立通知渠道（用户可在系统设置按类静音）。'
+          'App 在前台时默认抑制（用户看得到屏幕）；'
+          '通知权限未授予时如实返回失败。'
+          'conv_id 提供后点击通知可跳回对应会话。',
+          <String, dynamic>{
+            'kind': <String, dynamic>{
+              'type': 'string',
+              'description': '通知类型：done/error/confirm/question（默认 done）'
+            },
+            'title': <String, dynamic>{'type': 'string', 'description': '通知标题'},
+            'body': <String, dynamic>{'type': 'string', 'description': '通知正文'},
+            'conv_id': <String, dynamic>{
+              'type': 'string',
+              'description': '点击通知要跳转的会话 id（可选）'
+            },
+          }, req: <String>['title']),
     ];
 
 /// 12 个浏览器 Agent 工具声明。全部经 /api/browser/* 校验后由前端 WebView 执行。

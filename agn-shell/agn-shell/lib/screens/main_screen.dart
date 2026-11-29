@@ -31,6 +31,8 @@ import '../services/voice_service.dart';
 import '../services/bridge_dispatch.dart' show BridgeDispatcher;
 import '../services/device_tool_router.dart' show DeviceToolExecutor;
 import '../services/system_channel.dart';
+// v4 需求清单 12-D（第一百零七批）：通知 / 提醒（四类系统通知 + 深链）。
+import '../services/notify_service.dart';
 import '../services/message_queue.dart';
 // v4 审计批（第 96 批）：会话元数据 UI（置顶/收藏/锁定/文件夹/归档 +
 // 侧栏筛选/搜索/排序纯函数）。
@@ -88,7 +90,8 @@ class MainScreen extends StatefulWidget {
   State<MainScreen> createState() => _MainScreenState();
 }
 
-class _MainScreenState extends State<MainScreen> {
+// v4 需求清单 12-D（第一百零七批）：通知前台抑制需要感知 App 前后台。
+class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   List<Conversation> _conversations = [];
   /// v4 第 96 批：置顶会话 id 集（本地偏好 agn_shell_pinned_convs.json）。
   Set<String> _pinnedIds = {};
@@ -566,6 +569,11 @@ class _MainScreenState extends State<MainScreen> {
   }
   void initState() {
     super.initState();
+    // v4 需求清单 12-D（第一百零七批）：订阅前后台 + 通知设置快照。
+    WidgetsBinding.instance.addObserver(this);
+    AgentNotify.lifecycleState = WidgetsBinding.instance.lifecycleState;
+    AgentNotify.updateSettings(widget.api.configSnapshot);
+    widget.api.configRevision.addListener(_onConfigRevisionForNotify);
     _inputCtrl.addListener(() {
       setState(() {});
       // 输入草稿即时持久化（全屏输入页也写同一份；App 被杀后恢复）
@@ -888,6 +896,9 @@ class _MainScreenState extends State<MainScreen> {
   @override
   void dispose() {
     widget.api.backendReady.removeListener(_onBackendReady);
+    // v4 需求清单 12-D（第一百零七批）：通知观察者/设置监听退订。
+    widget.api.configRevision.removeListener(_onConfigRevisionForNotify);
+    WidgetsBinding.instance.removeObserver(this);
     _reconnectTimer?.cancel();
     _fastReconnectTimer?.cancel();
     // v4 目标系统（第 94 批）：done 态自动清除 Timer 取消（防 defunct setState）。
@@ -911,6 +922,24 @@ class _MainScreenState extends State<MainScreen> {
     _ws?.sink?.close();
     super.dispose();
   }
+
+  // v4 需求清单 12-D（第一百零七批）：前后台状态同步给通知层。
+  // 前台抑制判定用它决定「生成完成/出错」要不要弹系统通知；确认卡与反问
+  // 走 force=true 不受抑制，但用户仍可在设置里单独关掉那两类。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    AgentNotify.lifecycleState = state;
+  }
+
+  /// 设置页改了通知开关 → configRevision bump → 刷新通知设置快照。
+  void _onConfigRevisionForNotify() {
+    AgentNotify.updateSettings(widget.api.configSnapshot);
+  }
+
+  /// 当前会话标题（通知标题前缀用；后端事件优先，其次当前会话）。
+  String _notifyConvTitle(Map<String, dynamic> data) =>
+      convTitleOf(data, _currentConv?.title ?? '');
 
   Future<void> _initData() async {
     // v1.2.4：串行守卫——boot 通知、心跳、手动重试可能同时触发，并发执行会
@@ -1122,6 +1151,19 @@ class _MainScreenState extends State<MainScreen> {
             _subAgentRunsConvId ??= _currentConvId;
           }
         });
+        // v4 需求清单 12-D（第一百零七批）：AI 反问等待用户 → question 通知。
+        // 判定点：ask_user_card 工具调用（后端 research_kit.askUserCard 生成
+        // 选择题卡片文本，语义就是「等用户作答」）。其它工具一律不发，
+        // 不从回复文本里猜问句（不伪造判定）。
+        if ((data['name'] ?? '').toString() == 'ask_user_card') {
+          final rawArgs = data['arguments'];
+          final q = (rawArgs is Map ? rawArgs['question'] : null)?.toString() ?? '';
+          unawaited(AgentNotify.askUser(
+            convTitle: _notifyConvTitle(data),
+            convId: (data['conversation_id'] ?? _currentConvId ?? '').toString(),
+            question: q,
+          ));
+        }
         _scrollToBottom();
         break;
       case 'tool_result':
@@ -1185,6 +1227,14 @@ class _MainScreenState extends State<MainScreen> {
           _firstChunkAt ??= DateTime.now();
           _streamParts.add({'kind': 'confirm', 'state': ConfirmCardState.fromEvent(data)});
         });
+        // v4 需求清单 12-D（第一百零七批）：确认卡出现 → confirm 通知。
+        // 确认有超时（默认 30s），无论前后台都提示（force=true），
+        // 但用户可在设置里单独关掉 confirm 类。
+        unawaited(AgentNotify.toolConfirm(
+          convTitle: _notifyConvTitle(data),
+          convId: (data['conversation_id'] ?? _currentConvId ?? '').toString(),
+          tool: (data['tool'] ?? '').toString(),
+        ));
         _scrollToBottom();
         break;
       case 'memory_changed':
@@ -1245,6 +1295,13 @@ class _MainScreenState extends State<MainScreen> {
             _stopNotified = false;
             // v1.4.34 审计 M2：流结束（隐藏会话分支）→ 停前台服务
             FgServiceChannel.stop();
+            // v4 需求清单 12-D（第一百零七批）：隐藏会话完成 → done 通知
+            // （后台时；前台抑制由 AgentNotify.suppressed 判定）。
+            unawaited(AgentNotify.generationDone(
+              convTitle: _notifyConvTitle(data),
+              convId: (data['conversation_id'] ?? '').toString(),
+              reply: (data['content'] ?? '').toString(),
+            ));
             // 静默刷新会话列表（原会话 updatedAt 变化），不切换当前查看
             widget.api.getConversations().then((convs) {
               if (mounted) {
@@ -1339,6 +1396,17 @@ class _MainScreenState extends State<MainScreen> {
           });
           // v1.4.34 审计 M2：流结束（正常 done）→ 停前台服务
           FgServiceChannel.stop();
+          // v4 需求清单 12-D（第一百零七批）：本轮正常完成 → done 通知。
+          // 取消（cancelled）不提示——用户自己按的停止，没必要通知。
+          if (!cancelled) {
+            unawaited(AgentNotify.generationDone(
+              convTitle: _notifyConvTitle(data),
+              convId: (targetConvId ?? _currentConvId ?? '').toString(),
+              reply: bodyText.isNotEmpty
+                  ? bodyText
+                  : (data['content'] ?? '').toString(),
+            ));
+          }
           // 后台只对齐服务端消息 id（不动已显示的任何内容）
           if (targetConvId != null && targetConvId.isNotEmpty) {
             unawaited(_reconcileIds(targetConvId));
@@ -1383,6 +1451,12 @@ class _MainScreenState extends State<MainScreen> {
         });
         // v1.4.34 审计 M2：生成失败 → 停前台服务
         FgServiceChannel.stop();
+        // v4 需求清单 12-D（第一百零七批）：生成出错 → error 通知（后台时）。
+        unawaited(AgentNotify.generationError(
+          convTitle: _notifyConvTitle(data),
+          convId: (_currentConvId ?? '').toString(),
+          message: (data['message'] ?? tr('未知错误')).toString(),
+        ));
         // v1.4.5：失败也刷新会话——编辑重发的归档分支落库挂载在这里完成
         //（此前只有 done 才 _selectConv，失败时分支丢失）
         final errConvId = _currentConvId;

@@ -120,6 +120,12 @@
                 <action android:name="com.zaxver.agn_app.EXTERNAL_TRIGGER" />
             </intent-filter>
         </receiver>
+        <!-- v4 需求清单 12-D（第一百零七批）：应用内提醒闹钟接收器。
+             exported=false（仅本 app 的 AlarmManager PendingIntent 触发，
+             外部 App 无法伪造提醒广播）。 -->
+        <receiver
+            android:name=".NotifyReminderReceiver"
+            android:exported="false" />
         <!-- v1.4.34 · 审计 H2：桌面小组件（最近会话 + 快捷入口）。 -->
         <receiver
             android:name=".AgnWidgetProvider"
