@@ -1149,6 +1149,22 @@ const Map<String, String> _en = {
       'Registry declares no tool whitelist (default permission trimming)',
   '自动匹配目标，工具以委派执行结果为准':
       'Auto-matched target; tools are per delegation result',
+  // —— v4 需求清单 13-D（第一百零五批）：聊天背景 ——
+  '聊天背景': 'Chat background',
+  '恢复默认背景': 'Restore default',
+  '背景未设置': 'No background set',
+  '当前背景已设置': 'Background set',
+  '选择一张图片作为聊天界面的背景层':
+      'Pick an image to use as the chat background layer',
+  '图片文件已失效，聊天界面按无背景显示':
+      'Image file is gone; the chat renders without a background',
+  '应用数据目录不可用，无法保存背景图':
+      'App data directory unavailable; cannot save the background image',
+  '已更换聊天背景': 'Chat background updated',
+  '已恢复默认背景': 'Restored the default background',
+  '暗化蒙层': 'Dim overlay',
+  '蒙层用于压暗背景，保证气泡文字清晰可读（默认 0.30）':
+      'The overlay darkens the background so bubble text stays readable (default 0.30)',
 };
 
 const Map<String, String> _ja = {
@@ -2254,4 +2270,20 @@ const Map<String, String> _ja = {
       'レジストリにツール許可リストなし（既定は権限ルールで絞り込み）',
   '自动匹配目标，工具以委派执行结果为准':
       '自動マッチ対象、ツールは委譲実行結果による',
+  // —— v4 需求清单 13-D（第一百零五批）：聊天背景 ——
+  '聊天背景': 'チャット背景',
+  '恢复默认背景': '既定に戻す',
+  '背景未设置': '背景は未設定',
+  '当前背景已设置': '背景を設定済み',
+  '选择一张图片作为聊天界面的背景层':
+      'チャット画面の背景レイヤーにする画像を選択してください',
+  '图片文件已失效，聊天界面按无背景显示':
+      '画像ファイルが見つかりません。チャットは背景なしで表示されます',
+  '应用数据目录不可用，无法保存背景图':
+      'アプリデータディレクトリが利用できないため、背景画像を保存できません',
+  '已更换聊天背景': 'チャット背景を変更しました',
+  '已恢复默认背景': '既定の背景に戻しました',
+  '暗化蒙层': '暗転オーバーレイ',
+  '蒙层用于压暗背景，保证气泡文字清晰可读（默认 0.30）':
+      'オーバーレイは背景を暗くし、吹き出しの文字を読みやすくします（既定 0.30）',
 };
