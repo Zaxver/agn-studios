@@ -13,6 +13,9 @@ import 'services/brand.dart';
 import 'crash_guard.dart';
 import 'screens/main_screen.dart';
 import 'screens/oobe_screen.dart';
+// v4 需求清单 13-F（第 109 批）：Patch 执行界面（启动时发现激活态进入）。
+import 'screens/patch_run_screen.dart';
+import 'services/patch_ui.dart';
 import 'l10n/app_strings.dart';
 
 Future<void> main() async {
@@ -97,6 +100,8 @@ class _AgnAppState extends State<AgnApp> {
         _oobeCompleted = oobeDone;
         _checkingOobe = false;
       });
+      // v4 第 109 批：OOBE 完成后检查是否有激活/未完成的 patch
+      if (oobeDone) unawaited(_checkPatch());
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -108,6 +113,59 @@ class _AgnAppState extends State<AgnApp> {
 
   void _onOobeComplete() {
     setState(() => _oobeCompleted = true);
+  }
+
+  // ---------------- v4 需求清单 13-F（第 109 批）：patch 模式 ----------------
+  /// 启动时检查是否有已激活 / 未完成的 patch：有 → 先挂执行页。
+  /// 无可用包 / 后端未连接 / 查询失败 → 一律正常进入主界面（不阻塞启动）。
+  Map<String, dynamic>? _patchState;
+  List<String> _patchStepNames = const [];
+  String _patchName = '';
+  String _patchId = '';
+  int _patchTotalSteps = 0;
+  bool _patchChecked = false;
+  bool _patchRunning = false;
+
+  Future<void> _checkPatch() async {
+    try {
+      final r = await PatchApi(AgnApi.instance)
+          .list()
+          .timeout(const Duration(seconds: 8));
+      if (!mounted) return;
+      final st = r.state;
+      if (!hasPendingPatch(st)) {
+        setState(() {
+          _patchChecked = true;
+          _patchState = null;
+        });
+        return;
+      }
+      // 找到对应包，拿步骤名（进度条下方展示当前步骤名）
+      final id = (st!['id'] ?? '').toString();
+      final pkg = r.patches.where((p) => p.id == id).toList();
+      setState(() {
+        _patchChecked = true;
+        _patchState = st;
+        _patchId = id;
+        _patchName = pkg.isNotEmpty ? pkg.first.name : id;
+        _patchTotalSteps = pkg.isNotEmpty
+            ? pkg.first.stepCount
+            : (st['total_steps'] is int ? st['total_steps'] as int : 0);
+        _patchStepNames = const [];
+        _patchRunning = true;
+      });
+    } catch (_) {
+      // 后端未就绪 / 查询失败：不阻塞启动，正常进主界面
+      if (!mounted) return;
+      setState(() => _patchChecked = true);
+    }
+  }
+
+  Future<void> _patchRunBackend() async {
+    // 执行失败直接向上抛：执行页会保留当前进度并提示，不谎报完成。
+    await PatchApi(AgnApi.instance)
+        .run(_patchId)
+        .timeout(const Duration(seconds: 60));
   }
 
   @override
@@ -170,7 +228,21 @@ class _AgnAppState extends State<AgnApp> {
               home: showSplash
                   ? _SplashGate(api: api)
                   : (_oobeCompleted
-                      ? MainScreen(api: api)
+                      ? (_patchRunning && _patchState != null
+                          // v4 第 109 批：有激活/未完成 patch → 先进 patch 模式
+                          ? PatchRunScreen(
+                              state: _patchState!,
+                              patchName: _patchName,
+                              patchId: _patchId,
+                              totalSteps: _patchTotalSteps,
+                              stepNames: _patchStepNames,
+                              onRun: _patchRunBackend,
+                              onFinished: () async {
+                                if (!mounted) return;
+                                setState(() => _patchRunning = false);
+                              },
+                            )
+                          : MainScreen(api: api))
                       : OobeScreen(onComplete: _onOobeComplete)),
               builder: (ctx, child) => MediaQuery(
                 data: MediaQuery.of(ctx)

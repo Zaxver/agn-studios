@@ -1149,6 +1149,43 @@ const Map<String, String> _en = {
       'Registry declares no tool whitelist (default permission trimming)',
   '自动匹配目标，工具以委派执行结果为准':
       'Auto-matched target; tools are per delegation result',
+  // v4 需求清单 13-F（第 109 批）：Patch 高权限包管理词条。
+  'Patch': 'Patch',
+  '高权限包管理 · 可修改应用本体': 'High-privilege packages · modifies the app itself',
+  '导入外部包': 'Import package',
+  '暂无 Patch 包': 'No patch packages',
+  'AGN 不提供 Patch 包的获取渠道，也不进入插件市场。若你已从可信来源获得 .zip 包，可点右上角加号导入。':
+      'AGN provides no distribution channel for patch packages and does not list them in any plugin market. If you obtained a .zip from a trusted source, import it with the + button.',
+  'Patch 包可修改 AGN 任意功能，权限极高。请只导入你完全信任的来源。':
+      'Patch packages can modify any AGN feature and carry extremely high privileges. Only import packages from sources you fully trust.',
+  '该包可修改 AGN 任意功能，权限极高。':
+      'This package can modify any AGN feature; its privileges are extremely high.',
+  '启用「{p0}」？': 'Enable "{p0}"?',
+  '启用后，下次重启应用将进入 patch 模式，按包内设定逐步执行。执行过程可中断，下次启动会从断点继续直到完成。':
+      'After enabling, the app enters patch mode on the next restart and executes the steps defined by the package. Execution can be interrupted; it resumes from the checkpoint next time until finished.',
+  '启用后下次重启进入 patch 模式执行':
+      'Runs in patch mode on the next restart after enabling',
+  '请稍候 {p0}': 'Wait {p0}s',
+  '确认启用': 'Confirm enable',
+  '已激活': 'Activated',
+  '已激活，下次启动将进入 patch 模式': 'Activated; patch mode starts on the next launch',
+  '有未完成的 Patch：上次未完成，下次启动继续执行':
+      'Unfinished patch: it did not complete last time and will continue on the next launch',
+  '有已激活的 Patch：下次启动将进入 patch 模式执行':
+      'A patch is activated: patch mode will run on the next launch',
+  '包文件将被删除，激活态一并清除，不可恢复。':
+      'The package file will be deleted together with its activation state. This cannot be undone.',
+  '已导入「{p0}」{p1} 个步骤': 'Imported "{p0}" ({p1} steps)',
+  '激活失败：{p0}': 'Activation failed: {p0}',
+  '删除失败：{p0}': 'Delete failed: {p0}',
+  '无法读取所选文件': 'Cannot read the selected file',
+  '加载失败：{p0}': 'Load failed: {p0}',
+  '{p0} · {p1} 个步骤 · {p2}': '{p0} · {p1} steps · {p2}',
+  '{p0} · {p1} 个步骤': '{p0} · {p1} steps',
+  '上次未完成，继续中': 'Did not finish last time; continuing',
+  '步骤 {p0}/{p1}': 'Step {p0}/{p1}',
+  '第 {p0} 步': 'Step {p0}',
+  '执行出错': 'Execution error',
 };
 
 const Map<String, String> _ja = {
@@ -2254,4 +2291,41 @@ const Map<String, String> _ja = {
       'レジストリにツール許可リストなし（既定は権限ルールで絞り込み）',
   '自动匹配目标，工具以委派执行结果为准':
       '自動マッチ対象、ツールは委譲実行結果による',
+  // v4 需求清单 13-F（第 109 批）：Patch 高权限包管理词条。
+  'Patch': 'Patch',
+  '高权限包管理 · 可修改应用本体': '高権限パッケージ · アプリ本体を変更可能',
+  '导入外部包': '外部パッケージをインポート',
+  '暂无 Patch 包': 'Patch パッケージなし',
+  'AGN 不提供 Patch 包的获取渠道，也不进入插件市场。若你已从可信来源获得 .zip 包，可点右上角加号导入。':
+      'AGN は Patch パッケージの配布チャネルを提供せず、プラグインマーケットにも登録しません。信頼できる入手元から .zip を入手済みの場合は右上の＋からインポートできます。',
+  'Patch 包可修改 AGN 任意功能，权限极高。请只导入你完全信任的来源。':
+      'Patch パッケージは AGN の任意の機能を変更でき、権限は極めて高くなります。完全に信頼できる入手元のものだけをインポートしてください。',
+  '该包可修改 AGN 任意功能，权限极高。':
+      'このパッケージは AGN の任意の機能を変更でき、権限は極めて高くなります。',
+  '启用「{p0}」？': '「{p0}」を有効化しますか？',
+  '启用后，下次重启应用将进入 patch 模式，按包内设定逐步执行。执行过程可中断，下次启动会从断点继续直到完成。':
+      '有効化すると、次回起動時に patch モードに入り、パッケージの設定に従って順に実行します。実行は中断でき、次回起動時はチェックポイントから完了まで再開します。',
+  '启用后下次重启进入 patch 模式执行':
+      '有効化後、次回起動時に patch モードで実行します',
+  '请稍候 {p0}': '{p0} 秒お待ちください',
+  '确认启用': '有効化を確定',
+  '已激活': '有効化済み',
+  '已激活，下次启动将进入 patch 模式': '有効化しました。次回起動時に patch モードに入ります',
+  '有未完成的 Patch：上次未完成，下次启动继续执行':
+      '未完了の Patch があります：前回未完了のため、次回起動時に続行します',
+  '有已激活的 Patch：下次启动将进入 patch 模式执行':
+      '有効化済みの Patch があります：次回起動時に patch モードで実行します',
+  '包文件将被删除，激活态一并清除，不可恢复。':
+      'パッケージファイルを削除し、有効化状態も消去します。元に戻せません。',
+  '已导入「{p0}」{p1} 个步骤': '「{p0}」をインポートしました（{p1} ステップ）',
+  '激活失败：{p0}': '有効化失敗：{p0}',
+  '删除失败：{p0}': '削除失敗：{p0}',
+  '无法读取所选文件': '選択したファイルを読み取れません',
+  '加载失败：{p0}': '読み込み失敗：{p0}',
+  '{p0} · {p1} 个步骤 · {p2}': '{p0} · {p1} ステップ · {p2}',
+  '{p0} · {p1} 个步骤': '{p0} · {p1} ステップ',
+  '上次未完成，继续中': '前回未完了のため続行中',
+  '步骤 {p0}/{p1}': 'ステップ {p0}/{p1}',
+  '第 {p0} 步': 'ステップ {p0}',
+  '执行出错': '実行エラー',
 };

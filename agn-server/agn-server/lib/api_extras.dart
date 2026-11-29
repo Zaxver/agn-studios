@@ -24,6 +24,9 @@ import 'cloud_sync.dart';
 import 'conversation_meta.dart';
 // v4 目标系统（第 94 批）：goal 状态机纯函数（meta 体系复用存 goal_state）。
 import 'goal.dart';
+// v4 需求清单 13-F（第 109 批）：Patch 高权限包管理（纯框架——包格式 +
+// 导入/激活/删除 + 断点续跑执行引擎；当前无可用包，动作枚举仅 noop 占位）。
+import 'patch_engine.dart';
 import 'dart:typed_data' show Uint8List;
 import 'importer.dart' show importFrom;
 import 'migration_rikka_operit.dart'
@@ -167,6 +170,15 @@ class ApiExtras {
     // v3 审计 §7.5（第七十三批）：工具确认门回传——前端授权卡气泡三态答复
     // （allow / allow_always / deny）经本端点唤醒挂起中的工具执行。
     root.post('/api/chat/confirm', _chatConfirm);
+    // v4 需求清单 13-F（第 109 批）：Patch 高权限包管理（纯框架）——
+    // 列表 / 导入（body base64 zip）/ 激活（3 秒确认由前端完成，后端只
+    // 登记激活态）/ 删除 + 执行状态查询（前端断点续跑提示轮询用）。
+    root.get('/api/patches', _listPatches);
+    root.post('/api/patches/import', _importPatch);
+    root.post('/api/patches/<id>/activate', _activatePatch);
+    root.delete('/api/patches/<id>', _deletePatch);
+    root.get('/api/patches/state', _getPatchState);
+    root.post('/api/patches/run', _runPatch);
   }
 
   // ---------------- 通用辅助 ----------------
@@ -2344,5 +2356,79 @@ class ApiExtras {
     if (!f.existsSync()) return _json({'error': 'backup not found: $id'}, 404);
     f.deleteSync();
     return _json({'ok': true});
+  }
+
+  // ---------------- v4 需求清单 13-F（第 109 批）：Patch 高权限包管理 ----------------
+
+  /// 后端内 PatchEngine 实例（懒构造；store 绑定）。
+  PatchEngine? _patchEngine;
+  PatchEngine get patchEngine => _patchEngine ??= PatchEngine(store);
+
+  /// 列表：{patches:[…], state:{…}|null}。磁盘坏包如实带 error 信息列出。
+  Response _listPatches(Request req) => _json({
+        'patches': patchEngine.list().map((p) => p.toJson()).toList(),
+        if (patchEngine.readState() != null)
+          'state': patchEngine.readState()!.toJson(),
+      });
+
+  /// 导入：body {zip_base64}（multipart 由前端读文件后转 base64——与
+  /// skills/import 同款通道）。校验失败 → 400 带明确错误。
+  Future<Response> _importPatch(Request req) async {
+    final body = await _body(req);
+    final b64 = (body['zip_base64'] ?? body['zip'] ?? '').toString();
+    if (b64.isEmpty) {
+      return _json({'ok': false, 'error': '缺少 zip_base64（zip 文件 base64）'}, 400);
+    }
+    Uint8List bytes;
+    try {
+      bytes = base64Decode(b64);
+    } catch (e) {
+      return _json({'ok': false, 'error': 'zip_base64 不是合法 base64: $e'}, 400);
+    }
+    try {
+      final pkg = await patchEngine.importZip(bytes);
+      return _json({'ok': true, 'patch': pkg.toJson()});
+    } on PatchEngineException catch (e) {
+      return _json({'ok': false, 'error': e.message}, 400);
+    } catch (e) {
+      return _json({'ok': false, 'error': '导入失败: $e'}, 400);
+    }
+  }
+
+  /// 激活：登记激活态（status=pending）。3 秒确认由前端完成——后端不
+  /// 重复设防（确认是 UI 交互，激活语义本身在后端）。
+  Future<Response> _activatePatch(Request req, String id) async {
+    try {
+      await patchEngine.activate(id);
+      return _json({'ok': true, 'id': id, 'activated': true});
+    } on PatchEngineException catch (e) {
+      return _json({'ok': false, 'error': e.message}, 404);
+    }
+  }
+
+  /// 删除：连带清除激活态/未完成执行状态。
+  Future<Response> _deletePatch(Request req, String id) async {
+    await patchEngine.delete(id);
+    return _json({'ok': true, 'id': id, 'deleted': true});
+  }
+
+  /// 执行状态查询：{state: …|null}（无状态文件 → null）。
+  Response _getPatchState(Request req) =>
+      _json({'state': patchEngine.readState()?.toJson()});
+
+  /// 立即执行（前端 patch 执行界面实时进度用：POST /api/patches/run
+  /// {id}——按断点续跑语义执行；事件流由 onEvent 转 SSE/轮询状态文件）。
+  Future<Response> _runPatch(Request req) async {
+    final body = await _body(req);
+    final id = (body['id'] ?? '').toString();
+    if (id.isEmpty) {
+      return _json({'ok': false, 'error': '缺少 id'}, 400);
+    }
+    try {
+      final r = await patchEngine.run(id);
+      return _json(r.toJson());
+    } on PatchEngineException catch (e) {
+      return _json({'ok': false, 'error': e.message}, 404);
+    }
   }
 }

@@ -27,6 +27,8 @@ import '../widgets/chart_view.dart';
 import '../widgets/stats_charts.dart';
 import 'debug_screen.dart';
 import 'gateway_screen.dart';
+// v4 需求清单 13-F（第 109 批）：Patch 高权限包管理入口页。
+import 'patch_manage_screen.dart';
 import 'tools_screens.dart';
 import 'webview_screens.dart';
 import '../l10n/app_strings.dart';
@@ -254,6 +256,11 @@ class _SettingsScreenState extends State<SettingsScreen>
             // 置灰暂不开放
             _tile(context, Icons.web_outlined, tr('WebUI配置'), tr('本机回环 · 11828'),
                 page: _WebUIPage(api: api)),
+            // v4 需求清单 13-F（第 109 批）：Patch 高权限包管理入口。
+            // 纯框架——包格式 + 导入/激活/3 秒确认 + 断点续跑执行 + 完成动画。
+            _tile(context, Icons.healing_outlined, tr('Patch'),
+                tr('高权限包管理 · 可修改应用本体'),
+                page: PatchManageScreen(api: api)),
             _tile(context, Icons.leaderboard_outlined, tr('Token统计'), null,
                 page: _TokenStatsPage(api: api)),
             _tile(context, Icons.info_outline, tr('关于'), null,
