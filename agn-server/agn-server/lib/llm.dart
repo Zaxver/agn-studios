@@ -75,6 +75,9 @@ import 'skill_md.dart'
     show SkillDoc, parseSkillMd, parseSkillScripts, skillToolSchemas;
 import 'store.dart';
 import 'stream_journal.dart';
+// v4 需求清单六章（第 102 批）：chat 模式三预设回答纯函数层
+//（提示词构造 / JSON 解析 / 模式与触发门禁）。
+import 'suggest_replies.dart';
 // v3 审计 §7.5（第七十三批）：工具确认门（提问卡/授权卡挂起-回传）。
 import 'tool_confirm_gate.dart';
 // 审计 2026-11 §三.9：工作流引擎（batch3 已建引擎，本批接线为工具）。
@@ -5381,8 +5384,72 @@ thinkingMs: ttftMs,
             .catchError((_) {}));
       }
     }
+    // v4 需求清单六章（第 102 批）：chat 模式三预设回答——回合结束（done
+    // 已下发）后后台异步预思考「用户下一句可能说什么」，生成 3 条建议
+    // 回复经 suggest_replies 事件下发。与上面的「建议追问」（L5，需显式
+    // 开启、问的是问题）互补：本批给的是「用户视角的回复」。
+    // **显式开启**（agent.suggest_replies.enabled == true，与 L5/自动总结
+    // 同款先例——每回合多一次 LLM 调用是真实 token 成本，默认替用户花钱
+    // 不妥）。不阻塞主流程：unawaited + 8s 超时；失败静默（增强体验非
+    // 关键路径，绝不伪造建议）。
+    if (!cancelled) {
+      final conv = store.convById(convId);
+      final convMode = conv?['mode']?.toString();
+      if (shouldGenerateSuggestReplies(
+        reply: outReply,
+        mode: convMode,
+        config: store.config['agent'],
+        cancelled: cancelled,
+      )) {
+        unawaited(_emitSuggestReplies(convId, onEvent).catchError((_) {}));
+      }
+    }
   }
 
+  /// v4 需求清单六章（第 102 批）：生成 chat 模式的 3 条预设回答。
+  ///
+  /// 复用 [_llmText]（标题/总结同款轻量一次性补全通道），模型取
+  /// `task_models.title`（与标题生成同源，未配则回退默认模型链）；
+  /// 8s 超时放弃；解析失败/无 Key/上游报错一律静默返回，不发空事件。
+  /// 事件：`{type:'suggest_replies', conversation_id, items:[...]}`。
+  Future<void> _emitSuggestReplies(
+      String convId, void Function(Map<String, dynamic>) onEvent) async {
+    final conv = store.convById(convId);
+    if (conv == null) return;
+    final recent = ((conv['messages'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((m) => Map<String, dynamic>.from(m))
+        .toList();
+    final agent = _cfgMap(store.config['agent']);
+    final taskModels = resolveTaskModels(
+        _cfgMap(agent['task_models']),
+        (agent['title_model'] ?? 'auto').toString());
+    final suggestModel = (taskModels['title'] ?? 'auto').toString();
+
+    final prompt = buildSuggestPrompt(recent);
+    String? raw;
+    try {
+      raw = await (suggestModel == 'auto'
+              ? _llmTextNoModel(prompt)
+              : _llmText(prompt, suggestModel))
+          .timeout(kSuggestTimeout);
+    } catch (e) {
+      // 超时/上游异常 → 静默放弃（不阻塞、不伪造）
+      store.log('info', 'suggest', '建议回复生成放弃（$convId）：$e');
+      return;
+    }
+    final items = parseSuggestReplies(raw);
+    if (items.isEmpty) {
+      // 如实记录「本轮没拿到可用建议」，前端不出 chip
+      store.log('info', 'suggest', '建议回复为空（$convId，模型=$suggestModel）');
+      return;
+    }
+    onEvent({
+      'type': kSuggestEventType,
+      'conversation_id': convId,
+      'items': items,
+    });
+  }
   /// v1.4.34 审计 L5：生成 3 条建议追问（task_models.fast 专用模型，
   /// 失败静默——绝不伪造）。事件：{type:'suggestions', convId, items:[...]}。
   Future<void> _emitSuggestions(
