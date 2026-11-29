@@ -1,5 +1,23 @@
 /// AGN data models — mirror the Rust core types for the Flutter UI.
 
+/// v4 需求清单六章（第一百批）：会话模式三态（与服务端
+/// conversation_meta.dart 的 kConversationModes 同构、同名称同取值）。
+/// chat = 纯聊天（气泡强制/隐藏思考/预设回答，行为归 101/102 批）；
+/// code = 编码/工具模式（现状形态）；dual = 双模式兼容。
+const List<String> kConvModes = <String>['chat', 'code', 'dual'];
+const String kDefaultConvMode = 'code';
+
+/// 模式值归一：命中白名单返回规范化小写值，否则 null（不抛异常）。
+String? normalizeConvMode(dynamic v) {
+  if (v == null) return null;
+  final s = v.toString().trim().toLowerCase();
+  return kConvModes.contains(s) ? s : null;
+}
+
+/// 模式锁定判定纯函数：会话一旦有消息（发起过会话）即锁定，不可再改。
+/// messages 为空（新建/空会话）才允许选模式——六章规格。
+bool isConvModeLocked(List<dynamic> messages) => messages.isNotEmpty;
+
 class Conversation {
   final String id;
   final String title;
@@ -14,7 +32,9 @@ class Conversation {
   final String folder;
   final bool favorite;
   final bool locked;
-
+  /// v4 需求清单六章（第一百批）：会话模式 'chat'/'code'/'dual'，
+  /// 缺省 'code'（与服务端 meta.mode 默认一致）。发起会话后不可更改。
+  final String mode;
   Conversation({
     required this.id,
     required this.title,
@@ -26,6 +46,7 @@ class Conversation {
     this.folder = '',
     this.favorite = false,
     this.locked = false,
+    this.mode = kDefaultConvMode,
   });
 
   /// 归档会话：副本 + 新 group（group 为 final，归档时整体替换）
@@ -35,7 +56,8 @@ class Conversation {
           {String? group,
           String? folder,
           bool? favorite,
-          bool? locked}) =>
+          bool? locked,
+          String? mode}) =>
       Conversation(
         id: id, title: title, messages: messages,
         group: group ?? this.group, createdAt: createdAt,
@@ -43,9 +65,17 @@ class Conversation {
         folder: folder ?? this.folder,
         favorite: favorite ?? this.favorite,
         locked: locked ?? this.locked,
+        mode: mode ?? this.mode,
       );
 
   factory Conversation.fromJson(Map<String, dynamic> json) {
+    // v4 第一百批：mode 解析——meta.mode 优先、顶层 mode 兼容、非法/缺失
+    // 回退 code（与第 96 批 folder/favorite/locked 的归一读法同构）。
+    final metaJson = json['meta'];
+    dynamic rawMode = json['mode'];
+    if (metaJson is Map && metaJson['mode'] != null) {
+      rawMode = metaJson['mode'];
+    }
     return Conversation(
       id: json['id'] ?? '',
       title: json['title'] ?? 'New Chat',
@@ -57,6 +87,7 @@ class Conversation {
       createdAt: json['created_at'] ?? json['createdAt'] ?? '',
       updatedAt: json['updated_at'] ?? json['updatedAt'] ?? '',
       workspace: json['workspace'],
+      mode: normalizeConvMode(rawMode) ?? kDefaultConvMode,
     );
   }
 }

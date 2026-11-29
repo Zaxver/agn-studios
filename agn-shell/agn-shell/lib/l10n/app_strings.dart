@@ -1149,6 +1149,14 @@ const Map<String, String> _en = {
       'Registry declares no tool whitelist (default permission trimming)',
   '自动匹配目标，工具以委派执行结果为准':
       'Auto-matched target; tools are per delegation result',
+  // —— v4 需求清单六章（第一百批）：会话模式（chat / code / dual） ——
+  '会话模式': 'Chat mode',
+  '聊天模式': 'Chat mode (pure)',
+  '代码模式': 'Code mode',
+  '双模式兼容': 'Dual mode',
+  '已有消息，模式已锁定': 'This chat already has messages — its mode is locked',
+  '发起会话后模式不可更改': 'The mode cannot be changed once the chat starts',
+  '已切换到{p0}': 'Switched to {p0}',
 };
 
 const Map<String, String> _ja = {
@@ -2254,4 +2262,12 @@ const Map<String, String> _ja = {
       'レジストリにツール許可リストなし（既定は権限ルールで絞り込み）',
   '自动匹配目标，工具以委派执行结果为准':
       '自動マッチ対象、ツールは委譲実行結果による',
+  // —— v4 需求清单六章（第一百批）：会话模式 ——
+  '会话模式': '会話モード',
+  '聊天模式': 'チャットモード',
+  '代码模式': 'コードモード',
+  '双模式兼容': 'デュアルモード',
+  '已有消息，模式已锁定': 'メッセージがあるため、モードはロックされています',
+  '发起会话后模式不可更改': '会話を開始するとモードは変更できません',
+  '已切换到{p0}': '{p0}に切り替えました',
 };
