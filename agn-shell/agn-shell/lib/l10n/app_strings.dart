@@ -1149,6 +1149,24 @@ const Map<String, String> _en = {
       'Registry declares no tool whitelist (default permission trimming)',
   '自动匹配目标，工具以委派执行结果为准':
       'Auto-matched target; tools are per delegation result',
+  // —— v4 审计批（第 106 批）：被杀恢复（中断续发 + 启动进入） ——
+  '上次会话在生成中被中断，是否自动继续？':
+      'The last session was interrupted mid-generation. Continue automatically?',
+  '会话「{p0}」的最后一条消息尚未收到完整回复，可把这条消息重新发送一次。':
+      'The last message in conversation "{p0}" never got a complete reply. You can resend that message.',
+  '继续发送': 'Resend',
+  '不继续': 'Not now',
+  '启动进入': 'Open on launch',
+  '首页': 'Home',
+  '上次会话': 'Last session',
+  '设置应用启动后进入哪个页面；与「生成中断续发」弹窗互相独立。':
+      'Choose which page opens after launch; independent of the interruption-resume prompt.',
+  '已从上次中断处继续发送': 'Resent from where it was interrupted',
+  '进入最近一个会话（默认行为）': 'Open the most recent conversation (default)',
+  '回到退出前最后停留的会话': 'Return to the conversation you left last time',
+  '尚无上次会话记录（下次切会话后会记下）':
+      'No last-session record yet (it will be saved after you switch conversations)',
+  '当前记录：{p0}': 'Current record: {p0}',
 };
 
 const Map<String, String> _ja = {
@@ -2254,4 +2272,22 @@ const Map<String, String> _ja = {
       'レジストリにツール許可リストなし（既定は権限ルールで絞り込み）',
   '自动匹配目标，工具以委派执行结果为准':
       '自動マッチ対象、ツールは委譲実行結果による',
+  // —— v4 审计批（第 106 批）：被杀恢复（中断续发 + 启动进入） ——
+  '上次会话在生成中被中断，是否自动继续？':
+      '前回のセッションは生成中に中断されました。自動で続行しますか？',
+  '会话「{p0}」的最后一条消息尚未收到完整回复，可把这条消息重新发送一次。':
+      '会話「{p0}」の最後のメッセージは完全な返信を受け取っていません。このメッセージを再送できます。',
+  '继续发送': '再送信',
+  '不继续': '続行しない',
+  '启动进入': '起動時の画面',
+  '首页': 'ホーム',
+  '上次会话': '前回のセッション',
+  '设置应用启动后进入哪个页面；与「生成中断续发」弹窗互相独立。':
+      '起動後に開く画面を選択します。「生成中断の続行」ダイアログとは独立しています。',
+  '已从上次中断处继续发送': '中断した位置から再送信しました',
+  '进入最近一个会话（默认行为）': '直近の会話を開く（既定）',
+  '回到退出前最后停留的会话': '終了前に開いていた会話に戻る',
+  '尚无上次会话记录（下次切会话后会记下）':
+      '前回セッションの記録はまだありません（会話を切り替えると記録されます）',
+  '当前记录：{p0}': '現在の記録: {p0}',
 };
