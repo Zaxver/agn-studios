@@ -122,6 +122,7 @@ import 'memory_consolidator.dart'
         parseConsolidatorResult,
         mergeIntoGraph;
 import 'tool_pkg.dart' show validateToolPkg;
+import 'soft_compress.dart';
 import 'token_estimator.dart';
 import 'tool_permissions.dart';
 import 'tool_runtime.dart';
@@ -1789,16 +1790,15 @@ String relevantMemories(String? query) {
         .toList();
     // 组消息：system + 历史（按预算裁剪）+ 本条（含搜索结果）
     // v1.4.0：上下文预算每模型自配（models[].ctx，不给全局选项）；
-    // 自动压缩阈值改百分比（auto_compress.threshold_pct，50-95）
-    final compress =
-        _cfgMap(agent['auto_compress'])['enabled'] != false;
+    // v4 第 103 批：双引擎分档——软压缩（LLM 智能摘要，默认 50%）+
+    // 硬压缩（既有截断式，默认 80%）；两档均受 auto_compress.enabled 控制。
+    final sfCfg = resolveSoftCompressConfig(agent);
+    final compress = sfCfg.enabled;
     final modelCtx = ((modelInfo?['ctx'] ?? 32768) as num).toInt();
-    final pct = (((_cfgMap(agent['auto_compress'])['threshold_pct'] ?? 80)
-                as num)
-            .toDouble()
-            .clamp(50, 95)) /
-        100;
-    final maxCtx = compress ? (modelCtx * pct).toInt() : 1 << 40;
+    // 硬压缩预算仍按既有 threshold_pct 计算（截断逻辑不变）。
+    final maxCtx = compress
+        ? (modelCtx * sfCfg.hardRatio).toInt()
+        : 1 << 40;
     final imgTurns = ((agent['image_history_turns'] ?? 5) as num).toInt();
     final medTurns = ((agent['media_history_turns'] ?? 3) as num).toInt();
     // v1.4.23：真 token 估算 + 摘要压缩（超长历史不再 break 丢弃更早历史）。
@@ -1809,7 +1809,49 @@ String relevantMemories(String? query) {
       final allChrono = (conv!['messages'] as List)
           .cast<Map<String, dynamic>>()
           .toList();
-      final comp = compressHistoryMessages(allChrono,
+      // ── 双档判定（只在压缩开关打开时评估）──
+      // 用「不含已有摘要消息」的真实对话部分估算 token，避免摘要自身
+      // 反复抬高比例造成自激。
+      final split = splitHistoryForSoftCompress(allChrono,
+          keepRecentTurns: sfCfg.keepRecentTurns);
+      final convoOnly = <Map<String, dynamic>>[
+        ...split.older,
+        ...split.recent,
+      ];
+      final histTokens = estimateHistoryTokens(convoOnly, estimate: estimator);
+      final tier = compressionTierFor(
+        historyTokens: histTokens,
+        modelCtx: modelCtx,
+        enabled: compress,
+        softPct: sfCfg.softPct,
+        hardPct: sfCfg.hardPct,
+      );
+      var softSummary = split.previousSummary;
+      if (tier == CompressionTier.soft || tier == CompressionTier.hard) {
+        // 软压缩档：先试 LLM 智能摘要（失败不阻塞，降级硬压缩）；
+        // 硬压缩档：保持既有截断式硬压缩（截断逻辑一行未改）。
+        if (tier == CompressionTier.soft) {
+          final ok = await _runSoftCompress(
+              convId, convoOnly, sfCfg, agent, onEvent);
+          if (ok) {
+            softSummary = store.latestSummaryMessage(convId);
+          }
+        } else if (split.hasOlder) {
+          // 硬压缩档也尝试一次摘要（有更早历史且尚未有摘要时），
+          // 成功则后续轮次可继续复用；失败仍旧走下面既有截断逻辑。
+          if (softSummary == null) {
+            final ok = await _runSoftCompress(
+                convId, split.older, sfCfg, agent, onEvent);
+            if (ok) softSummary = store.latestSummaryMessage(convId);
+          }
+        }
+        store.log('info', 'compress',
+            '压缩档位=${tier.name}（历史 ${histTokens}t / 上下文 ${modelCtx}t，'
+            '软 ${sfCfg.softPct.toStringAsFixed(0)}% / 硬 ${sfCfg.hardPct.toStringAsFixed(0)}%）');
+      }
+      // 硬压缩：既有逻辑照旧（软压缩失败时它就是降级方案）。
+      final comp = compressHistoryMessages(
+          tier == CompressionTier.none ? allChrono : convoOnly,
           maxTokens: maxCtx, estimate: estimator);
       // 图片/媒体附件按轮数过滤（从最新往前数第 N 轮），仅作用于保留原文的消息。
       final recentMsgs = <Map<String, dynamic>>[];
@@ -1838,8 +1880,15 @@ String relevantMemories(String? query) {
           recentMsgs.insert(0, {'role': m['role'], 'content': c});
         }
       }
+      // 软压缩摘要（LLM 四段摘要，落库 type='summary'）优先；没有时
+      // 回落到既有截断摘要（comp.summary）。两者互斥，不会重复注入。
+      final injectedSummary = softSummary != null
+          ? '$kSoftCompressSummaryHeader\n'
+              '${(softSummary['content'] ?? '').toString()}'
+          : (comp.hasSummary ? comp.summary : '');
       history.addAll(<Map<String, dynamic>>[
-        if (comp.hasSummary) {'role': 'system', 'content': comp.summary},
+        if (injectedSummary.isNotEmpty)
+          {'role': 'system', 'content': injectedSummary},
         ...recentMsgs,
       ]);
     }
@@ -2421,7 +2470,8 @@ thinkingMs: ttftMs,
 
   /// 一次性文本补全（非流式）：总结/标题等功能模型任务专用。
   /// 无可用 Key 或调用失败返回 null，调用方回退本地启发式。
-  Future<String?> _llmText(String prompt, String model) async {
+  Future<String?> _llmText(String prompt, String model,
+      {int maxTokens = 256, double temperature = 0.3}) async {
     final modelInfo = store.models
         .where((m) => m['id'] == model)
         .map(_cfgMap)
@@ -2451,8 +2501,8 @@ thinkingMs: ttftMs,
           {'role': 'user', 'content': prompt}
         ],
         stream: false,
-        temperature: 0.3,
-        maxTokens: 256,
+        temperature: temperature,
+        maxTokens: maxTokens,
       );
       final req = await _http.openUrl(spec.method, spec.uri);
       spec.headers.forEach((k, v) => req.headers.set(k, v));
@@ -2468,6 +2518,91 @@ thinkingMs: ttftMs,
       store.log('warn', 'llm', '功能模型任务失败（$model）: $e');
       return null;
     }
+  }
+
+  // ───────────── v4 第 103 批：软压缩（LLM 智能摘要） ─────────────
+
+  /// 解析软压缩要用的模型 id：compress_model > task_models.summary >
+  /// title_model > 首个启用模型。返回 '' 表示无专用模型（走默认链）。
+  String _resolveCompressModel(Map<String, dynamic> agent, SoftCompressConfig cfg) {
+    if (cfg.compressModel.isNotEmpty) return cfg.compressModel;
+    final taskModels = resolveTaskModels(
+        _cfgMap(agent['task_models']),
+        (agent['title_model'] ?? 'auto').toString());
+    final summaryModel = (taskModels['summary'] ?? 'auto').toString();
+    if (summaryModel.isNotEmpty && summaryModel != 'auto') return summaryModel;
+    final titleModel = (taskModels['title'] ?? 'auto').toString();
+    if (titleModel.isNotEmpty && titleModel != 'auto') return titleModel;
+    return '';
+  }
+
+  /// 生成并落库一条软压缩摘要。
+  ///
+  /// [history] 为待摘要的较早历史（时间正序）。返回 true 表示摘要已成功落库；
+  /// false 表示未生成（无模型可用 / 上游失败 / 输出为空 / LLM 输出解析不出内容），
+  /// 调用方据此降级到硬压缩——**绝不伪造摘要**。
+  Future<bool> _runSoftCompress(
+    String convId,
+    List<Map<String, dynamic>> history,
+    SoftCompressConfig cfg,
+    Map<String, dynamic> agent,
+    void Function(Map<String, dynamic>)? onEvent,
+  ) async {
+    if (history.isEmpty) return false;
+    final prompt = buildSoftCompressPrompt(history);
+    if (prompt.isEmpty) return false;
+    final model = _resolveCompressModel(agent, cfg);
+    String? out;
+    try {
+      out = model.isEmpty
+          ? await _llmTextNoModel(prompt,
+              maxTokens: cfg.maxTokens, temperature: 0.2)
+          : await _llmText(prompt, model,
+              maxTokens: cfg.maxTokens, temperature: 0.2);
+    } catch (e) {
+      store.log('warn', 'compress', '软压缩模型调用失败，降级硬压缩: $e');
+      return false;
+    }
+    if (out == null || out.trim().isEmpty) {
+      store.log('warn', 'compress', '软压缩无输出，降级硬压缩（model=${model.isEmpty ? 'default' : model}）');
+      return false;
+    }
+    final summary = parseSummary(out);
+    if (summary.isEmpty) {
+      store.log('warn', 'compress', '软压缩输出无法解析为摘要，降级硬压缩');
+      return false;
+    }
+    final covered = <String>[
+      for (final m in history)
+        if ((m['id'] ?? '').toString().isNotEmpty) (m['id'] ?? '').toString(),
+    ];
+    final res = store.upsertSummaryMessage(
+      convId,
+      summary.normalizedText,
+      parts: summary.structured ? summary.parts : null,
+      structured: summary.structured,
+      covered: covered,
+      model: model.isEmpty ? '' : model,
+      promptVersion: kSoftCompressPromptVersion,
+    );
+    if (res.id.isEmpty) return false;
+    store.log(
+      'info',
+      'compress',
+      '软压缩摘要已生成（${summary.structured ? '四段结构化' : '原文单段兜底'}，'
+          '覆盖 ${covered.length} 条早期消息，model=${model.isEmpty ? 'default' : model}）',
+    );
+    onEvent?.call(<String, dynamic>{
+      'type': 'summary',
+      'conversation_id': convId,
+      'message_id': res.id,
+      'replaced_id': res.replacedId,
+      'structured': summary.structured,
+      'parts': summary.structured ? summary.parts : null,
+      'content': summary.normalizedText,
+      'covered': covered,
+    });
+    return true;
   }
 
   /// v1.4.25：模型能力注册表（从 config.extras.model_registry 恢复）。
@@ -5485,10 +5620,12 @@ thinkingMs: ttftMs,
   }
 
   /// v1.4.34 L5：走默认模型链（未配 fast 专用模型时）。
-  Future<String?> _llmTextNoModel(String prompt) async {
+  Future<String?> _llmTextNoModel(String prompt,
+      {int maxTokens = 256, double temperature = 0.3}) async {
     for (final m in store.models) {
       if (m['on'] != false) {
-        return _llmText(prompt, (m['id'] ?? '').toString());
+        return _llmText(prompt, (m['id'] ?? '').toString(),
+            maxTokens: maxTokens, temperature: temperature);
       }
     }
     return null;

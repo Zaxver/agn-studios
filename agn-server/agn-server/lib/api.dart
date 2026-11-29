@@ -268,6 +268,26 @@ class Api {
           if (body['attachments'] != null) {
             mm['attachments'] = body['attachments'];
           }
+          // v4 第 103 批：摘要消息可编辑（复用本通用编辑链路，不新增端点）。
+          // 消息带 type='summary' 且本次改了 content → 在 summary metadata 里
+          // 记 edited/edited_at（前端据此显示「已人工修正」），原文仍可回溯
+          // （edited_from 保留首次被修正前的模型原文）。普通消息零影响。
+          if (body['content'] != null && mm['type'] == 'summary') {
+            final oldMeta = mm['summary'];
+            final meta = oldMeta is Map
+                ? Map<String, dynamic>.from(oldMeta)
+                : <String, dynamic>{};
+            if (meta['edited'] != true) {
+              meta['edited_from'] = (m['content'] ?? '').toString();
+            }
+            meta['edited'] = true;
+            meta['edited_at'] = DateTime.now()
+                .toIso8601String()
+                .replaceFirst('T', ' ')
+                .split('.')
+                .first;
+            mm['summary'] = meta;
+          }
           msgs[i] = mm; // v1.4.9：写回列表（否则存储不变）
           store.markDirty();
           return _json(mm);
