@@ -662,6 +662,9 @@ class AgnApi {
       folder: pickStr('folder'),
       favorite: pickBool('favorite'),
       locked: pickBool('locked'),
+      // v4 第 101 批：会话渲染模式（chat / code / dual）——meta 子对象优先、
+      // 顶层兼容；缺失为空串，渲染层回落 code（现有形态零变化）。
+      mode: pickStr('mode'),
       messages: ((j['messages'] as List?) ?? [])
             .map((m) => ChatMessage.fromJson({
                   'id': m['id'],

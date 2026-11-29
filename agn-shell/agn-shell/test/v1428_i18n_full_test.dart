@@ -14,9 +14,9 @@ void main() {
   });
 
   // 主字典（app_strings.dart 的 _en）key 数：按任务要求硬编码期望下限 900，
-  // 并同时断言实际值 926（v4 12-A 第九十二批语音词条 +9 后），防止字典被意外截断。
+  // 并同时断言实际值 934（v4 第 101 批 chat 模式外观词条 +8 后），防止字典被意外截断。
   const masterKeyCountLowerBound = 900;
-  const actualMasterKeyCount = 926;
+  const actualMasterKeyCount = 934;
 
   final koHangul = RegExp(r'[\uAC00-\uD7A3]');
   // 抽样 key 的繁体译文必然命中的一组繁体特征字（简→繁字表差异字）。

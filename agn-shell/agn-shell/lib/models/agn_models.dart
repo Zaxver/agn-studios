@@ -14,7 +14,10 @@ class Conversation {
   final String folder;
   final bool favorite;
   final bool locked;
-
+  /// v4 审计批（第 101 批）：会话渲染模式（'chat' / 'code' / 'dual'）。
+  /// 数据层由第 100 批提供（服务端 `meta.mode` 镜像，[_convFromRemote] 归一）；
+  /// 缺省空串 = 未知 → 渲染层经 `normalizeChatMode` 回落 code（现有形态）。
+  final String mode;
   Conversation({
     required this.id,
     required this.title,
@@ -26,16 +29,19 @@ class Conversation {
     this.folder = '',
     this.favorite = false,
     this.locked = false,
+    this.mode = '',
   });
 
   /// 归档会话：副本 + 新 group（group 为 final，归档时整体替换）
   /// v4 第 96 批：copyWith 追加元数据可选参（收藏/锁定/文件夹切换用，
   /// 缺省参数不传则原值保留，既有调用点零破坏）。
+  /// v4 第 101 批：追加 mode 可选参（chat 模式气泡渲染用）。
   Conversation copyWith(
           {String? group,
           String? folder,
           bool? favorite,
-          bool? locked}) =>
+          bool? locked,
+          String? mode}) =>
       Conversation(
         id: id, title: title, messages: messages,
         group: group ?? this.group, createdAt: createdAt,
@@ -43,9 +49,20 @@ class Conversation {
         folder: folder ?? this.folder,
         favorite: favorite ?? this.favorite,
         locked: locked ?? this.locked,
+        mode: mode ?? this.mode,
       );
 
   factory Conversation.fromJson(Map<String, dynamic> json) {
+    final meta = json['meta'] is Map ? json['meta'] as Map : null;
+    // v4 第 101 批：mode 防御读取 —— meta 子对象优先、顶层兼容，
+    // 两者都缺时为空串（渲染层回落 code，现有形态零变化）。
+    String pickMode() {
+      if (meta != null && meta['mode'] != null) {
+        return meta['mode'].toString();
+      }
+      return (json['mode'] ?? '').toString();
+    }
+
     return Conversation(
       id: json['id'] ?? '',
       title: json['title'] ?? 'New Chat',
@@ -57,6 +74,7 @@ class Conversation {
       createdAt: json['created_at'] ?? json['createdAt'] ?? '',
       updatedAt: json['updated_at'] ?? json['updatedAt'] ?? '',
       workspace: json['workspace'],
+      mode: pickMode(),
     );
   }
 }

@@ -792,6 +792,18 @@ const Map<String, String> _en = {
   '浅色': 'Light',
   '浏览器可访问内置 WebUI': 'Browsers can access the built-in WebUI',
   '消息发送动画': 'Message send animation',
+  // v4 第 101 批：chat 模式外观区
+  'chat 模式': 'Chat mode',
+  'chat 会话强制左右双气泡；思考过程与工具调用默认隐藏，保持口语化对话感。':
+      'Chat conversations always use left/right bubbles; thinking and tool calls are hidden by default for a conversational feel.',
+  '显示思考过程': 'Show thinking process',
+  'chat 模式默认不展示思考块；开启后在气泡内显示可折叠思考卡':
+      'Thinking is hidden in chat mode by default; enable to show a collapsible thinking card inside the bubble',
+  '当前会话为 dual 模式：气泡样式在「设置 → 主题和外观」里切换':
+      'This conversation is in dual mode: switch bubble style in Settings → Theme & Appearance',
+  '已使用工具 {p0} 次': 'Used {p0} tool(s)',
+  '未使用工具': 'No tools used',
+  '我': 'Me',
   '消息生成失败': 'Message generation failed',
   '淡蓝紫': '淡蓝紫',
   '深灰背景': 'Dark-gray background',
@@ -1897,6 +1909,18 @@ const Map<String, String> _ja = {
   '浅色': 'ライト',
   '浏览器可访问内置 WebUI': 'ブラウザから内蔵 WebUI にアクセス可能',
   '消息发送动画': 'メッセージ送信アニメーション',
+  // v4 第 101 批：chat 模式外观区
+  'chat 模式': 'チャットモード',
+  'chat 会话强制左右双气泡；思考过程与工具调用默认隐藏，保持口语化对话感。':
+      'チャットでは左右の吹き出しを常に使用します。思考プロセスとツール呼び出しは既定で非表示になり、会話らしさを保ちます。',
+  '显示思考过程': '思考プロセスを表示',
+  'chat 模式默认不展示思考块；开启后在气泡内显示可折叠思考卡':
+      'チャットモードでは思考ブロックを既定で非表示にします。オンにすると吹き出し内に折りたたみ式の思考カードを表示します',
+  '当前会话为 dual 模式：气泡样式在「设置 → 主题和外观」里切换':
+      'この会話は dual モードです：吹き出しスタイルは「設定 → テーマと外観」で切り替えます',
+  '已使用工具 {p0} 次': 'ツールを {p0} 回使用',
+  '未使用工具': 'ツール未使用',
+  '我': '自分',
   '消息生成失败': 'メッセージの生成に失敗しました',
   '淡蓝紫': '淡蓝紫',
   '深灰背景': 'ダークグレー背景',
