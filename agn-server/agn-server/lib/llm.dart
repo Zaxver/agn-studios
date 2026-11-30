@@ -29,6 +29,8 @@ import 'fireguard.dart';
 import 'gateway.dart' show normalizeUsage;
 // v4 目标系统（第 94 批）：goal 状态机（system prompt 注入 active 目标）。
 import 'goal.dart';
+// v5 审计 P0-15：chat 模式行为约束注入（mode 读取走 conversation_meta）。
+import 'conversation_meta.dart' show readConversationMeta;
 import 'http_proxy.dart'
     show
         ProxyConfig,
@@ -695,10 +697,26 @@ class LlmService {
       final w = _cfgMap(store.config['waifu']);
       parts.add('【Waifu 模式】用更亲密陪伴的语气回复。'
           '${(w['strip_punctuation'] == true) ? '少用标点。' : ''}'
-          '${(w['emoticons'] == true) ? '按情绪自然插入颜文字（如 (≧ω≦)、QAQ）。' : ''}'
+          '${(w['emoticons'] == true) ? '按情绪自然插入颜文字（如 (≧ω≦)、QAQ)。' : ''}'
           '${(w['selfie'] == true) ? '用户要求照片/自拍时，用一段生动的文字描述你此刻的自拍（不出真实图片）。' : ''}'
           '${(w['appearance_desc'] ?? '').isNotEmpty ? '外观：${w['appearance_desc']}。' : ''}'
           '${(w['custom_prompt'] ?? '').isNotEmpty ? (w['custom_prompt'] as String) : ''}');
+    }
+    // v5 审计 P0-15：chat 模式行为约束注入——此前 chat 与 code 仅差渲染层
+    //（「换皮」），LLM 侧行为完全一致。mode 经 convById 读（goal 注入同款
+    // 范式，goalPrompt :685-690 见上方先例），chat 时注入纯对话行为约束；
+    // code/dual/未声明不注入（严格 no-op 零回归）。
+    if (convId != null && convId.isNotEmpty) {
+      final conv = store.convById(convId);
+      if (conv != null) {
+        final m = readConversationMeta(conv)['mode'];
+        if (m == 'chat') {
+          parts.add('【会话模式：chat】本会话为纯聊天模式：'
+              '以自然对话口吻回复，用流畅的口语化中文组织内容；'
+              '非用户明确要求时不输出代码块、不调用工具、不做技术展开；'
+              '回复保持轻量，与闲聊节奏一致。');
+        }
+      }
     }
     // 相关长期记忆注入（关键词命中，最多 5 条；memory 技能关闭时不注入）
     final mem = _skillOn('memory') ? relevantMemories(userQuery) : '';
