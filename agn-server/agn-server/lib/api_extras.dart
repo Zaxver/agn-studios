@@ -282,6 +282,20 @@ class ApiExtras {
     for (var i = 0; i < store.conversations.length; i++) {
       final c = store.conversations[i];
       if ((c['id'] ?? '').toString() == id) {
+        // v5 审计 P0-14：模式锁定服务端补验——列表接口剥 messages 导致前端
+        // isConvModeLocked 恒 false，锁定纯前端拦可被 curl 绕过。服务端是
+        // 锁定语义的唯一权威：目标会话已有消息（messages 非空）时拒改 mode。
+        if (body.containsKey('mode')) {
+          final msgs = c['messages'];
+          final msgCount =
+              (msgs is List) ? msgs.where((m) => m is Map).length : 0;
+          if (msgCount > 0) {
+            return _json({
+              'error': 'mode_locked',
+              'message': '会话已有消息，模式已锁定，不可更改',
+            }, 400);
+          }
+        }
         store.conversations[i] = applyConversationMeta(c, body);
         store.markDirty();
         return _json(store.conversations[i]);

@@ -229,6 +229,25 @@ void main() {
       expect(meta['favorite'], isTrue);
       expect(meta['mode'], 'dual');
     });
+    test('R1e（v5 P0-14）: 会话已有消息时拒改 mode（服务端锁定权威）',
+        () async {
+      store.createConversation('mode-lock');
+      final id = (store.conversations.first['id'] ?? '').toString();
+      // 先在空会话上设置合法模式（允许——R1 三态往返同款场景）
+      await call('PATCH', '/api/conversations/$id/meta',
+          <String, dynamic>{'mode': 'chat'});
+      // 会话加入一条消息 → 模式应锁定
+      store.conversations.first['messages'] = <Map<String, dynamic>>[
+        <String, dynamic>{'role': 'user', 'content': 'hello'},
+      ];
+      final res = await callResp('PATCH', '/api/conversations/$id/meta',
+          <String, dynamic>{'mode': 'dual'});
+      expect(res.statusCode, 400, reason: '已有消息的会话必须拒改 mode');
+      final body = jsonDecode(await res.readAsString()) as Map<String, dynamic>;
+      expect(body['error'], 'mode_locked');
+      expect((store.conversations.first['meta'] as Map)['mode'], 'chat',
+          reason: '拒改后原 mode 不得变化');
+    });
 
     test('R2: 持久化 round-trip —— flush 后重载 mode 保留', () async {
       store.createConversation('mode-persist');
