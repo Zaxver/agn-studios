@@ -77,6 +77,15 @@ object MemoryFireguard {
     /// 只记日志。异常全程吞掉（内存紧张时绝不能再抛/崩——铁律优先）。
     fun firefight(context: Context, engine: FlutterEngine?) {
         try {
+            // v5 审计 P0-7：熔断入口必须真实低内存才动手——onTrim 里
+            // level=UI_HIDDEN(20) 等高于 TRIM_CRITICAL 的回调在内存完全
+            // 正常时也会触发（只是「建议回收缓存」级），此时杀掉最大任务
+            // 属于无条件误杀。isLowMemory 是唯一动手判据（ActivityManager
+            // 真实低内存标志，与 onTrim 双通道判定的另一半）。
+            if (!isLowMemory(context)) {
+                Log.i(TAG, "低内存回调但 MemoryInfo.lowMemory=false（如 UI_HIDDEN），不熔断")
+                return
+            }
             val alive = killOrder(BackgroundShellManager.fireguardTasks(context))
             if (alive.isEmpty()) {
                 logExhausted("低内存触发，但无活跃后台任务可终止")

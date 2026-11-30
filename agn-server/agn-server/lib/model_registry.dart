@@ -164,13 +164,13 @@ const List<ProviderPreset> builtinProviderPresets = <ProviderPreset>[
   ),
   ProviderPreset(
     name: 'Mimo（小米）',
-    base: 'https://api.xiaomimo.com/v1',
+    base: 'https://api.xiaomimimo.com/v1',
     protocol: 'openai_chat',
     models: <String>['mimo-v2.6-pro', 'mimo-v2.6-flash'],
   ),
   ProviderPreset(
     name: 'Mimo Token 计划',
-    base: 'https://token-plan-cn.xiaomimo.com/v1',
+    base: 'https://token-plan-cn.xiaomimimo.com/v1',
     protocol: 'openai_chat',
     models: <String>['mimo-v2.6-pro', 'mimo-v2.6-flash'],
   ),

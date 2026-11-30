@@ -20,7 +20,6 @@ import java.util.Locale
  *   CrashChannel 上报本目录；Kotlin 层仅负责「本进程自身」的兜底。
  */
 class AgnApplication : Application() {
-
     override fun onCreate() {
         super.onCreate()
         val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -32,6 +31,29 @@ class AgnApplication : Application() {
             }
             previous?.uncaughtException(t, e)
         }
+    }
+
+    // ---------------- v5 审计 P0-6：低内存事件全生命周期覆盖 ----------------
+    // MainActivity.onTrimMemory 只在 Activity 存活期间回调；切后台/Activity
+    // 被销毁后系统只回调 Application/前台服务——后台低内存事件收不到，
+    // 熔断在最需要的场景失效。Application 层转发补齐这一缺口。
+    // engine 传 null：后台态 Flutter 引擎可能未挂载（Application 回调时
+    // Activity 已销毁），notifyFlutter 对 null 安全跳过，Kotlin 侧终止
+    // 依然完成（与 Activity 层路径同款语义）。
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        try {
+            MemoryFireguard.onTrim(this, null, level)
+        } catch (e: Exception) { /* 熔断链自身异常绝不外抛 */ }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        // 兜底通道：部分 ROM 不回调 onTrimMemory(LOW_MEMORY) 而只回调这里。
+        try {
+            MemoryFireguard.firefight(this, null)
+        } catch (e: Exception) { /* 同上 */ }
     }
 
     companion object {
