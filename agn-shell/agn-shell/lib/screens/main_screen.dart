@@ -1518,6 +1518,16 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               _thinkingStartAt = null;
               _pendingThinkingMs = null;
               _streamConvId = null;
+              // v5 审计 P0-3：隐藏会话 done → running 子代理卡片收尾
+              //（tool_result 被隔离拦截，卡片会永久 spinner）。
+              if (_subAgentRuns.isNotEmpty) {
+                final settled = settleRunningByDone(_subAgentRuns,
+                    nowMs: DateTime.now().millisecondsSinceEpoch,
+                    note: tr('回合已结束'));
+                _subAgentRuns
+                  ..clear()
+                  ..addAll(settled);
+              }
             });
             _stopNotified = false;
             // v1.4.34 审计 M2：流结束（隐藏会话分支）→ 停前台服务
@@ -1616,6 +1626,16 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             _thinkingStartAt = null;
             _pendingThinkingMs = null;
             _streamConvId = null;
+            // v5 审计 P0-3：done 权威收口——round 结束仍 running 的子代理
+            // 卡片收尾（tool_result 丢失/拦截时不再永久 spinner）。
+            if (_subAgentRuns.isNotEmpty) {
+              final settled = settleRunningByDone(_subAgentRuns,
+                  nowMs: DateTime.now().millisecondsSinceEpoch,
+                  note: tr('回合已结束'));
+              _subAgentRuns
+                ..clear()
+                ..addAll(settled);
+            }
             if (targetConvId != null && targetConvId.isNotEmpty) {
               _currentConvId ??= targetConvId;
             }

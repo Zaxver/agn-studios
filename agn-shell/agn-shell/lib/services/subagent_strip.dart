@@ -133,6 +133,35 @@ SubAgentRun? settleSubAgentRun(
   );
 }
 
+/// v5 审计 P0-3：done 事件对账收尾——断线/切会话时 tool_result 被
+/// _evForHiddenConv 拦截，运行卡片永久停在 spinner。done 事件是回合
+/// 的权威收口信号：把仍处 running 的记录全部收尾。
+///
+/// success 无从得知（done 事件不区分单工具成败）→ 如实标 done 而非
+/// 瞎猜 failed；[note] 是卡片副文（如「回合已结束」），空串则不加。
+/// 已 done/failed 的记录零改动（幂等）。
+List<SubAgentRun> settleRunningByDone(
+  List<SubAgentRun> runs, {
+  required int nowMs,
+  String note = '',
+}) {
+  var changed = false;
+  final out = <SubAgentRun>[];
+  for (final r in runs) {
+    if (r.status == SubAgentRunStatus.running) {
+      changed = true;
+      out.add(r.copyWith(
+        status: SubAgentRunStatus.done,
+        output: note.isEmpty ? r.output : (r.output.isEmpty ? note : '${r.output}\n$note'),
+        endedAtMs: nowMs,
+      ));
+    } else {
+      out.add(r);
+    }
+  }
+  return changed ? out : runs;
+}
+
 /// 卡片排序（升序按开始时刻；同刻按 id 稳定兜底）。
 /// 侧栏子会话项与条区卡片共用同一顺序（创建时间序）。
 List<SubAgentRun> sortSubAgentRuns(List<SubAgentRun> runs) {
