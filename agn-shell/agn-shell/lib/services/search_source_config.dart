@@ -13,6 +13,9 @@ const List<String> kSearchSourceIds = <String>[
   'ddg', 'bing', 'tavily', 'exa', 'jina', 'brave', 'searxng',
   'firecrawl', 'perplexity', 'linkup', 'zhipu', 'custom', 'js',
   'bocha', 'metaso', 'serper', 'ollama', 'tinyfish', 'rikkahub',
+  // v5 审计 P0-8：98 批后端新增三家此前 UI 缺失，配置页无法选到——
+  // bing_rss（免 Key）/ serpapi（≠ serper）/ bing_api（v7 订阅 API）。
+  'bing_rss', 'serpapi', 'bing_api',
 ];
 
 /// 需要配置 API Key 的搜索源（buildApiSearchSpec 镜像：
@@ -22,6 +25,9 @@ const Set<String> kSearchSourcesNeedingKey = <String>{
   'tavily', 'exa', 'brave', 'firecrawl', 'perplexity', 'linkup',
   'zhipu', 'bocha', 'metaso', 'serper', 'ollama', 'tinyfish',
   'rikkahub',
+  // v5 审计 P0-8：serpapi（Key 走 Query）与 bing_api（v7，Key 走 Header）
+  // 均消费 cfg['api_key']；bing_rss 免 Key 不入此表。
+  'serpapi', 'bing_api',
 };
 
 /// 「可选 Key」源：后端把认证头包在 `if (apiKey.isNotEmpty)` 里——
@@ -73,6 +79,14 @@ const Map<String, String> kSearchSourceAliases = <String, String>{
   'script': 'js',
   'rikka': 'rikkahub',
   'rikka-search': 'rikkahub',
+  // v5 审计 P0-8（连带 P2-9d）：98 批三家别名与后端 resolveSearchProvider
+  // 同步（bing-rss/bingrss→bing_rss、serp-api→serpapi、bing-api/bingapi→
+  // bing_api）——此前手输这些合法值会被 normalizeSearchSourceId 拒绝。
+  'bing-rss': 'bing_rss',
+  'bingrss': 'bing_rss',
+  'serp-api': 'serpapi',
+  'bing-api': 'bing_api',
+  'bingapi': 'bing_api',
 };
 
 /// 组装要 PATCH 到 store.config['search'] 的节。字段写入规则：

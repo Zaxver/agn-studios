@@ -22,17 +22,25 @@ import 'package:agn_app/services/search_source_config.dart';
 
 void main() {
   group('T1 provider 枚举完整性（19 源）', () {
-    test('kSearchSourceIds 恰 19 个且无重复', () {
-      expect(kSearchSourceIds.length, 19);
-      expect(kSearchSourceIds.toSet().length, 19);
+    test('kSearchSourceIds 恰 22 个且无重复（v5 P0-8：98 批三家补齐）', () {
+      expect(kSearchSourceIds.length, 22);
+      expect(kSearchSourceIds.toSet().length, 22);
     });
     test('枚举对齐后端 SearchProvider（源码级）', () {
       // 后端枚举声明为裸名（`  tavily,`），非 `SearchProvider.xxx,` 写法。
       // 断言点：searchProviderName 的映射表里有 `SearchProvider.$id: '$id',`
+      // v5 P0-8：98 批三家在后端是驼峰名（bingRss/serpApi/bingApi），
+      // snake_case 规格 id 由 resolveSearchProvider 别名承载。
+      const camelById = <String, String>{
+        'bing_rss': 'bingRss',
+        'serpapi': 'serpApi',
+        'bing_api': 'bingApi',
+      };
       final src = _backendSource('search_providers.dart');
       for (final id in kSearchSourceIds) {
-        expect(src, contains("SearchProvider.$id: '$id',"),
-            reason: '后端 searchProviderName 映射缺 $id，前端枚举表已漂移');
+        final c = camelById[id] ?? id;
+        expect(src, contains("SearchProvider.$c: '$c',"),
+            reason: '后端 searchProviderName 映射缺 $c，前端枚举表已漂移');
       }
     });
     test('每个源 id 非空且可显示（下拉项）', () {
@@ -83,12 +91,30 @@ void main() {
             mandatory.contains(r"'X-Subscription-Token': apiKey") ||
             mandatory.contains(r"'x-api-key': apiKey") ||
             mandatory.contains(r"'X-API-KEY': apiKey") ||
-            mandatory.contains(r"'X-API-Key': apiKey")) {
+            mandatory.contains(r"'X-API-Key': apiKey") ||
+            // v5 P0-8：bingApi 认证头（微软官方口径）。
+            mandatory.contains(r"'Ocp-Apim-Subscription-Key': apiKey") ||
+            // serpapi 的 Key 走 Query 参数（api_key=...），非 header。
+            mandatory.contains('api_key=')) {
           backendNeedsKey.add(provider);
         }
       });
-      expect(backendNeedsKey, equals(kSearchSourcesNeedingKey),
-          reason: '前后端 needsKey 集合漂移：后端=$backendNeedsKey '
+      // v5 P0-8：后端 case 名是驼峰（serpApi/bingApi），前端集合是
+      // snake_case——先归一为 snake 再比对（大小写差异不构成漂移）。
+      // serpApi 特判：前端规范 id 是 serpapi（专有名词，P 前不插下划线）。
+      final snake = <String>{};
+      for (final p in backendNeedsKey) {
+        if (p == 'serpApi') {
+          snake.add('serpapi');
+          continue;
+        }
+        snake.add(p
+            .replaceAllMapped(
+                RegExp('[A-Z]'), (m) => '_${m.group(0)!.toLowerCase()}')
+            .toLowerCase());
+      }
+      expect(snake, equals(kSearchSourcesNeedingKey),
+          reason: '前后端 needsKey 集合漂移：后端=$snake '
               '前端=$kSearchSourcesNeedingKey');
     });
 
