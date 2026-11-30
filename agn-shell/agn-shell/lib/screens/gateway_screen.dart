@@ -217,6 +217,12 @@ class _ProvidersTabState extends State<_ProvidersTab> {
     final nameCtrl = TextEditingController();
     final urlCtrl = TextEditingController(text: 'https://');
     String proto = 'openai';
+    // v5 审计 P0-10：预设下拉——17 家内置预设一键填充名称/URL/协议，
+    // 拉取失败/为空时如实不渲染下拉（手填路径零回归）。
+    var presets = <Map<String, dynamic>>[];
+    try {
+      presets = await widget.api.providerPresets();
+    } catch (_) {}
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -226,6 +232,43 @@ class _ProvidersTabState extends State<_ProvidersTab> {
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (presets.isNotEmpty) ...[
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: DropdownButton<String>(
+                    value: null,
+                    isExpanded: true,
+                    hint: Text(tr('从预设选择（可选）'),
+                        style: TextStyle(
+                            fontSize: 12, color: AgC.textTertiary)),
+                    items: [
+                      for (final p in presets)
+                        DropdownMenuItem(
+                          value: (p['name'] ?? '').toString(),
+                          child: Text((p['name'] ?? '').toString(),
+                              style: const TextStyle(fontSize: 12)),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      final p = presets.firstWhere(
+                        (e) => (e['name'] ?? '').toString() == v,
+                        orElse: () => const <String, dynamic>{},
+                      );
+                      if (p.isEmpty) return;
+                      setDialog(() {
+                        nameCtrl.text = (p['name'] ?? '').toString();
+                        urlCtrl.text = (p['base'] ?? 'https://').toString();
+                        // 后端预设协议是规范名（openai_chat 等），
+                        // 本对话框 proto 仅有 openai/anthropic 两选：
+                        // anthropic_messages → anthropic，其余 → openai。
+                        final pr = (p['protocol'] ?? '').toString();
+                        proto = pr.startsWith('anthropic') ? 'anthropic' : 'openai';
+                      });
+                    },
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
               TextField(
                 controller: nameCtrl,
                 // v1.4.12：不自动弹键盘

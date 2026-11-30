@@ -1124,6 +1124,22 @@ class AgnApi {
   }
 
   // —— 提供商 CRUD（真实持久化）——
+  /// v5 审计 P0-10：内置供应商预设（17 家）下拉消费——此前 presets 端点
+  /// 存在但三处建渠道入口全手填，预设零消费。失败返回空列表如实降级。
+  Future<List<Map<String, dynamic>>> providerPresets() async {
+    _ensure();
+    try {
+      final d = await _http('GET', '/api/providers/presets')
+          as Map<String, dynamic>;
+      final list = d['presets'] as List? ?? const [];
+      return list
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
   Future<Map<String, dynamic>?> createProvider(
       String name, String base, String proto,
       {int rpmLimit = 60, int tpmLimit = 15000}) async {
