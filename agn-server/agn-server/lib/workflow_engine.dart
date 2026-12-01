@@ -25,6 +25,9 @@
 ///   - 无可视化画布 UI（前端后续）；
 ///   - `when` 为极简表达式子集。
 library;
+// v5 S-4：when 门控升级为条件表达式级求值（condition_evaluator.dart 移植，
+// 旧 steps.x.success == true 语法为其子集，零回归）。
+import 'condition_evaluator.dart' show evaluateCondition;
 
 /// 工作流定义（数据层）。
 class WorkflowDef {
@@ -382,46 +385,27 @@ WorkflowRunResult _finish(String id, bool ok, String stoppedAt,
   );
 }
 
-/// 极简 when 求值（子集）：
-///   `steps.<id>.success == true/false`
-///   `steps.<id>.result.<field> == <value>`
-///   `&&` / `||` 二元组合
+/// when 条件门控（v5 S-4 升级：表达式级求值，Operit ConditionEvaluator 移植）。
+///
+/// - 表达式语法：全量条件表达式（==/!=/>/>=/</<=/&&/||/!/in/数组/字符串/
+///   null/括号），如 `steps.a.success == true && steps.a.result.count > 0`；
+/// - 变量域：`steps.<id>.success` / `steps.<id>.result` / `steps.<id>.result.<field>`
+///   / `context.<key>`；
+/// - 旧语法（`steps.x.success == true` / `&&`/`||` 组合）是本语法子集，
+///   既有工作流行为逐字不变（零回归）；
+/// - 求值失败（语法错/未知引用按 false）→ 条件不满足 → 跳过（记 skipped）。
 bool _evalWhen(String when, Map<String, Map<String, dynamic>> outputs) {
-  // || 拆分（最低优先级）
-  for (final orPart in when.split('||')) {
-    var andOk = true;
-    for (final andPart in orPart.split('&&')) {
-      if (!_evalAtom(andPart.trim(), outputs)) {
-        andOk = false;
-        break;
-      }
+  // —— 变量域组装：steps.* 展开为 capabilities 快照 ——
+  final caps = <String, Object?>{};
+  outputs.forEach((sid, out) {
+    caps['steps.$sid.success'] = out['success'] == true;
+    final result = out['result'];
+    caps['steps.$sid.result'] = result;
+    if (result is Map) {
+      result.forEach((k, v) => caps['steps.$sid.result.$k'] = v);
     }
-    if (andOk) return true;
-  }
-  return false;
-}
-
-bool _evalAtom(String atom, Map<String, Map<String, dynamic>> outputs) {
-  final m = RegExp(
-          r'^steps\.([A-Za-z0-9_\-]+)\.(success|result\.([A-Za-z0-9_\-]+))\s*==\s*(.+)$')
-      .firstMatch(atom);
-  if (m == null) return false;
-  final stepId = m.group(1)!;
-  final field = m.group(2)!;
-  final sub = m.group(3);
-  // 引号剥离：兼容 'value' 与 "value" 两种引号形态。
-  final quoted = RegExp('^["\']|["\']\$');
-  final rawValue =
-      m.group(4)!.trim().replaceAll(quoted, '');
-  final out = outputs[stepId];
-  if (out == null) return false;
-  if (field == 'success') {
-    return (out['success'] == true) == (rawValue == 'true');
-  }
-  // result.<field>
-  final v = out[sub ?? ''];
-  if (v is bool) return (v ? 'true' : 'false') == rawValue;
-  return v.toString() == rawValue;
+  });
+  return evaluateCondition(when, caps);
 }
 
 /// 递归替换 args 中的 `${steps.<id>.output}` / `${steps.<id>.result.<f>}`
