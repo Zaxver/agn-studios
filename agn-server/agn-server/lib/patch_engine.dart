@@ -49,9 +49,16 @@ import 'package:archive/archive.dart' as ziparc;
 
 import 'store.dart';
 
-/// action 枚举 v1 白名单。仅 'noop'（占位动作：成功执行且无副作用，
-/// 单步进度即时 1.0）。真实应用修改动作待有真实包后在此扩充。
-const List<String> kPatchActionsV1 = ['noop'];
+/// action 枚举 v1 白名单。
+/// - noop：占位动作（成功执行且无副作用，单步进度即时 1.0）。
+/// - write_file：把包内 payload 文件落盘到应用数据目录（真实副作用）。
+///   target = 包内文件名（zip 条目名），content 字段可选直接内联内容；
+///   v5 审计 P0-13：首个真实动作——此前整条流水线是带全套 UI 的空壳。
+/// - delete_file：删除应用数据目录下既有文件。target = 数据目录内相对路径。
+/// - restore_backup：回滚——把 write_file/delete_file 执行前的原文件
+///   从备份恢复（undo 日志驱动）。manifest 正向步骤用不到它，预留给
+///   回滚语义（P2-30 依赖）与运维包。
+const List<String> kPatchActionsV1 = ['noop', 'write_file', 'delete_file', 'restore_backup'];
 
 /// manifest 校验结果：ok=false 时 [error] 带明确错误信息（绝不模糊）。
 class PatchManifestCheck {
@@ -151,14 +158,16 @@ double patchTotalProgress(int completedSteps, int totalSteps) {
   return completedSteps / totalSteps;
 }
 
-/// 单步进度 = noop 即时 1.0（无副作用的占位动作，启动即完成）。
-/// 未来真实动作（如下载/替换文件）在此按动作类型分派真实进度。
+/// 单步进度：write/delete/restore 落盘即原子完成（无字节级中间进度，
+/// 完成 1.0）；未知动作防御性 0（不会出现在已校验包中——导入时校验拦截）。
 double patchStepProgress(String action, {int? bytesDone, int? bytesTotal}) {
   switch (action) {
     case 'noop':
+    case 'write_file':
+    case 'delete_file':
+    case 'restore_backup':
       return 1.0;
     default:
-      // 未知动作不会出现在已校验包中（导入时校验拦截）；防御性返回 0。
       return 0;
   }
 }
@@ -269,6 +278,37 @@ class PatchRunState {
       );
 }
 
+/// undo 记录（patches/undo/<id>.json 的元素）。
+/// 一条记录 = 一次文件变更（write_file/delete_file），执行前备份。
+class PatchUndoRecord {
+  final String target; // 数据目录内相对路径
+  final String backup; // 备份相对路径（existed=false 时为空）
+  final bool existed; // 执行前原文件是否已存在
+  final String action; // write_file / delete_file
+  final String ts;
+  const PatchUndoRecord({
+    required this.target,
+    required this.backup,
+    required this.existed,
+    required this.action,
+    required this.ts,
+  });
+  Map<String, dynamic> toJson() => {
+        'target': target,
+        'backup': backup,
+        'existed': existed,
+        'action': action,
+        'ts': ts,
+      };
+  factory PatchUndoRecord.fromJson(Map<String, dynamic> j) =>
+      PatchUndoRecord(
+        target: (j['target'] ?? '').toString(),
+        backup: (j['backup'] ?? '').toString(),
+        existed: j['existed'] == true,
+        action: (j['action'] ?? '').toString(),
+        ts: (j['ts'] ?? '').toString(),
+      );
+}
 /// 包条目视图（GET /api/patches 列表项）。
 class PatchPkgInfo {
   final String id;
@@ -299,7 +339,6 @@ class PatchPkgInfo {
 class PatchEngine {
   PatchEngine(this.store);
   final Store store;
-
   Directory get _root => Directory('${store.dataDir}/patches');
   File get _stateFile => File('${store.dataDir}/patches/patch_state.json');
 
@@ -433,7 +472,8 @@ class PatchEngine {
           updatedAt: _now()));
       throw PatchEngineException('包不存在：$id');
     }
-    final manifest = parsePatchZipManifest(f.readAsBytesSync());
+    final zipBytes = f.readAsBytesSync();
+    final manifest = parsePatchZipManifest(zipBytes);
     if (manifest == null) {
       writeState(PatchRunState(
           id: id,
@@ -445,14 +485,15 @@ class PatchEngine {
     }
     final steps = ((manifest['steps'] as List?) ?? const [])
         .cast<Map<String, dynamic>>();
-    // 断点：读取既有状态（同 id 且非 done/aborted → 续跑）
+    // 断点：读取既有状态（同 id 且非 done/aborted → 续跑；failed 为
+    // 「执行中失败」也保留断点——重跑从失败步续，幂等动作保证安全）。
     final prior = readState();
     final resumed = prior != null &&
         prior.id == id &&
-        prior.status == 'running' &&
+        const ['running', 'failed'].contains(prior.status) &&
         prior.currentStep > 0;
     var state = (prior != null && prior.id == id &&
-            const ['pending', 'running'].contains(prior.status))
+            const ['pending', 'running', 'failed'].contains(prior.status))
         ? prior
         : PatchRunState(
             id: id,
@@ -475,30 +516,41 @@ class PatchEngine {
     var executed = 0;
     for (var i = state.currentStep; i < steps.length; i++) {
       final step = steps[i];
-      final action = (step['action'] ?? '').toString();
-      final sp = patchStepProgress(action);
       // 落盘断点：写 current_step=i → 执行 → 完成后推进。
-      // 顺序保证：执行前先落「即将执行第 i 步」，崩溃恢复后从第 i 步重跑
-      //（noop 幂等；真实动作场景由动作本身保证幂等或后续版本补事务化）。
+      // 顺序保证：执行前先落「即将执行第 i 步」，崩溃恢复后从第 i 步重跑。
+      // 幂等性：write_file 覆盖写天然幂等；delete_file 对不存在文件
+      // 如实成功（已删即目标态）；restore_backup 由 undo 日志驱动。
       state = state.copyWith(
           status: 'running', currentStep: i, updatedAt: _now());
       writeState(state);
+      try {
+        // v5 审计 P0-13：真实动作分派——此前 v1 全 noop（带全套 UI 的空壳）。
+        // 执行前先备份原文件 → undo 日志登记 → 执行动作。
+        final undoRec = await _execStep(id, zipBytes, step);
+        // undo 记录即时落盘（每步一追加）：断点重跑不丢记录；
+        // 重跑 write_file 幂等覆盖，重复 undo 记录倒序恢复语义不变。
+        if (undoRec != null) _appendUndo(id, undoRec);
+      } on PatchEngineException catch (e) {
+        // 失败收口：本轮标 failed（状态文件留断点，重跑从失败步续）。
+        state = state.copyWith(status: 'failed', updatedAt: _now());
+        writeState(state);
+        throw PatchEngineException('步骤「${(step['name'] ?? '').toString()}」'
+            '执行失败：${e.message}');
+      }
+      final completed = [...state.completedSteps, (step['id'] ?? '').toString()];
+      state = state.copyWith(
+          currentStep: i + 1, completedSteps: completed, updatedAt: _now());
+      writeState(state);
+      executed++;
       _emit(PatchEvent(
         phase: 'step',
         id: id,
         stepIndex: i,
         totalSteps: steps.length,
         stepName: (step['name'] ?? '').toString(),
-        progress: sp,
+        progress: 1.0, // 单步完成（write/delete 落盘即原子成功）
         resumed: resumed,
       ));
-      // v1 动作分派：noop 无副作用直接完成。真实动作（文件替换/配置改写
-      // 等）待真实包出现时在 kPatchActionsV1 扩充后接入此处。
-      final completed = [...state.completedSteps, (step['id'] ?? '').toString()];
-      state = state.copyWith(
-          currentStep: i + 1, completedSteps: completed, updatedAt: _now());
-      writeState(state);
-      executed++;
     }
     state = state.copyWith(status: 'done', updatedAt: _now());
     writeState(state);
@@ -536,7 +588,153 @@ class PatchEngine {
     _stateFile.writeAsStringSync(jsonEncode(state.toJson()),
         flush: true);
   }
-
+  // ---------------- v5 P0-13：真实动作执行 ----------------
+  File _undoFile(String id) => File('${store.dataDir}/patches/undo/$id.json');
+  /// undo 日志读取（文件不存在/损坏 → 空表，防御性）。
+  List<PatchUndoRecord> _readUndoLog(String id) {
+    final f = _undoFile(id);
+    if (!f.existsSync()) return [];
+    try {
+      final j = jsonDecode(f.readAsStringSync());
+      if (j is! List) return [];
+      return j
+          .whereType<Map>()
+          .map((e) => PatchUndoRecord.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+  /// undo 记录追加落盘（每步一写：断点重跑不丢记录）。
+  void _appendUndo(String id, PatchUndoRecord rec) {
+    final list = [..._readUndoLog(id), rec];
+    final f = _undoFile(id);
+    f.parent.createSync(recursive: true);
+    f.writeAsStringSync(
+        jsonEncode(list.map((r) => r.toJson()).toList()),
+        flush: true);
+  }
+  /// target 校验 + 解析：必须为数据目录内相对路径（禁绝对路径/`..` 逃逸）。
+  String _targetOf(Map<String, dynamic> step, String action) {
+    final t = (step['target'] ?? '').toString().trim();
+    if (t.isEmpty) {
+      throw PatchEngineException('$action 缺少 target（数据目录内相对路径）');
+    }
+    if (t.startsWith('/') || t.startsWith('\\') ||
+        t.split(RegExp(r'[/\\]')).any((seg) => seg == '..')) {
+      throw PatchEngineException('target 非法（禁止越出数据目录）：$t');
+    }
+    return t;
+  }
+  /// 执行前备份原文件（存在时）→ 返回备份相对路径；不存在 → null。
+  String? _backupExisting(String id, String rel) {
+    final src = File('${store.dataDir}/$rel');
+    if (!src.existsSync()) return null;
+    final seq = _readUndoLog(id).length + 1;
+    final base = rel.split('/').last;
+    final dstRel = 'patches/undo/$id/${seq.toString().padLeft(4, '0')}-$base';
+    final dst = File('${store.dataDir}/$dstRel');
+    dst.parent.createSync(recursive: true);
+    src.copySync(dst.path);
+    return dstRel;
+  }
+  /// zip 条目读取（精确名匹配；损坏/缺失 → 明确错误）。
+  Uint8List _zipEntry(Uint8List zipBytes, String name) {
+    late ziparc.Archive archive;
+    try {
+      archive = ziparc.ZipDecoder().decodeBytes(zipBytes);
+    } catch (_) {
+      throw const PatchEngineException('包损坏（zip 不可解）');
+    }
+    for (final f in archive.files) {
+      if (f.isFile != true) continue;
+      if (f.name.replaceAll('\\', '/') == name) {
+        return Uint8List.fromList(f.content as List<int>);
+      }
+    }
+    throw PatchEngineException('包内未找到文件：$name');
+  }
+  /// 单步分派执行。返回 undo 记录（null = 无文件变更，无需回滚登记）。
+  Future<PatchUndoRecord?> _execStep(
+      String id, Uint8List zipBytes, Map<String, dynamic> step) async {
+    switch ((step['action'] ?? '').toString()) {
+      case 'noop':
+        return null; // 占位动作：成功且无副作用
+      case 'write_file':
+        return await _execWriteFile(id, zipBytes, step);
+      case 'delete_file':
+        return await _execDeleteFile(id, step);
+      case 'restore_backup':
+        await _execRestoreBackup(id);
+        return null; // 回滚本身回滚即重演，不再登记 undo
+      default:
+        // 导入校验已拦截未知动作；防御性兜底。
+        throw PatchEngineException(
+            '未知动作：${(step['action'] ?? '').toString()}');
+    }
+  }
+  Future<PatchUndoRecord?> _execWriteFile(
+      String id, Uint8List zipBytes, Map<String, dynamic> step) async {
+    final target = _targetOf(step, 'write_file');
+    final source = (step['source'] ?? '').toString().trim();
+    final content = step['content'];
+    final Uint8List bytes;
+    if (source.isNotEmpty) {
+      bytes = _zipEntry(zipBytes, source);
+    } else if (content is String) {
+      bytes = Uint8List.fromList(utf8.encode(content));
+    } else {
+      throw const PatchEngineException(
+          'write_file 需要 source（包内文件名）或 content（内联内容）');
+    }
+    final dst = File('${store.dataDir}/$target');
+    final backup = _backupExisting(id, target); // 备份在写入前
+    dst.parent.createSync(recursive: true);
+    await dst.writeAsBytes(bytes, flush: true); // 覆盖写（幂等）
+    return PatchUndoRecord(
+        target: target,
+        backup: backup ?? '',
+        existed: backup != null,
+        action: 'write_file',
+        ts: _now());
+  }
+  Future<PatchUndoRecord?> _execDeleteFile(
+      String id, Map<String, dynamic> step) async {
+    final target = _targetOf(step, 'delete_file');
+    final f = File('${store.dataDir}/$target');
+    if (!f.existsSync()) return null; // 已删即目标态：如实成功（幂等）
+    final backup = _backupExisting(id, target); // 备份在删除前
+    await f.delete();
+    return PatchUndoRecord(
+        target: target,
+        backup: backup ?? '',
+        existed: true,
+        action: 'delete_file',
+        ts: _now());
+  }
+  /// 回滚：按 undo 日志倒序恢复本包全部变更；完成后清日志与备份。
+  Future<void> _execRestoreBackup(String id) async {
+    final recs = _readUndoLog(id);
+    if (recs.isEmpty) return; // 无记录 → 无可恢复（如实成功）
+    for (final r in recs.reversed) {
+      final f = File('${store.dataDir}/${r.target}');
+      if (r.existed) {
+        final b = File('${store.dataDir}/${r.backup}');
+        if (!b.existsSync()) {
+          throw PatchEngineException('回滚备份缺失：${r.backup}');
+        }
+        f.parent.createSync(recursive: true);
+        b.copySync(f.path); // 恢复原文件内容
+      } else {
+        // 执行前原文件不存在 → 撤销写入 = 删除
+        if (f.existsSync()) await f.delete();
+      }
+    }
+    final uf = _undoFile(id);
+    if (uf.existsSync()) uf.deleteSync();
+    final dir = Directory('${store.dataDir}/patches/undo/$id');
+    if (dir.existsSync()) dir.deleteSync(recursive: true);
+  }
   void _emit(PatchEvent e) => onEvent?.call(e);
 
   static String _now() => DateTime.now().toIso8601String();

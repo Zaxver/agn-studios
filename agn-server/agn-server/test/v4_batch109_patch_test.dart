@@ -215,14 +215,17 @@ void main() {
       expect(patchTotalProgress(9, 4), 1.0);
     });
 
-    test('单步进度：noop 即时 1.0，未知动作防御性 0', () {
+    test('单步进度：noop 与真实动作落盘即 1.0，未知动作防御性 0', () {
       expect(patchStepProgress('noop'), 1.0);
+      expect(patchStepProgress('write_file'), 1.0);
+      expect(patchStepProgress('delete_file'), 1.0);
+      expect(patchStepProgress('restore_backup'), 1.0);
       expect(patchStepProgress('future_action'), 0.0);
       expect(patchStepProgress(''), 0.0);
     });
 
-    test('v1 动作白名单仅 noop', () {
-      expect(kPatchActionsV1, ['noop']);
+    test('v1 动作白名单：noop + 3 个真实动作（P0-13 扩充）', () {
+      expect(kPatchActionsV1, ['noop', 'write_file', 'delete_file', 'restore_backup']);
     });
   });
 
