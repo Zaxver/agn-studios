@@ -35,6 +35,9 @@ class Conversation {
   /// v4 需求清单六章（第一百批）：会话模式 'chat'/'code'/'dual'，
   /// 缺省 'code'（与服务端 meta.mode 默认一致）。发起会话后不可更改。
   final String mode;
+  /// v5 P1-9：会话标签（服务端 meta.tags 已就绪，96 批遗留的断链层）。
+  /// 供长按菜单编辑 + 侧栏筛选档（tag 档）。
+  final List<String> tags;
   Conversation({
     required this.id,
     required this.title,
@@ -47,18 +50,20 @@ class Conversation {
     this.favorite = false,
     this.locked = false,
     this.mode = kDefaultConvMode,
+    this.tags = const [],
   });
-
   /// 归档会话：副本 + 新 group（group 为 final，归档时整体替换）
   /// v4 第 96 批：copyWith 追加元数据可选参（收藏/锁定/文件夹切换用，
   /// 缺省参数不传则原值保留，既有调用点零破坏）。
   /// v4 第 101 批：追加 mode 可选参（chat 模式气泡渲染用）。
+  /// v5 P1-9：追加 tags 可选参（长按菜单 tag 编辑用）。
   Conversation copyWith(
           {String? group,
           String? folder,
           bool? favorite,
           bool? locked,
-          String? mode}) =>
+          String? mode,
+          List<String>? tags}) =>
       Conversation(
         id: id, title: title, messages: messages,
         group: group ?? this.group, createdAt: createdAt,
@@ -67,6 +72,7 @@ class Conversation {
         favorite: favorite ?? this.favorite,
         locked: locked ?? this.locked,
         mode: mode ?? this.mode,
+        tags: tags ?? this.tags,
       );
 
   factory Conversation.fromJson(Map<String, dynamic> json) {
@@ -77,6 +83,16 @@ class Conversation {
     if (metaJson is Map && metaJson['mode'] != null) {
       rawMode = metaJson['mode'];
     }
+    // v5 P1-9：tags 解析——meta.tags 优先、顶层兼容（与服务端
+    // conversation_meta.dart 双向镜像同构），非 List/元素非字符串剔除。
+    dynamic rawTags = json['tags'];
+    if (metaJson is Map && metaJson['tags'] != null) {
+      rawTags = metaJson['tags'];
+    }
+    final tags = rawTags is List
+        ? rawTags.map((e) => e.toString().trim()).where((s) => s.isNotEmpty)
+            .toList()
+        : const <String>[];
     return Conversation(
       id: json['id'] ?? '',
       title: json['title'] ?? 'New Chat',
@@ -89,6 +105,7 @@ class Conversation {
       updatedAt: json['updated_at'] ?? json['updatedAt'] ?? '',
       workspace: json['workspace'],
       mode: normalizeConvMode(rawMode) ?? kDefaultConvMode,
+      tags: tags,
     );
   }
 }

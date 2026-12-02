@@ -416,12 +416,19 @@ class NotifyChannel {
 /// 影响聊天主流程（与 FgServiceChannel 同口径）。
 class AgentNotify {
   AgentNotify._();
-
   /// 用户「通知」设置快照（由 main_screen 从 config 同步；null = 默认全开）。
   static Map<String, dynamic>? settings;
-
   /// Flutter 生命周期状态（由 main_screen 的 didChangeAppLifecycleState 写入）。
   static AppLifecycleState? lifecycleState;
+  /// v5 P1-6b：当前正在查看的会话 id（main_screen 切换会话时写入）。
+  /// 前台细分路由（dsh-go viewed 判定）：事件属于当前会话 → 静默
+  /// （用户正在看，无需提示）；属于其他会话 → 前台也提示（横幅/通知）。
+  static String? currentConvId;
+  /// v5 P1-6b：更新当前查看会话（null = 无会话/嵌入模式）。
+  static void updateCurrentConvId(String? id) => currentConvId = id;
+  /// v5 P1-6b：事件会话是否正在被查看（正在看 → 前台不提示）。
+  static bool isViewedConv(String convId) =>
+      convId.isNotEmpty && currentConvId == convId;
 
   /// 更新设置快照（main_screen 在 config 变更时调用）。
   static void updateSettings(Map<String, dynamic>? cfg) {
@@ -429,9 +436,30 @@ class AgentNotify {
   }
 
   /// 当前是否该抑制（纯函数判定 + 用户开关）。
-  static bool suppressed({bool force = false}) {
+  ///
+  /// v5 P1-6b：[viewedConvId] 非空且等于当前查看会话 → 不抑制（返回
+  /// false）？不对——**正在看的会话**在 App 前台时用户看得到事件本身
+  ///（气泡/卡片实时渲染），系统通知反而打扰 → suppressed 返回 true。
+  /// 非当前会话的事件（B 会话在后台跑、用户在看 A）→ 前台也提示（不再
+  /// 一刀切抑制），由调用方走应用内横幅或系统通知。
+  static bool suppressed({bool force = false, String? viewedConvId}) {
     final cfg = settings;
     final suppress = cfg?['suppress_foreground'] != false;
+    if (force) return false;
+    // v5 P1-6b：正在看的会话 → 前台抑制（用户已实时看到事件本身）；
+    // 后台 → 照常走用户开关（看不到内容时通知仍有意义）。
+    if (viewedConvId != null && isViewedConv(viewedConvId)) {
+      return shouldSuppressNotify(
+        suppressInForeground: suppress,
+        inForeground: appInForeground(lifecycleState),
+        force: false,
+      );
+    }
+    // v5 P1-6b：非当前会话 → 前台不再一刀切抑制（B 会话后台跑、用户在
+    // 看 A → 横幅/通知提示仍有价值）。
+    if (viewedConvId != null) {
+      return false;
+    }
     return shouldSuppressNotify(
       suppressInForeground: suppress,
       inForeground: appInForeground(lifecycleState),
@@ -453,7 +481,7 @@ class AgentNotify {
     String titleOverride = '',
   }) async {
     if (!notifyKindEnabled(settings, kind)) return false;
-    if (suppressed(force: force)) return false;
+    if (suppressed(force: force, viewedConvId: convId)) return false;
     final p = buildNotifyPayload(
       kind: kind,
       convTitle: convTitle,

@@ -15,11 +15,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 /// - 触发后按任务内存占用从大到小逐个终止：先杀最大；仍不够再杀第二个；
 ///   全杀完仍低内存 → 只记日志不再动作。
 ///
-/// 内存占用说明（如实标注，不伪造）：BackgroundShellManager 的 Shell 不
-/// 记录进程真实 RSS（无 /proc 读取依赖），killOrder 以「输出日志体积 +
-/// 运行时长」构造排序权重——体积大/跑得久的任务更可能是内存大户，这是
-/// 非精确内存值（代理指标），已在注释与 [FireguardTaskInfo.weight] 文档
-/// 中如实说明，不冒充精确 RSS。
+/// 内存占用说明（v5 P1-6 更新）：BackgroundShellManager.fireguardTasks 优先
+/// 读子进程真实 VmRSS（/proc/<pid>/status，pid 经反射取 java.lang.Process
+/// 的 pid 字段）；不可得时回退「输出日志体积 + 运行时长」代理指标
+/// （MemoryFireguard.taskWeight 构造，非精确内存值）——诚实降级，不伪造 RSS。
 ///
 /// 接线：MainActivity.onTrimMemory(level) → MemoryFireguard.onTrim(this,
 /// engine, level)。杀任务后经 MethodChannel("agn/system") invokeMethod
@@ -32,8 +31,18 @@ object MemoryFireguard {
     private const val TRIM_CRITICAL = 15 // TRIM_MEMORY_RUNNING_CRITICAL
     private const val TAG = "AgnFireguard"
 
-    /// 已杀空但内存仍紧张的记录（避免同一次低内存风暴重复刷日志）。
+    /// 已杀空但内存仍紧张的记录（同一次低内存风暴内不重复刷日志）。
+    /// v5 P2-1：风暴结束（isLowMemory 恢复正常）时复位——跨风暴各记一次
+    /// （对照 A11yKeeper「稳定后重置」哲学），旧实现一次性置位永不清零。
     private val exhaustedLogged = AtomicBoolean(false)
+    /// 风暴结束复位（firefight 每次入口在非低内存时调用）。
+    fun resetExhaustedIfRecovered(context: Context) {
+        try {
+            if (exhaustedLogged.get() && !isLowMemory(context)) {
+                exhaustedLogged.set(false)
+            }
+        } catch (e: Exception) { /* 观测位，绝不外抛 */ }
+    }
 
     /** 后台 shell 任务快照（供排序与终止）。 */
     data class FireguardTaskInfo(
@@ -72,6 +81,17 @@ object MemoryFireguard {
         if (level < TRIM_CRITICAL && !isLowMemory(context)) return
         firefight(context, engine)
     }
+    /// v5 P2-26：巡检入口（前台服务 30s 低频调用）。与 onTrim 同款双判据：
+    /// isLowMemory 才动手（firefight 入口自查）；与事件通道并行不互斥
+    ///（firefight 幂等——无活跃任务/已恢复则直接返回）。
+    fun patrol(context: Context) {
+        try {
+            if (!isLowMemory(context)) return
+            firefight(context, null)
+        } catch (e: Exception) {
+            Log.w(TAG, "patrol: ${e.message}")
+        }
+    }
 
     /// 熔断主流程：排序 → 逐个杀（每杀一个重新评估内存）→ 全杀完仍低
     /// 只记日志。异常全程吞掉（内存紧张时绝不能再抛/崩——铁律优先）。
@@ -84,6 +104,9 @@ object MemoryFireguard {
             // 真实低内存标志，与 onTrim 双通道判定的另一半）。
             if (!isLowMemory(context)) {
                 Log.i(TAG, "低内存回调但 MemoryInfo.lowMemory=false（如 UI_HIDDEN），不熔断")
+                // v5 P2-1：内存正常 = 上一场风暴已结束 → 复位观测位
+                //（下次风暴的 exhausted 日志照记，跨风暴不静默）。
+                resetExhaustedIfRecovered(context)
                 return
             }
             val alive = killOrder(BackgroundShellManager.fireguardTasks(context))

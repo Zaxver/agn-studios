@@ -117,6 +117,26 @@ class ConvMetaUi {
   static const String filterAll = 'all';
   static const String filterFavorite = 'favorite';
   static const String filterArchived = 'archived';
+  /// v5 P1-9：tag 筛选档（filter 值 = 'tag:<tag名>' 前缀约定）。
+  static const String filterTagPrefix = 'tag:';
+  /// v5 P1-9：filter 是否为 tag 档。
+  static bool isTagFilter(String filter) => filter.startsWith(filterTagPrefix);
+  /// v5 P1-9：tag 档的 tag 名（'tag:工作' → '工作'）。
+  static String tagOfFilter(String filter) =>
+      filter.substring(filterTagPrefix.length);
+  /// v5 P1-9：会话 tags（meta 优先，顶层兼容；非 List 元素非字符串剔除）。
+  static List<String> tagsOf(Map<String, dynamic> conv) {
+    dynamic raw = conv['tags'];
+    final meta = conv['meta'];
+    if (meta is Map && meta['tags'] != null) {
+      raw = meta['tags'];
+    }
+    if (raw is! List) return const <String>[];
+    return raw
+        .map((e) => e.toString().trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+  }
 
   /// 侧栏过滤纯函数：档位 + 文件夹 + 关键词（本地过滤，不打后端）。
   ///
@@ -124,12 +144,16 @@ class ConvMetaUi {
   /// - favorite：未归档且收藏
   /// - archived：仅 group='归档' / archived
   /// - folder 非空：按 folder 精确匹配（'' = 全部文件夹）
-  /// - query 非空：标题 contains（大小写不敏感）
+  /// - query 非空：标题 contains（大小写不敏感）；v5 P1-8：[matchedIds]
+  ///   非空（后端内容搜索命中集）时标题∪内容——标题不中但内容命中也放行
+  ///   （参照 Operit ChatHistorySelector：先标题匹配，无命中且 query≥2
+  ///   字符才 400ms 防抖内容搜索；matchedIds 由调用方异步传入）。
   static List<Map<String, dynamic>> filterDrawerConvs(
       List<Map<String, dynamic>> convs,
       {String filter = filterAll,
       String folder = '',
-      String query = ''}) {
+      String query = '',
+      Set<String>? matchedIds}) {
     final q = query.trim().toLowerCase();
     return convs.where((c) {
       final archived = hiddenInDrawer(c);
@@ -140,9 +164,16 @@ class ConvMetaUi {
         if (filter == filterFavorite && !isFavorite(c)) return false;
       }
       if (folder.isNotEmpty && folderOf(c) != folder) return false;
-      if (q.isNotEmpty &&
-          !(c['title'] ?? '').toString().toLowerCase().contains(q)) {
+      // v5 P1-9：tag 档（'tag:<名>' 前缀）——会话 tags 含该 tag 才放行。
+      if (isTagFilter(filter) && !tagsOf(c).contains(tagOfFilter(filter))) {
         return false;
+      }
+      if (q.isNotEmpty) {
+        final titleHit =
+            (c['title'] ?? '').toString().toLowerCase().contains(q);
+        final contentHit = matchedIds != null &&
+            matchedIds.contains((c['id'] ?? '').toString());
+        if (!titleHit && !contentHit) return false;
       }
       return true;
     }).toList();

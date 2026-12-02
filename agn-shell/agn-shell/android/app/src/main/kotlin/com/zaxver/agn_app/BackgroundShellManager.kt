@@ -27,7 +27,30 @@ object BackgroundShellManager {
         val startedAt: Long,
         @Volatile var finished: Boolean,
         @Volatile var exitCode: Int?,
-    )
+    ) {
+        /// v5 P1-6：子进程 pid（进程已退/不可得 → null）。
+        val pid: Long?
+            get() = try {
+                // java.lang.Process 无 pid API（API 34+ 才有 Process.pid()），
+                // Android 上取 pid 只能反射 processImpl.pid 字段——失败返回
+                // null，fireguardTasks 回退「日志体积+时长」代理指标（诚实降级）。
+                val p = process ?: return null
+                val f = p.javaClass.getDeclaredField("pid")
+                f.isAccessible = true
+                (f.get(p) as? Int)?.toLong()
+            } catch (e: Exception) { null }
+        /// v5 P1-6：进程 VmRSS 字节数（/proc/<pid>/status 解析；进程已退/
+        /// 读取失败/非 Android Linux 环境 → 0，调用方按 0 处理降级）。
+        fun vmRss(): Long {
+            val thePid = pid ?: return 0L
+            return try {
+                val status = java.io.File("/proc/$thePid/status").readText()
+                // VmRSS:\t 123456 kB —— 找到行，取数值（kB → bytes）
+                val m = Regex("VmRSS:\\s+(\\d+)").find(status) ?: return 0L
+                (m.groupValues[1].toLongOrNull() ?: 0L) * 1024L
+            } catch (e: Exception) { 0L }
+        }
+    }
 
     private val shells = ConcurrentHashMap<String, Shell>()
     private val counter = AtomicLong(System.currentTimeMillis())
@@ -159,18 +182,22 @@ object BackgroundShellManager {
 
     /// v4 审计 P0（第九十批）：防起火装置——内存 OOM 任务熔断的
     /// 任务快照（MemoryFireguard.killOrder 按权重排序后逐个终止）。
-    /// Shell 不记录真实 RSS：weight 由「日志体积 + 运行时长」构造
-    /// （非精确内存值，代理指标——MemoryFireguard.taskWeight 构造）。
+    /// v5 P1-6：优先读子进程真实 VmRSS（/proc/<pid>/status）——真实 RSS
+    /// 可得时以 RSS 为主，不可得（进程已退/反射失败/无 /proc）回退
+    /// 「日志体积 + 运行时长」代理指标（MemoryFireguard.taskWeight）。
     fun fireguardTasks(context: Context): List<MemoryFireguard.FireguardTaskInfo> {
         val now = System.currentTimeMillis()
         return shells.values
             .filter { !it.finished }
             .map { s ->
+                val rss = s.vmRss()
                 MemoryFireguard.FireguardTaskInfo(
                     id = s.id,
                     command = s.command,
                     running = !s.finished,
-                    weight = MemoryFireguard.taskWeight(
+                    // RSS 可得（>0）→ 直接用真实内存值（RSS 主导）；
+                    // 不可得 → 旧代理权重（诚实降级，不伪造 RSS）。
+                    weight = if (rss > 0) rss else MemoryFireguard.taskWeight(
                         logSize(context, s.id), (now - s.startedAt) / 1000L),
                 )
             }

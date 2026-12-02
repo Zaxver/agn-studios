@@ -108,6 +108,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   String _drawerFolder = '';
   final TextEditingController _drawerSearchCtrl = TextEditingController();
   String _drawerQuery = '';
+  /// v5 P1-8：内容搜索命中会话 id 集（后端 /api/messages/search 防抖异步
+  /// 拉取；标题∪内容混合过滤。null = 尚无结果/后端不可达 → 仅标题匹配）。
+  Set<String>? _contentMatchedIds;
+  /// v5 P1-8：内容搜索防抖计时器（400ms，参照 Operit ChatHistorySelector）。
+  Timer? _contentSearchDebounce;
   /// v4 第 96 批：筛选状态本地持久化键（agn_shell_settings.json 独立
   /// 偏好文件 agn_shell_drawer_pref.json，模式对齐草稿/置顶文件）。
   static const _drawerPrefFileName = 'agn_shell_drawer_pref.json';
@@ -647,6 +652,17 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       // 本地过滤，不打后端；setState 重建侧栏列表。
       if (_drawerQuery != _drawerSearchCtrl.text) {
         setState(() => _drawerQuery = _drawerSearchCtrl.text);
+        // v5 P1-8：标题∪内容混合搜索——查询变更时重置命中集并安排防抖
+        // 内容搜索（≥2 字符才值得打后端；空/单字符保持本地标题匹配）。
+        _contentSearchDebounce?.cancel();
+        _contentMatchedIds = null;
+        final q = _drawerQuery.trim();
+        if (q.length >= 2) {
+          _contentSearchDebounce =
+              Timer(const Duration(milliseconds: 400), () {
+            _runContentSearch(q);
+          });
+        }
       }
     });
     // v3 审计报告 7.7（第七十五批）：A11yKeeper 常驻看守启动
@@ -789,7 +805,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           final filter = j['filter']?.toString() ?? '';
           if (filter == ConvMetaUi.filterAll ||
               filter == ConvMetaUi.filterFavorite ||
-              filter == ConvMetaUi.filterArchived) {
+              filter == ConvMetaUi.filterArchived ||
+              ConvMetaUi.isTagFilter(filter)) {
             _drawerFilter = filter;
           }
           _drawerFolder = j['folder']?.toString() ?? '';
@@ -832,6 +849,13 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         locked: patch['locked'] is bool ? patch['locked'] as bool : null,
         // v4 第一百批：会话模式乐观更新（非法值透传 null，保留原值）。
         mode: normalizeConvMode(patch['mode']),
+        // v5 P1-9：tags 乐观更新（List<String> 才动，否则保留原值）。
+        tags: patch['tags'] is List
+            ? (patch['tags'] as List)
+                .map((e) => e.toString().trim())
+                .where((s) => s.isNotEmpty)
+                .toList()
+            : null,
       );
     });
     try {
@@ -974,6 +998,55 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     await _patchConvMeta(c, {'mode': choice});
     if (mounted) _snack(trParams('已切换到{p0}', {'p0': _convModeLabel(choice)}));
   }
+  /// v5 P1-9：tag 编辑对话框（逗号分隔多 tag；空 = 清除全部）。
+  /// 服务端 conversation_meta PATCH tags 已就绪（96 批断链的最后一环）。
+  Future<void> _editConvTags(Conversation c) async {
+    final ctrl = TextEditingController(text: c.tags.join(', '));
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppC.card,
+        title: Text(tr('编辑标签'), style: const TextStyle(fontSize: 15)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              style: const TextStyle(fontSize: 14),
+              decoration: InputDecoration(
+                labelText: tr('标签（逗号分隔）'),
+                hintText: tr('如：工作, 灵感, 待办'),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(tr('留空则清除全部标签'),
+                style: TextStyle(fontSize: 11, color: Colors.grey[500])),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(tr('取消'))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(tr('保存'))),
+        ],
+      ),
+    );
+    if (!mounted || ok != true) return;
+    final tags = ctrl.text
+        .split(RegExp(r'[,，]'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    await _patchConvMeta(c, {'tags': tags});
+    if (mounted) {
+      _snack(tags.isEmpty
+          ? tr('已清除标签')
+          : trParams('已保存标签：{p0}', {'p0': tags.join(', ')}));
+    }
+  }
 
   /// v4 第 96 批：Conversation → 纯函数层 Map 视图（复用 ConvMetaUi）。
   Map<String, dynamic> _convMetaMap(Conversation c) => <String, dynamic>{
@@ -985,6 +1058,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         'folder': c.folder,
         'favorite': c.favorite,
         'locked': c.locked,
+        // v5 P1-9：tags 透传（Conversation 模型已解析 meta.tags）。
+        'tags': c.tags,
       };
 
   /// v1.4.30 §4.2-21：把后端下发的渲染配置喂给 `RenderConfig.fromMap`
@@ -1030,6 +1105,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     VoiceChannel.ttsStop();
     _inputCtrl.dispose();
     _drawerSearchCtrl.dispose(); // v4 第 96 批
+    _contentSearchDebounce?.cancel(); // v5 P1-8
     _scrollCtrl.dispose();
     // 先取消订阅再关连接：close 触发的 onDone 回调若在 defunct element
     // 上 setState 会炸断言（unmount 窗口 mounted 仍为 true）
@@ -1744,6 +1820,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   Future<void> _selectConv(String id) async {
     // v1.4.13：切换会话时先保存旧会话统计，再恢复目标会话的统计
     if (_currentConvId != null && _currentConvId != id) _saveCurrentStats();
+    // v5 P1-6b：通知路由感知当前查看会话（正在看的会话前台抑制系统通知）。
+    AgentNotify.updateCurrentConvId(id);
     try {
       final conv = await widget.api.getConversation(id);
       // v1.4.5：编辑重发的归档分支落库——新 user 消息 id 由服务端生成，
@@ -2219,6 +2297,27 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     );
   }
 
+  /// v5 P1-8：内容搜索（防抖后执行）——后端 /api/messages/search 拉
+  /// 命中消息的会话 id 集，写入 _contentMatchedIds 触发侧栏重过滤
+  ///（标题∪内容混合命中）。失败静默保持 null（仅标题匹配，不伪造结果）。
+  Future<void> _runContentSearch(String q) async {
+    if (q != _drawerQuery.trim()) return; // 输入已变更：丢弃过期请求
+    try {
+      final hits = await widget.api.searchMessages(q);
+      if (!mounted || q != _drawerQuery.trim()) return; // 过期丢弃
+      final ids = <String>{};
+      for (final h in hits) {
+        if (h is Map) {
+          final cid = (h['conversation_id'] ?? h['conv_id'] ?? '')
+              .toString();
+          if (cid.isNotEmpty) ids.add(cid);
+        }
+      }
+      setState(() => _contentMatchedIds = ids);
+    } catch (_) {
+      // 后端不可达/超时：保持标题匹配（混合搜索是增强，不是依赖）
+    }
+  }
   void _snack(String msg, {bool warn = false}) {
     // v1.4.19：页面正在生成消息时不弹 toast（顶部 toast 会挡住消息生成
     // 框）——转为生成状态框下方的内联提示条：普通提示绿色、警告黄色，
@@ -6486,6 +6585,52 @@ for (final p in widget.api.personas)
                 ),
               ),
             ),
+            // —— v5 P1-9：tag 筛选 chip 条（会话聚合出的 tag 集，点击切换
+            // tag 档；再点同 tag 取消回到全部。无 tag 会话时整条隐藏）——
+            Builder(builder: (_) {
+              final tags = <String>{};
+              for (final c in _conversations) {
+                tags.addAll(c.tags);
+              }
+              final tagList = tags.toList()..sort();
+              if (tagList.isEmpty) return const SizedBox.shrink();
+              return SizedBox(
+                height: 30,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  itemCount: tagList.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 6),
+                  itemBuilder: (ctx, i) {
+                    final t = tagList[i];
+                    final selected = _drawerFilter ==
+                        '${ConvMetaUi.filterTagPrefix}$t';
+                    return FilterChip(
+                      label: Text(t,
+                          style: TextStyle(
+                              fontSize: 11,
+                              color: selected
+                                  ? Colors.black
+                                  : Colors.grey[300])),
+                      selected: selected,
+                      showCheckmark: false,
+                      onSelected: (_) {
+                        setState(() {
+                          _drawerFilter =
+                              selected ? ConvMetaUi.filterAll : 'tag:$t';
+                        });
+                        _persistDrawerPrefs();
+                      },
+                      backgroundColor: const Color(0xFF202020),
+                      selectedColor: Brand.primary,
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize:
+                          MaterialTapTargetSize.shrinkWrap,
+                    );
+                  },
+                ),
+              );
+            }),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
               child: Row(
@@ -6585,7 +6730,8 @@ for (final p in widget.api.personas)
                 final visible = ConvMetaUi.filterDrawerConvs(maps,
                     filter: _drawerFilter,
                     folder: _drawerFolder,
-                    query: _drawerQuery);
+                    query: _drawerQuery,
+                    matchedIds: _contentMatchedIds);
                 if (visible.isEmpty) {
                   return Center(
                       child: Text(tr('没有符合条件的会话'),
@@ -6955,6 +7101,21 @@ final childRuns = c.id == _subAgentRunsConvId
                   tr(_convModeLabel(c.mode)),
                   style: TextStyle(fontSize: 11, color: Colors.grey[500])),
             ])),
+        // v5 P1-9：tag 编辑入口（逗号分隔输入对话框）。
+        PopupMenuItem(
+            value: 'tags',
+            height: 42,
+            child: Row(children: [
+              Icon(Icons.label_outline, size: 16, color: AppC.fg),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(tr('标签'),
+                    style: TextStyle(fontSize: 13, color: AppC.fg)),
+              ),
+              Text(
+                  c.tags.isEmpty ? tr('未设置') : c.tags.take(2).join(','),
+                  style: TextStyle(fontSize: 11, color: Colors.grey[500])),
+            ])),
         PopupMenuItem(
             value: 'archive',
             height: 42,
@@ -7021,6 +7182,10 @@ final childRuns = c.id == _subAgentRunsConvId
             break;
           }
           await _pickConvMode(c);
+          break;
+        // v5 P1-9：tag 编辑（逗号分隔多 tag；空 = 清除全部）。
+        case 'tags':
+          await _editConvTags(c);
           break;
         case 'archive':
           await widget.api.updateGroup(c.id, '归档');
