@@ -2636,6 +2636,16 @@ class AgnApi {
         as Map<String, dynamic>;
     return d;
   }
+  /// v5 P1-10：PATCH /api/conversations/<id>/goal {status} —— 五态迁移。
+  /// status ∈ active/paused/blocked/done（服务端白名单校验，非法 400/409）。
+  Future<Map<String, dynamic>> transitionGoal(
+      String convId, String status) async {
+    _ensure();
+    final d = await _http('PATCH',
+        '/api/conversations/${Uri.encodeComponent(convId)}/goal',
+        {'status': status}) as Map<String, dynamic>;
+    return d;
+  }
   /// DELETE /api/conversations/<id>/goal —— 清除目标。
   Future<Map<String, dynamic>> clearGoal(String convId) async {
     _ensure();

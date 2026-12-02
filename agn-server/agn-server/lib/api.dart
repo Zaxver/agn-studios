@@ -10,6 +10,7 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
 import 'balance.dart';
+import 'conversation_meta.dart' show readConversationMeta;
 import 'ids.dart';
 import 'installer.dart';
 import 'model_config.dart';
@@ -46,6 +47,15 @@ class Api {
       return c == null ? _json({'error': 'not found'}, 404) : _json(c);
     });
     r.delete('/conversations/<id>', (req, id) {
+      // v5 审计 P2-7：REST 删除校验 locked——锁定保护此前只有前端拦截，
+      // 局域网其他设备/外部脚本直接调 REST 可绕过（LAN 发现机制下风险
+      // 真实存在）。服务端补同款拦截（readConversationMeta meta 优先，
+      // 与前端 shouldBlockDeletion 同口径）。
+      final c = store.convById(id);
+      if (c == null) return _json({'ok': true});
+      if (readConversationMeta(c)['locked'] == true) {
+        return _json({'error': 'locked: unlock the conversation first'}, 423);
+      }
       store.conversations.removeWhere((c) => c['id'] == id);
       store.markDirty();
       return _json({'ok': true});

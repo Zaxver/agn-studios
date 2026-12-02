@@ -1138,6 +1138,17 @@ const Map<String, String> _en = {
   '目标设定失败: {p0}': 'Failed to set goal: {p0}',
   '目标完成失败: {p0}': 'Failed to complete goal: {p0}',
   '目标清除失败: {p0}': 'Failed to clear goal: {p0}',
+  // v5 P1-10：goal 五态（paused/blocked 纯新增分支）。
+  '目标已暂停': 'Goal paused',
+  '目标被阻塞': 'Goal blocked',
+  '暂停目标': 'Pause goal',
+  '恢复目标': 'Resume goal',
+  '目标已暂停（续轮引擎停止，可随时恢复）':
+      'Goal paused (round driver stopped; resume anytime)',
+  '目标已恢复（续轮引擎重新可用）':
+      'Goal resumed (round driver available again)',
+  '目标已标记为阻塞': 'Goal marked as blocked',
+  '目标状态切换失败: {p0}': 'Failed to change goal status: {p0}',
   // v4 需求清单十章（第九十三批）：联网搜索源配置页词条。
   '联网搜索源': 'Web Search Provider',
   '搜索源': 'Search provider',
@@ -2348,6 +2359,17 @@ const Map<String, String> _ja = {
   '目标设定失败: {p0}': '目標の設定に失敗しました: {p0}',
   '目标完成失败: {p0}': '目標の達成に失敗しました: {p0}',
   '目标清除失败: {p0}': '目標のクリアに失敗しました: {p0}',
+  // v5 P1-10：goal 五态（paused/blocked 纯新增分支）。
+  '目标已暂停': '目標が一時停止中',
+  '目标被阻塞': '目標がブロックされています',
+  '暂停目标': '目標を一時停止',
+  '恢复目标': '目標を再開',
+  '目标已暂停（续轮引擎停止，可随时恢复）':
+      '目標が一時停止中（ラウンド駆動は停止、いつでも再開できます）',
+  '目标已恢复（续轮引擎重新可用）':
+      '目標を再開しました（ラウンド駆動が再度利用可能）',
+  '目标已标记为阻塞': '目標をブロック済みとしてマークしました',
+  '目标状态切换失败: {p0}': '目標ステータスの変更に失敗しました: {p0}',
   // v4 需求清单十章（第九十三批）：联网搜索源配置页词条。
   '联网搜索源': 'ウェブ検索プロバイダー',
   '搜索源': '検索プロバイダー',

@@ -119,13 +119,17 @@ NotifyPayload buildNotifyPayload({
   String convId = '',
   String detail = '',
   int errorCount = 0,
+  String titleOverride = '',
 }) {
   final who = convTitle.trim().isEmpty ? 'AGN' : convTitle.trim();
+  // v5 P2-25：titleOverride 非空时替换默认标题尾部文案（前缀「会话名 ·」保留）
+  String t(String normal) =>
+      titleOverride.isEmpty ? normal : '$who · $titleOverride';
   switch (kind) {
     case NotifyKind.done:
       return NotifyPayload(
         kind: kind,
-        title: '$who · 回复完成',
+        title: t('$who · 回复完成'),
         body: notifyPreview(detail).isEmpty ? '回复已生成，点击查看' : notifyPreview(detail),
         convId: convId,
       );
@@ -438,12 +442,15 @@ class AgentNotify {
   /// 发四类通知（受单类开关 + 前台抑制约束）。
   ///
   /// 返回 false = 未发送（开关关闭 / 前台抑制 / 通道不可用），调用方无需补偿。
+  /// [titleOverride]：v5 P2-25——outcome 分流时覆盖默认标题（如「回复完成
+  /// （长度上限截断）」），空串 = 不覆盖。
   static Future<bool> notify({
     required NotifyKind kind,
     String convTitle = '',
     String convId = '',
     String detail = '',
     bool force = false,
+    String titleOverride = '',
   }) async {
     if (!notifyKindEnabled(settings, kind)) return false;
     if (suppressed(force: force)) return false;
@@ -452,6 +459,7 @@ class AgentNotify {
       convTitle: convTitle,
       convId: convId,
       detail: detail,
+      titleOverride: titleOverride,
     );
     final r = await NotifyChannel.send(
       kind: kind,
@@ -463,18 +471,45 @@ class AgentNotify {
     return r['ok'] == true;
   }
 
+  /// v5 P2-25：done 通知按 outcome 分流文案（服务端 done 事件带三态：
+  /// 'done' 正常完成 / 'max_tokens' 截断 / 'interrupted' 上游断流）。
+  /// 缺省 'done' —— 既有调用点（含提醒触发 reminderFire 走 sendRaw）零变化。
+  static String doneOutcomeTitleSuffix(String outcome) {
+    switch (outcome) {
+      case 'max_tokens':
+        return '回复完成（长度上限截断）';
+      case 'interrupted':
+        return '回复完成（连接中断，内容可能不完整）';
+      default:
+        return '回复完成';
+    }
+  }
   /// 生成完成 → done 通知（正文取回复首段预览）。
+  /// [outcome]：v5 P2-25 服务端三态（done/max_tokens/interrupted），缺省 done。
   static Future<bool> generationDone({
     String convTitle = '',
     String convId = '',
     String reply = '',
-  }) =>
-      notify(
+    String outcome = 'done',
+  }) {
+    final titleSuffix = doneOutcomeTitleSuffix(outcome);
+    if (outcome == 'done') {
+      return notify(
         kind: NotifyKind.done,
         convTitle: convTitle,
         convId: convId,
         detail: reply,
       );
+    }
+    // max_tokens / interrupted：通知正文前缀标注（preview 仍给回复首段）
+    return notify(
+      kind: NotifyKind.done,
+      convTitle: convTitle,
+      convId: convId,
+      detail: reply,
+      titleOverride: titleSuffix,
+    );
+  }
 
   /// 生成出错 → error 通知。
   static Future<bool> generationError({

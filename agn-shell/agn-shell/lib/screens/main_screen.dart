@@ -1534,10 +1534,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             FgServiceChannel.stop();
             // v4 需求清单 12-D（第一百零七批）：隐藏会话完成 → done 通知
             // （后台时；前台抑制由 AgentNotify.suppressed 判定）。
+            // v5 P2-25：outcome 三态分流文案（与主 done 分支同口径）。
             unawaited(AgentNotify.generationDone(
               convTitle: _notifyConvTitle(data),
               convId: (data['conversation_id'] ?? '').toString(),
               reply: (data['content'] ?? '').toString(),
+              outcome: (data['outcome'] ?? 'done').toString(),
             ));
             // 静默刷新会话列表（原会话 updatedAt 变化），不切换当前查看
             widget.api.getConversations().then((convs) {
@@ -1646,12 +1648,16 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           // v4 需求清单 12-D（第一百零七批）：本轮正常完成 → done 通知。
           // 取消（cancelled）不提示——用户自己按的停止，没必要通知。
           if (!cancelled) {
+            // v5 P2-25：outcome 三态分流通知文案（max_tokens 截断 /
+            // interrupted 上游断流时如实标注，不假装一切正常）。
+            final outcome = (data['outcome'] ?? 'done').toString();
             unawaited(AgentNotify.generationDone(
               convTitle: _notifyConvTitle(data),
               convId: (targetConvId ?? _currentConvId ?? '').toString(),
               reply: bodyText.isNotEmpty
                   ? bodyText
                   : (data['content'] ?? '').toString(),
+              outcome: outcome,
             ));
           }
           // 后台只对齐服务端消息 id（不动已显示的任何内容）
@@ -2340,11 +2346,16 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   // ================= v4 目标系统（第 94 批） =================
   /// 当前会话的目标快照；无目标 → null（卡片不占位）。
+  /// v5 P1-10：三态 → 五态（active/paused/blocked/done；cleared REST 归一
+  /// none 不下发）。paused/blocked 是用户可控的暂停语义。
   Map<String, dynamic>? get _activeGoal {
     final g = _goalState;
     if (g == null) return null;
     final status = (g['status'] ?? '').toString();
-    if (status != 'active' && status != 'done') return null;
+    if (status != 'active' && status != 'paused' && status != 'blocked' &&
+        status != 'done') {
+      return null;
+    }
     final text = (g['text'] ?? '').toString();
     if (text.isEmpty) return null;
     return g;
@@ -2418,6 +2429,27 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       if (mounted) _snack(trParams('目标完成失败: {p0}', {'p0': e}), warn: true);
     }
   }
+  /// v5 P1-10：目标暂停 / 恢复 / 标记阻塞（卡片按钮；服务端白名单校验，
+  /// 非法迁移 409 → 如实提示）。
+  Future<void> _transitionGoalFromUi(String to) async {
+    final id = _currentConvId;
+    final g = _activeGoal;
+    if (id == null || g == null) return;
+    try {
+      final r = await widget.api.transitionGoal(id, to);
+      if (!mounted) return;
+      setState(() => _goalState = r);
+      _snack(to == 'paused'
+          ? tr('目标已暂停（续轮引擎停止，可随时恢复）')
+          : to == 'active'
+              ? tr('目标已恢复（续轮引擎重新可用）')
+              : tr('目标已标记为阻塞'));
+    } catch (e) {
+      if (mounted) {
+        _snack(trParams('目标状态切换失败: {p0}', {'p0': e}), warn: true);
+      }
+    }
+  }
   /// 清除目标（卡片 × 按钮）。
   Future<void> _clearGoalFromUi() async {
     final id = _currentConvId;
@@ -2479,14 +2511,37 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       }
     }
   }
-  /// 目标卡片：active 品牌色描边 / done 绿色（2 秒自动清除）；
-  /// 无目标返回 SizedBox（不占位）。
+  /// 目标卡片：active 品牌色描边 / done 绿色（2 秒自动清除）/ paused 灰 /
+  /// blocked 橙；无目标返回 SizedBox（不占位）。
   Widget _buildGoalCard() {
     final g = _activeGoal;
     if (g == null) return const SizedBox.shrink();
-    final isDone = g['status'] == 'done';
-    final borderColor = isDone ? AppC.okStrong : Brand.primary;
-    final iconColor = isDone ? AppC.okStrong : Brand.primary;
+    final status = (g['status'] ?? 'active').toString();
+    final isDone = status == 'done';
+    final isPaused = status == 'paused';
+    final isBlocked = status == 'blocked';
+    final borderColor = isDone
+        ? AppC.okStrong
+        : isPaused
+            ? AppC.fgSoft
+            : isBlocked
+                ? Colors.orange
+                : Brand.primary;
+    final iconColor = borderColor;
+    // v5 P1-10：五态文案（active=进行中 / paused=已暂停 / blocked=被阻塞 /
+    // done=已完成）。
+    String label() {
+      switch (status) {
+        case 'done':
+          return tr('目标已完成');
+        case 'paused':
+          return tr('目标已暂停');
+        case 'blocked':
+          return tr('目标被阻塞');
+        default:
+          return tr('当前目标');
+      }
+    }
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -2500,7 +2555,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           Icon(
               isDone
                   ? Icons.check_circle_outline
-                  : Icons.flag_outlined,
+                  : isPaused
+                      ? Icons.pause_circle_outlined
+                      : isBlocked
+                          ? Icons.block_outlined
+                          : Icons.flag_outlined,
               size: 16,
               color: iconColor),
           const SizedBox(width: 8),
@@ -2510,7 +2569,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  isDone ? tr('目标已完成') : tr('当前目标'),
+                  label(),
                   style: TextStyle(
                       fontSize: 10.5,
                       color: isDone ? AppC.okStrong : Brand.primary,
@@ -2525,8 +2584,15 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               ],
             ),
           ),
-          // 编辑按钮（active/done 均可改写目标）
+          // 编辑按钮（五态均可改写目标）
           _goalIconBtn(Icons.edit_outlined, tr('编辑'), _editGoalDialog),
+          // v5 P1-10：active 态显示暂停 ⏸；paused/blocked 态显示恢复 ▶
+          if (status == 'active')
+            _goalIconBtn(Icons.pause_outlined, tr('暂停目标'),
+                () => _transitionGoalFromUi('paused')),
+          if (isPaused || isBlocked)
+            _goalIconBtn(Icons.play_arrow_outlined, tr('恢复目标'),
+                () => _transitionGoalFromUi('active')),
           // 完成按钮 ✓（active 态）
           if (!isDone)
             _goalIconBtn(Icons.check, tr('完成目标'), _completeGoalFromUi),

@@ -214,10 +214,10 @@ void main() {
           (await callResp('POST', '/api/conversations/$id/goal', {'text': ''}))
               .statusCode,
           400);
-      // 非法 status → 400
+      // 非法 status → 400（v5 P1-10：'active' 已是合法迁移目标，用真非法值）
       expect(
           (await callResp('PATCH', '/api/conversations/$id/goal',
-              {'status': 'active'}))
+              {'status': 'running'}))
               .statusCode,
           400);
       // 未设定完成/清除 → 409

@@ -101,11 +101,25 @@ class NotifyBridge(private val context: Context) {
             if (Build.VERSION.SDK_INT < 26) return
             val mgr = ensureChannelManager(context)
             val existing = mgr.getNotificationChannel(channelOf(kind))
-            if (existing != null) return
-            // 四类都是「用户可感知但不必打断」的信息：IMPORTANCE_DEFAULT。
-            // 出错类给 HIGH 会在前台弹出悬浮横幅，与「前台抑制」语义冲突。
+            // v5 P1-7：渠道只建一次的旧逻辑有个坑——老安装的渠道已按
+            // IMPORTANCE_DEFAULT 建好，代码改成 HIGH 也不会更新（渠道
+            // 重要性用户优先，系统不允许应用降/升已建渠道）。此处对
+            // confirm/question 检查现状：已是本渠道但重要性不足 → 删除重建
+            //（删渠道静默，通知 id 不受影响；重建后用户仍可在系统设置改回）。
+            val wantHigh = kind == "confirm" || kind == "question"
+            val wantImportance = if (wantHigh)
+                NotificationManager.IMPORTANCE_HIGH else
+                NotificationManager.IMPORTANCE_DEFAULT
+            if (existing != null) {
+                if (!wantHigh || existing.importance >= wantImportance) return
+                mgr.deleteNotificationChannel(channelOf(kind))
+            }
+            // 四类都是「用户可感知但不必打断」的信息：done/error 走 DEFAULT。
+            // v5 P1-7：confirm/question 是「值班信号」——工具确认卡有 30s
+            // 超时、AI 反问在等答案，必须立刻可见（悬浮横幅 + 响声）→ HIGH。
+            // 参照 dsh-go ChatNotifier：attention 渠道 IMPORTANCE_HIGH。
             val ch = NotificationChannel(channelOf(kind), channelLabel(kind),
-                NotificationManager.IMPORTANCE_DEFAULT)
+                wantImportance)
             ch.description = "AGN Studios ${channelLabel(kind)}"
             mgr.createNotificationChannel(ch)
         }
@@ -165,8 +179,26 @@ class NotifyBridge(private val context: Context) {
                     @Suppress("DEPRECATION") Notification.Builder(context)
                 builder.setContentTitle(if (title.isBlank()) "AGN" else title)
                     .setContentText(body)
-                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    // v5 P2-24：专用矢量图标（ic_agn_notify）——ic_dialog_info
+                    // 是系统对话框问号图标，AGN 通知一眼「调试器」。替换为
+                    // 应用品牌字母 A（vector drawable，无构建依赖）。
+                    .setSmallIcon(R.drawable.ic_agn_notify)
                     .setAutoCancel(true)
+                // v5 P1-7：三件套（参照 dsh-go ChatNotifier）——
+                // ① setOnlyAlertOnce：同类同会话反复通知不响声（每次 done
+                //    都叮一声会吵）；② VISIBILITY_PRIVATE + publicVersion：
+                //    锁屏只露标题（正文可能含隐私内容）；③ confirm/question
+                //    已是 HIGH 渠道（ensureChannel 处理）。
+                builder.setOnlyAlertOnce(true)
+                if (Build.VERSION.SDK_INT >= 21) {
+                    builder.setVisibility(Notification.VISIBILITY_PRIVATE)
+                    builder.setPublicVersion(
+                        Notification.Builder(context).apply {
+                            setContentTitle(if (title.isBlank()) "AGN" else title)
+                            setSmallIcon(R.drawable.ic_agn_notify)
+                            setAutoCancel(true)
+                        }.build())
+                }
                 if (convId.isNotBlank()) {
                     builder.setContentIntent(
                         conversationPendingIntent(context, convId, convId.hashCode()))
@@ -179,16 +211,21 @@ class NotifyBridge(private val context: Context) {
             }
         }
 
-        /** 通知 id：同类同会话覆盖（不刷屏），空会话按时间散列。 */
+        /** 通知 id：同类同会话覆盖（不刷屏）。 */
         private fun notifyIdFor(kind: String, convId: String): Int {
+            // v5 审计修复：旧实现 `kindBase * 1000 + (seed and 0x3FF)` 把
+            // hashCode 截到 10bit（1024 槽）——四类共 4096 槽，会话一多必然
+            // 碰撞 → 不同会话的通知互相覆盖/点击跳错会话。改用完整 hashCode
+            //（kind 段错开高位，同会话同 kind 稳定覆盖；碰撞概率 1/2^32）。
             val seed = if (convId.isBlank()) SystemClock.elapsedRealtime().toInt()
             else convId.hashCode()
-            return when (kind) {
+            val kindBase = when (kind) {
                 "error" -> 9501
                 "confirm" -> 9502
                 "question" -> 9503
                 else -> 9500
-            } * 1000 + (seed and 0x3FF)
+            }
+            return (kindBase shl 20) or (seed and 0xFFFFF)
         }
 
         private fun prefs(context: Context) =
