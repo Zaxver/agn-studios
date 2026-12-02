@@ -2485,6 +2485,54 @@ class _ContextPageState extends State<_ContextPage> with _Cfg {
   @override
   AgnApi get api => widget.api;
 
+  /// v5 P2-19：模型下拉（压缩摘要模型选择；空 = 当前对话模型即默认）。
+  /// 模型列表实时拉（getModels），失败如实显示错误不伪造列表。
+  Widget _modelDropdown(
+      String label, String current, ValueChanged<String> onChanged) {
+    return FutureBuilder<List<ModelInfo>>(
+      future: api.getModels(),
+      builder: (ctx, snap) {
+        if (snap.hasError) {
+          return _secNote('${tr('模型列表加载失败')}：${snap.error}');
+        }
+        final models = snap.data ?? const <ModelInfo>[];
+        final ids =
+            models.map((m) => m.id).where((s) => s.isNotEmpty).toList();
+        // 当前值不在列表中（自定义模型）→ 附加展示，避免显示空
+        final items = <String>[...ids];
+        if (current.isNotEmpty && !items.contains(current)) items.add(current);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 10, bottom: 4),
+              child: Text(label,
+                  style: const TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w600)),
+            ),
+            DropdownButtonFormField<String>(
+              initialValue: current.isEmpty ? null : current,
+              decoration: const InputDecoration(
+                isDense: true,
+                border: OutlineInputBorder(),
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              ),
+              hint: Text(tr('默认（随当前对话模型）')),
+              items: [
+                DropdownMenuItem(value: '', child: Text(tr('默认（随当前对话模型）'))),
+                for (final id in items)
+                  DropdownMenuItem(value: id, child: Text(id)),
+              ],
+              onChanged: (v) => onChanged(v ?? ''),
+            ),
+            const SizedBox(height: 6),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final auto = cfg(['agent', 'auto_compress', 'enabled'], true) as bool;
@@ -2492,6 +2540,19 @@ class _ContextPageState extends State<_ContextPage> with _Cfg {
     final pct =
         (cfg(['agent', 'auto_compress', 'threshold_pct'], 80) as num).toInt();
     final keep = cfg(['agent', 'auto_compress', 'keep_recent'], 6) as int;
+    // v5 P2-19：软压缩三参数（后端 SoftCompressConfig 全支持，此前 UI 缺失）。
+    final softPct = ((cfg(['agent', 'auto_compress', 'soft_threshold_pct'], 50)
+                as num?)
+            ?.toDouble() ??
+        50)
+        .round();
+    final compressModel =
+        (cfg(['agent', 'auto_compress', 'compress_model'], '') as String?)
+                ?.trim() ??
+            '';
+    final sumMaxTokens =
+        (cfg(['agent', 'auto_compress', 'summary_max_tokens'], 700) as num)
+            .toInt();
     // 总结（token 阈值总结 + 按条数总结）
     final sumOn = cfg(['agent', 'summary', 'enabled'], false) as bool;
     final sumTh = cfg(['agent', 'summary', 'threshold'], 20000) as int;
@@ -2517,6 +2578,37 @@ class _ContextPageState extends State<_ContextPage> with _Cfg {
                 (v) => patch({'agent': {'auto_compress': {'threshold_pct': v}}})),
             _sliderNum(tr('压缩时保留最近'), keep, 2, 20, 9, tr('条'),
                 (v) => patch({'agent': {'auto_compress': {'keep_recent': v}}})),
+            // v5 P2-19：软压缩三参数 UI（soft_threshold_pct 滑条 +
+            // compress_model 下拉 + summary_max_tokens 滑条）。
+            _sliderNum(
+                tr('软压缩阈值（占模型上下文）'),
+                softPct,
+                20,
+                (pct - 1).clamp(21, 94),
+                30,
+                '%',
+                (v) => patch({
+                  'agent': {
+                    'auto_compress': {'soft_threshold_pct': v}
+                  }
+                })),
+            _secNote(tr(
+                '超过软阈值先用 AI 生成摘要替换较旧历史（不删消息）；软阈值必须低于压缩阈值')),
+            _modelDropdown(
+                tr('压缩摘要模型'),
+                compressModel,
+                (v) => patch({
+                  'agent': {
+                    'auto_compress': {'compress_model': v}
+                  }
+                })),
+            _sliderNum(tr('摘要最大长度'), sumMaxTokens, 128, 4096, 128,
+                ' tokens',
+                (v) => patch({
+                  'agent': {
+                    'auto_compress': {'summary_max_tokens': v}
+                  }
+                })),
           ],
           _sliderNum(tr('图片历史保留（用户轮数）'), imgTurns, 1, 20, 10, tr('轮'),
               (v) => patch({'agent': {'image_history_turns': v}})),

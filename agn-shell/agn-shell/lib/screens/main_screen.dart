@@ -6792,80 +6792,97 @@ final childRuns = c.id == _subAgentRunsConvId
               }),
             ),
             // —— 底部：记忆库 / 调试器条状按钮（移到设置上方）——
+            // v5 P2-19 修复：S-6 加第 6 个条状按钮（年度报告）后固定内容
+            // 在小视口（600px 测试视口）下溢出 48px——六按钮改两列网格
+            // （3 行 × 2 列），纵向省约 230px，根治 RenderFlex 溢出。
             Divider(color: Colors.grey[900], height: 1),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
               child: Column(
                 children: [
-                  _drawerStripButton(
-                    Icons.auto_awesome_outlined,
-                    tr('记忆库'),
-                    tr('自动与手动记忆 · DevLog'),
-                    () => Navigator.push(context, MaterialPageRoute(
-                        builder: (_) => MemoryScreen(api: widget.api))),
-                  ),
+                  Row(children: [
+                    Expanded(
+                        child: _drawerStripButton(
+                            Icons.auto_awesome_outlined,
+                            tr('记忆库'),
+                            tr('自动与手动记忆 · DevLog'),
+                            () => Navigator.push(context,
+                                MaterialPageRoute(builder: (_) =>
+                                    MemoryScreen(api: widget.api))))),
+                    const SizedBox(width: 6),
+                    Expanded(
+                        child: _drawerStripButton(
+                            Icons.bug_report_outlined,
+                            tr('调试器'),
+                            // v1.4.1：进入真正的四 tab 调试器
+                            // （权限/工作模式/电池/终端）
+                            tr('权限 · 工作模式 · 电池 · 终端'),
+                            () => Navigator.push(context,
+                                MaterialPageRoute(builder: (_) =>
+                                    DebugScreen(api: widget.api))))),
+                  ]),
                   const SizedBox(height: 6),
-                  _drawerStripButton(
-                    Icons.bug_report_outlined,
-                    tr('调试器'),
-                    // v1.4.1：进入真正的四 tab 调试器（权限/工作模式/电池/终端）
-                    // ——旧入口误指 DebuggerScreen（日志页），与需求页混淆
-                    tr('权限 · 工作模式 · 电池 · 终端'),
-                    () => Navigator.push(context, MaterialPageRoute(
-                        builder: (_) => DebugScreen(api: widget.api))),
-                  ),
+                  Row(children: [
+                    // v1.4.29：原生能力矩阵（P1 第二层 8 项 + B 类 10 项）。
+                    // 诚实骨架页：系统级真执行需真机 + 用户授权，本页不显示假 ✅。
+                    // loadSummary 走后端真实能力矩阵；loadProbe 真机探测经后端
+                    // 归一化，通道缺失 / 异常一律如实 needs_device，绝不伪造。
+                    Expanded(
+                        child: _drawerStripButton(
+                            Icons.developer_board_outlined,
+                            tr('原生能力'),
+                            tr('能力骨架状态 · 需真机授权'),
+                            () => Navigator.push(context,
+                                MaterialPageRoute(builder: (_) =>
+                                    NativeCapabilitiesScreen(
+                                      loadSummary: () =>
+                                          widget.api.nativeCapabilitiesV29(),
+                                      loadProbe: () => _nativeProbeV29(),
+                                    ))))),
+                    const SizedBox(width: 6),
+                    // v1.4.30：会话编排与创作（并行任务 / 群聊 / 角色卡 / 代码 Diff）。
+                    // 四段全部真实调用后端 REST，失败如实显示，不本地伪造结果。
+                    // 文案走独立词条 os()，不碰主字典 tr()，避免 i18n 断言冲突。
+                    Expanded(
+                        child: _drawerStripButton(
+                            Icons.account_tree_outlined,
+                            os('会话编排与创作'),
+                            os('并行任务') +
+                                ' · ' +
+                                os('多角色群聊') +
+                                ' · ' +
+                                os('角色卡') +
+                                ' · ' +
+                                os('代码 Diff'),
+                            () => Navigator.push(context,
+                                MaterialPageRoute(builder: (_) =>
+                                    OrchestrationScreen(
+                                        api: widget.api))))),
+                  ]),
                   const SizedBox(height: 6),
-                  // v1.4.29：原生能力矩阵（P1 第二层 8 项 + B 类 10 项）。
-                  // 诚实骨架页：系统级真执行需真机 + 用户授权，本页不显示假 ✅。
-                  // loadSummary 走后端真实能力矩阵；loadProbe 真机探测经后端归一化，
-                  // 通道缺失 / 异常一律如实 needs_device，绝不伪造 available。
-                  _drawerStripButton(
-                    Icons.developer_board_outlined,
-                    tr('原生能力'),
-                    tr('能力骨架状态 · 需真机授权'),
-                    () => Navigator.push(context, MaterialPageRoute(
-                        builder: (_) => NativeCapabilitiesScreen(
-                          loadSummary: () => widget.api.nativeCapabilitiesV29(),
-                          loadProbe: () => _nativeProbeV29(),
-                        ))),
-                  ),
-                  const SizedBox(height: 6),
-                  // v1.4.30：会话编排与创作（并行任务 / 群聊 / 角色卡 / 代码 Diff）。
-                  // 四段全部真实调用后端 REST，失败如实显示，不本地伪造结果。
-                  // 文案走独立词条 os()，不碰主字典 tr()，避免 i18n 断言冲突。
-                  _drawerStripButton(
-                    Icons.account_tree_outlined,
-                    os('会话编排与创作'),
-                    os('并行任务') +
-                        ' · ' +
-                        os('多角色群聊') +
-                        ' · ' +
-                        os('角色卡') +
-                        ' · ' +
-                        os('代码 Diff'),
-                    () => Navigator.push(context, MaterialPageRoute(
-                        builder: (_) => OrchestrationScreen(api: widget.api))),
-                  ),
-                  const SizedBox(height: 6),
-                  // v3 报告 B8（第六十批）：消息收藏夹（跨会话收藏 + 备注）。
-                  _drawerStripButton(
-                    Icons.star_border,
-                    tr('收藏夹'),
-                    tr('长按消息收藏 · 跨会话 · 可备注'),
-                    () => Navigator.push(context, MaterialPageRoute(
-                        builder: (_) =>
-                            MessageFavoritesScreen(api: widget.api))),
-                  ),
-                  const SizedBox(height: 6),
-                  // v5 S-6：年度报告（数据契约 13 段 · 年份切换）。
-                  _drawerStripButton(
-                    Icons.auto_graph,
-                    tr('年度报告'),
-                    tr('这一年的对话 · Token · 工具全记录'),
-                    () => Navigator.push(context, MaterialPageRoute(
-                        builder: (_) =>
-                            AnnualReportScreen(api: widget.api))),
-                  ),
+                  Row(children: [
+                    // v3 报告 B8（第六十批）：消息收藏夹（跨会话收藏 + 备注）。
+                    Expanded(
+                        child: _drawerStripButton(
+                            Icons.star_border,
+                            tr('收藏夹'),
+                            tr('长按消息收藏 · 跨会话 · 可备注'),
+                            () => Navigator.push(context,
+                                MaterialPageRoute(builder: (_) =>
+                                    MessageFavoritesScreen(
+                                        api: widget.api))))),
+                    const SizedBox(width: 6),
+                    // v5 S-6：年度报告（数据契约 13 段 · 年份切换）。
+                    Expanded(
+                        child: _drawerStripButton(
+                            Icons.auto_graph,
+                            tr('年度报告'),
+                            tr('这一年的对话 · Token · 工具全记录'),
+                            () => Navigator.push(context,
+                                MaterialPageRoute(builder: (_) =>
+                                    AnnualReportScreen(
+                                        api: widget.api))))),
+                  ]),
                 ],
               ),
             ),
