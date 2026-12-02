@@ -681,6 +681,9 @@ class AgnApi {
                   if (m['alts'] != null) 'alts': m['alts'],
                   if (m['branch_snapshots'] != null)
                     'branch_snapshots': m['branch_snapshots'],
+                  // v5 P1-25：消息类型随映射保留（type='summary' 摘要卡片
+                  // 此前在这一层被白名单丢弃——断链根因之一）
+                  if (m['type'] != null) 'type': m['type'],
                 }))
             .toList(),
     );

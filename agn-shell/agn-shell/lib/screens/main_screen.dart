@@ -2913,9 +2913,136 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   final Set<String> _expandedMsg = {};
   double _msgDragDx = 0;
 
+  /// v5 P1-25：上下文摘要卡片（type='summary' 消息专属渲染）。
+  /// 可折叠展开 + 长按编辑（PATCH persistMessage，不改消息结构）。
+  Widget _buildSummaryCard(ChatMessage msg) {
+    final cs = Theme.of(context).colorScheme;
+    final expanded = _expandedMsg.contains(msg.id);
+    final long = msg.content.length > _collapseChars;
+    return GestureDetector(
+      onLongPress: () => _editSummary(msg),
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: cs.surfaceContainerHighest.withValues(alpha: 0.5),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.5)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.auto_awesome, size: 14, color: cs.primary),
+                const SizedBox(width: 6),
+                Text(tr('上下文摘要'),
+                    style: TextStyle(
+                        color: cs.outline,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600)),
+                const Spacer(),
+                if (long)
+                  GestureDetector(
+                    onTap: () => setState(() {
+                      expanded
+                          ? _expandedMsg.remove(msg.id)
+                          : _expandedMsg.add(msg.id);
+                    }),
+                    child: Row(
+                      children: [
+                        Text(expanded ? tr('收起') : tr('展开'),
+                            style:
+                                TextStyle(color: cs.primary, fontSize: 12)),
+                        Icon(expanded ? Icons.expand_less : Icons.expand_more,
+                            size: 16, color: cs.primary),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              long && !expanded
+                  ? '${msg.content.substring(0, _collapseChars)}…'
+                  : msg.content,
+              style: TextStyle(color: cs.onSurface, fontSize: 13, height: 1.4),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              tr('长按可编辑'),
+              style: TextStyle(color: cs.outline, fontSize: 10),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// v5 P1-25：编辑摘要（PATCH persistMessage 保存，不删旧重发）。
+  Future<void> _editSummary(ChatMessage msg) async {
+    final ctrl = TextEditingController(text: msg.content);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Theme.of(ctx).colorScheme.surfaceContainer,
+        title: Text(tr('编辑摘要'), style: TextStyle(fontSize: 15)),
+        content: TextField(
+          controller: ctrl,
+          maxLines: null,
+          autofocus: true,
+          style: const TextStyle(fontSize: 13),
+          decoration: InputDecoration(
+              hintText: tr('保存后立即生效（只改摘要内容，对话其余部分不变）'),
+              isDense: true),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(tr('取消'))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child:
+                  Text(tr('保存'), style: TextStyle(color: Brand.primary))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final newText = ctrl.text.trim();
+    if (newText.isEmpty) {
+      _snack(tr('内容为空，未修改'));
+      return;
+    }
+    if (newText == msg.content) return;
+    final conv = _currentConv;
+    if (conv == null) return;
+    final saved = await widget.api
+        .persistMessage(conv.id, msg.id, {'content': newText});
+    if (!mounted) return;
+    if (!saved) {
+      _snack(tr('保存失败（消息可能已删除）'));
+      return;
+    }
+    // 本地同步替换（避免整页重拉）
+    setState(() {
+      final idx = conv.messages.indexWhere((m) => m.id == msg.id);
+      if (idx >= 0) {
+        conv.messages[idx] = ChatMessage.fromJson({
+          ...conv.messages[idx].toPersistJson(),
+          'content': newText,
+          'type': 'summary',
+        });
+      }
+    });
+    _snack(tr('摘要已更新'));
+  }
+
   Widget _buildMessageItem(ChatMessage msg) {
     final isUser = msg.role == 'user';
     final selected = _selectedMsgIds.contains(msg.id);
+    // v5 P1-25：上下文摘要消息（后端 type='summary'）——专属摘要卡片
+    // （不是普通气泡/普通消息；可长按编辑，走 PATCH persistMessage）。
+    if (msg.type == 'summary') return _buildSummaryCard(msg);
     // v4 第 101 批：chat 模式强制气泡（微信/QQ 风格左右分列）；
     // code / dual 及 mode 缺失时走下面原有渲染（零变化）。
     final bubbleMode = _chatStyle.forcedBubble;

@@ -140,6 +140,9 @@ class ChatMessage {
   /// stream_journal 恢复出的半成品消息（后端打 interrupted: true），
   /// 气泡渲染「上次生成中断」提示；正常消息缺省为 false。
   final bool interrupted;
+  /// v5 P1-25：消息类型标记（后端 type='summary' = 上下文摘要消息）。
+  /// 空 = 普通消息（既有渲染路径零变化）；'summary' = 摘要卡片。
+  final String type;
   ChatMessage({
     required this.id,
     required this.role,
@@ -155,6 +158,7 @@ class ChatMessage {
     this.branchSnapshots,
     this.parts,
     this.interrupted = false,
+    this.type = '',
   });
 
   /// v1.4.13：仅替换 id 用（done 后对齐服务端消息 id，不重渲染、不吞内容）
@@ -173,6 +177,7 @@ class ChatMessage {
         branchSnapshots: branchSnapshots,
         parts: parts ?? this.parts,
         interrupted: interrupted,
+        type: type,
       );
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
@@ -214,6 +219,8 @@ class ChatMessage {
           .toList(),
       // v1.4.34 审计 R5：后端恢复出的半成品消息带 interrupted: true
       interrupted: json['interrupted'] == true,
+      // v5 P1-25：摘要消息类型标记（空 = 普通消息，既有行为零变化）
+      type: json['type']?.toString() ?? '',
     );
   }
 
@@ -254,6 +261,8 @@ class ChatMessage {
         if (parts != null && parts!.isNotEmpty) 'parts': parts,
         // v1.4.34 审计 R5：中断标记随落库往返保留（编辑/分支归档不丢提示）
         if (interrupted) 'interrupted': true,
+        // v5 P1-25：消息类型随落库往返保留（summary 摘要卡片往返不丢标记）
+        if (type.isNotEmpty) 'type': type,
         if (branchSnapshots != null)
           'branch_snapshots': [
             for (final b in branchSnapshots!)
