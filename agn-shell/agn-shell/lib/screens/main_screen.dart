@@ -58,6 +58,8 @@ import 'orchestration_screen.dart';
 import 'message_favorites_screen.dart';
 // v5 S-6：年度报告页（Operit annualreport 源码级移植，AGN 适配）。
 import 'annual_report_screen.dart';
+// v5 P1-28：Markdown 预览页（rikkahub mark.html 模板移植）。
+import 'markdown_preview_screen.dart';
 import '../services/render_config.dart' show RenderConfig;
 import '../services/subagent_strip.dart';
 import '../widgets/subagent_detail_sheet.dart';
@@ -4359,6 +4361,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       ('favorite', tr('收藏')),
       // v4 需求清单 12-A（第九十二批）：消息朗读（系统 TTS）。
       ('speak', tr('朗读')),
+      // v5 P1-28：WebView Markdown 预览（rikkahub mark.html 移植）。
+      ('preview', tr('Markdown 预览')),
     ];
     showMenu(
       context: context,
@@ -4414,8 +4418,28 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         case 'speak':
           // v4 需求清单 12-A（第九十二批）：消息朗读（系统 TTS）。
           _speakMessage(msg);
+        case 'preview':
+          // v5 P1-28：WebView Markdown 预览（rikkahub mark.html 移植）。
+          Navigator.push(
+              context,
+              MaterialPageRoute(
+                  builder: (_) => MarkdownPreviewScreen(
+                      markdown: _plainTextOf(msg))));
       }
     });
+  }
+
+  /// v5 P1-28：预览取纯文本（parts 有序块取 text 块拼接，兜底 msg.content）。
+  String _plainTextOf(ChatMessage msg) {
+    if (msg.parts == null || msg.parts!.isEmpty) return msg.content;
+    final sb = StringBuffer();
+    for (final p in msg.parts!) {
+      if (p['kind'] == 'text' && p['text'] is String) {
+        sb.writeln(p['text']);
+      }
+    }
+    final t = sb.toString().trim();
+    return t.isEmpty ? msg.content : t;
   }
 
   /// v3 报告 B8（第六十批）：收藏消息（跨会话）。
