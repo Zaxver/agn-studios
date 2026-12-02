@@ -102,6 +102,7 @@ Map<String, dynamic> buildAgnExport({
   required List<Map<String, dynamic>> conversations,
   required List<Map<String, dynamic>> memories,
   required Map<String, dynamic> config,
+  List<Map<String, dynamic>> personas = const [],
   String? nowIso,
 }) {
   final exportedConvs = <Map<String, dynamic>>[];
@@ -120,6 +121,8 @@ Map<String, dynamic> buildAgnExport({
     'exported_at': nowIso ?? DateTime.now().toIso8601String(),
     'conversations': exportedConvs,
     'memories': _deepCopy(memories),
+    // v5 P1-26：角色卡段（此前缺失——设置页有勾选框但导出实体里没有）。
+    'personas': _deepCopy(personas),
     'config': sanitizeConfigForExport(config),
     if (skipped > 0) 'skipped_conversations': skipped,
     // 明示敏感数据边界（恢复端与用户可读）
@@ -135,6 +138,8 @@ class AgnImportResult {
   final int conversationsImported;
   final int conversationsSkipped;
   final int memoriesImported;
+  final int personasImported;
+  final int personasSkipped;
   final bool configMerged;
   const AgnImportResult({
     required this.ok,
@@ -142,6 +147,8 @@ class AgnImportResult {
     this.conversationsImported = 0,
     this.conversationsSkipped = 0,
     this.memoriesImported = 0,
+    this.personasImported = 0,
+    this.personasSkipped = 0,
     this.configMerged = false,
   });
 }
@@ -180,8 +187,10 @@ AgnImportResult importAgnExport(
     required List<Map<String, dynamic>> conversations,
     required List<Map<String, dynamic>> memories,
     required Map<String, dynamic> config,
+    List<Map<String, dynamic>> personas,
   }) commit,
   Iterable<String> existingConversationIds = const [],
+  Iterable<String> existingPersonaIds0 = const [],
 }) {
   final err = validateAgnExport(data);
   if (err != null) return AgnImportResult(ok: false, error: err);
@@ -230,6 +239,31 @@ AgnImportResult importAgnExport(
     }
     memories.add(_deepCopy(rm) as Map<String, dynamic>);
   }
+  // —— 角色卡段（v5 P1-26；旧版导出文件无此段 → 空列表，零回归）——
+  /// 既有角色卡 id 集（按 id 去重——同 id 不重复导入）。
+  final existingPersonaIds = existingPersonaIds0.toSet();
+  final rawPersonas = data['personas'];
+  if (rawPersonas != null && rawPersonas is! List) {
+    return AgnImportResult(ok: false, error: 'personas 应为数组，实际为 ${rawPersonas.runtimeType}');
+  }
+  final personas = <Map<String, dynamic>>[];
+  var personasSkipped = 0;
+  if (rawPersonas is List) {
+    for (var i = 0; i < rawPersonas.length; i++) {
+      final rp = rawPersonas[i];
+      if (rp is! Map) {
+        return AgnImportResult(
+            ok: false, error: 'personas[$i] 应为对象，实际为 ${rp.runtimeType}');
+      }
+      final pid = (rp['id'] ?? '').toString();
+      if (existingPersonaIds.contains(pid)) {
+        personasSkipped++;
+        continue;
+      }
+      existingPersonaIds.add(pid); // 同一文件内重复 id 也按去重处理
+      personas.add(_deepCopy(rp) as Map<String, dynamic>);
+    }
+  }
 
   // —— 配置段：深合并（导入配置只覆盖导出文件中出现的键）——
   final rawConfig = data['config'];
@@ -240,12 +274,14 @@ AgnImportResult importAgnExport(
       rawConfig == null ? <String, dynamic>{} : _deepCopy(rawConfig) as Map<String, dynamic>;
 
   // —— 全部校验通过，一次性提交（事务式：无部分写入）——
-  commit(conversations: convs, memories: memories, config: config);
+  commit(conversations: convs, memories: memories, config: config, personas: personas);
   return AgnImportResult(
     ok: true,
     conversationsImported: convs.length,
     conversationsSkipped: skipped,
     memoriesImported: memories.length,
+    personasImported: personas.length,
+    personasSkipped: personasSkipped,
     configMerged: config.isNotEmpty,
   );
 }

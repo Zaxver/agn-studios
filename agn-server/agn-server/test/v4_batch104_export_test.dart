@@ -106,7 +106,7 @@ void main() {
       final r = importAgnExport(export,
           existingConversationIds:
               store2.conversations.map((c) => c['id'].toString()),
-          commit: ({required conversations, required memories, required config}) {
+          commit: ({required conversations, required memories, required config, personas = const []}) {
         store2.conversations.addAll(conversations);
         store2.memories.addAll(memories);
         mergeConfigInto(store2.config, config);
@@ -161,14 +161,14 @@ void main() {
       final importedIds = <String>[];
       final r1 = importAgnExport(data,
           existingConversationIds: const [],
-          commit: ({required conversations, required memories, required config}) {
+          commit: ({required conversations, required memories, required config, personas = const []}) {
         importedIds.addAll(conversations.map((c) => c['id'].toString()));
       });
       expect(r1.conversationsImported, 2);
       // 第二次导入（c-1 已存在）→ 只导入 c-2
       final r2 = importAgnExport(data,
           existingConversationIds: ['c-1'],
-          commit: ({required conversations, required memories, required config}) {
+          commit: ({required conversations, required memories, required config, personas = const []}) {
         importedIds.addAll(conversations.map((c) => c['id'].toString()));
       });
       expect(r2.conversationsImported, 1);
@@ -186,7 +186,7 @@ void main() {
       };
       var n = 0;
       final r3 = importAgnExport(dup,
-          commit: ({required conversations, required memories, required config}) {
+          commit: ({required conversations, required memories, required config, personas = const []}) {
         n = conversations.length;
       });
       expect(r3.conversationsImported, 1);
@@ -208,7 +208,7 @@ void main() {
       };
       var committed = false;
       final r = importAgnExport(bad,
-          commit: ({required conversations, required memories, required config}) {
+          commit: ({required conversations, required memories, required config, personas = const []}) {
         committed = true;
       });
       expect(r.ok, isFalse);
@@ -218,7 +218,7 @@ void main() {
     test('format/version 非法 → 直接拒绝', () {
       var committed = false;
       final r1 = importAgnExport({'format': 'other', 'version': 1},
-          commit: ({required conversations, required memories, required config}) {
+          commit: ({required conversations, required memories, required config, personas = const []}) {
         committed = true;
       });
       expect(r1.ok, isFalse);
@@ -229,7 +229,7 @@ void main() {
         'conversations': [],
         'memories': [],
       },
-          commit: ({required conversations, required memories, required config}) {
+          commit: ({required conversations, required memories, required config, personas = const []}) {
         committed = true;
       });
       expect(r2.ok, isFalse);

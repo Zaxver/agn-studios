@@ -1739,6 +1739,7 @@ class ApiExtras {
       conversations: store.conversations,
       memories: store.memories,
       config: store.config,
+      personas: store.personas,
     );
     final leaks = findSensitiveLeaks(export);
     if (leaks.isNotEmpty) {
@@ -1764,19 +1765,24 @@ class ApiExtras {
     // 快照（事务回滚用）
     final snapConvs = List<Map<String, dynamic>>.from(store.conversations);
     final snapMemories = List<Map<String, dynamic>>.from(store.memories);
+    final snapPersonas = List<Map<String, dynamic>>.from(store.personas);
     final snapConfig = Map<String, dynamic>.from(store.config);
     final result = importAgnExport(
       body,
       existingConversationIds:
           store.conversations.map((c) => (c['id'] ?? '').toString()),
+      existingPersonaIds0:
+          store.personas.map((p) => (p['id'] ?? '').toString()),
       commit: ({
         required conversations,
         required memories,
         required config,
+        personas = const [],
       }) {
         try {
           store.conversations.addAll(conversations);
           store.memories.addAll(memories);
+          store.personas.addAll(personas);
           if (config.isNotEmpty) {
             mergeConfigInto(store.config, config);
           }
@@ -1789,6 +1795,9 @@ class ApiExtras {
           store.memories
             ..clear()
             ..addAll(snapMemories);
+          store.personas
+            ..clear()
+            ..addAll(snapPersonas);
           store.config
             ..clear()
             ..addAll(snapConfig);
@@ -1805,6 +1814,8 @@ class ApiExtras {
       'conversations_imported': result.conversationsImported,
       'conversations_skipped': result.conversationsSkipped,
       'memories_imported': result.memoriesImported,
+      'personas_imported': result.personasImported,
+      'personas_skipped': result.personasSkipped,
       'config_merged': result.configMerged,
     });
   }
