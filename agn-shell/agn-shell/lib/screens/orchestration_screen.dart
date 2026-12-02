@@ -52,6 +52,12 @@ class _OrchestrationScreenState extends State<OrchestrationScreen> {
   String _diffResult = '';
   String _diffErr = '';
 
+  // —— v5 审计 P2-3：子代理会话管理 ——
+  /// 会话树：parentConvId → 子会话节点列表（GET /api/agents/children）。
+  Map<String, List<Map<String, dynamic>>> _saChildren = {};
+  String _saErr = '';
+  bool _saBusy = false;
+
   @override
   void initState() {
     super.initState();
@@ -84,6 +90,31 @@ class _OrchestrationScreenState extends State<OrchestrationScreen> {
       return const JsonEncoder.withIndent('  ').convert(v);
     } catch (_) {
       return v.toString();
+    }
+  }
+
+  /// v5 审计 P2-3：加载子代理会话树——全部会话做 parent，逐会话拉子项，
+  /// 聚合成树（树形展示；无子会话的会话不出现在结果中）。
+  Future<void> _loadSubAgentTrees() async {
+    setState(() => _saBusy = true);
+    try {
+      final convs = await widget.api.getConversations();
+      final tree = <String, List<Map<String, dynamic>>>{};
+      for (final c in convs) {
+        if (c.isSubAgentConv) continue; // 子会话自身不做 parent
+        final children = await widget.api.agentChildren(c.id);
+        if (children.isNotEmpty) tree[c.id] = children;
+      }
+      if (!mounted) return;
+      setState(() {
+        _saChildren = tree;
+        _saErr = '';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _saErr = e.toString());
+    } finally {
+      if (mounted) setState(() => _saBusy = false);
     }
   }
 
@@ -611,7 +642,7 @@ class _OrchestrationScreenState extends State<OrchestrationScreen> {
 
   @override
   Widget build(BuildContext context) => DefaultTabController(
-        length: 4,
+        length: 5,
         child: Scaffold(
           appBar: AppBar(
             title: Text(os('会话编排与创作'),
@@ -623,6 +654,8 @@ class _OrchestrationScreenState extends State<OrchestrationScreen> {
                 Tab(key: const Key('orchestration_tab_group'), text: os('多角色群聊')),
                 Tab(key: const Key('orchestration_tab_card'), text: os('角色卡')),
                 Tab(key: const Key('orchestration_tab_diff'), text: os('代码 Diff')),
+                // v5 审计 P2-3：子代理会话管理 tab。
+                Tab(key: const Key('orchestration_tab_subagents'), text: os('子代理会话')),
               ],
             ),
           ),
@@ -631,7 +664,77 @@ class _OrchestrationScreenState extends State<OrchestrationScreen> {
             _groupTab(),
             _cardTab(),
             _diffTab(),
+            _saTab(),
           ]),
         ),
+      );
+
+  /// v5 审计 P2-3：子代理会话管理 tab——子会话树总览（父会话 → 子代理
+  /// 运行节点：agent_id/状态/轮次/时长），刷新拉 /api/agents/children。
+  Widget _saTab() => ListView(
+        padding: const EdgeInsets.all(14),
+        children: <Widget>[
+          Row(children: <Widget>[
+            Text('${os('子代理数')}：${_saChildren.values.map((v) => v.length).fold(0, (a, b) => a + b)}',
+                style: const TextStyle(fontSize: 12.5)),
+            const Spacer(),
+            TextButton(
+              onPressed: _saBusy ? null : _loadSubAgentTrees,
+              child: Text(_saBusy ? os('加载中…') : os('刷新')),
+            ),
+          ]),
+          if (_saErr.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(_saErr,
+                  style: const TextStyle(color: Colors.red, fontSize: 11.5)),
+            ),
+          if (_saChildren.isEmpty && _saErr.isEmpty && !_saBusy)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 24),
+              child: Center(
+                  child: Text(os('暂无子代理会话'),
+                      style: TextStyle(color: Colors.grey[600], fontSize: 13))),
+            ),
+          for (final entry in _saChildren.entries) ...<Widget>[
+            Padding(
+              padding: const EdgeInsets.only(top: 10, bottom: 4),
+              child: Text('${os('父会话')}：${entry.key}',
+                  style: const TextStyle(
+                      fontSize: 12, fontWeight: FontWeight.w600)),
+            ),
+            for (final node in entry.value)
+              Padding(
+                padding: const EdgeInsets.only(left: 14, bottom: 3),
+                child: Row(children: <Widget>[
+                  Icon(
+                    switch (node['status']) {
+                      'done' => Icons.check_circle_outline,
+                      'failed' => Icons.cancel_outlined,
+                      _ => Icons.hourglass_top,
+                    },
+                    size: 14,
+                    color: switch (node['status']) {
+                      'done' => Colors.green,
+                      'failed' => Colors.red,
+                      _ => Colors.orange,
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '${node['agent_id']} · ${node['title']} · '
+                      '${os('轮次')}${node['rounds'] ?? '-'} · '
+                      '${os('时长')}${node['elapsed_ms'] ?? '-'}ms · '
+                      'd${node['depth'] ?? 0}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                  ),
+                ]),
+              ),
+          ],
+        ],
       );
 }

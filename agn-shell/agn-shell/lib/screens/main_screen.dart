@@ -149,6 +149,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   /// 已缓存的 /api/agents 注册表（详情页角色/工具列表用；生成开始时拉）。
   List<Map<String, dynamic>> _agentSpecs = [];
 
+  /// v5 审计 P2-2：条区保留窗口截止时间（done/error 收尾后 +4s）。
+  /// 非空 = 条区在保留窗口内（生成结束后短暂可见，用户看清子代理
+  /// 成败再淡出）。新一轮生成开始即清空。
+  DateTime? _subAgentStripHoldUntil;
+  Timer? _subAgentStripHoldTimer;
+
   /// v4 审计批（第 97 批）：生成中判定（与内联提示条同口径——
   /// _genStatus 非 error/idle 即视为生成中，含 connecting/searching）。
   bool get _generatingOrStreaming {
@@ -1367,14 +1373,15 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           _streamParts.add({'kind': 'tool', 'call': tc});
           // v4 审计批（第 97 批）：子代理委派工具 → 条区卡片（running）。
           // 与工具卡同源同事件，无轮询误差。
-          final sar = subAgentRunFromToolCall(
+          // v5 审计 P1-1：delegate_parallel 按 tasks 展开每任务一卡。
+          final sars = subAgentRunsFromToolCall(
             tc.id,
             tc.name,
             data['arguments'],
             nowMs: DateTime.now().millisecondsSinceEpoch,
           );
-          if (sar != null) {
-            _subAgentRuns.add(sar);
+          if (sars.isNotEmpty) {
+            _subAgentRuns.addAll(sars);
             _subAgentRunsConvId ??= _currentConvId;
           }
         });
@@ -1410,15 +1417,17 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             );
           }
           // v4 审计批（第 97 批）：子代理委派工具收尾 → done ✓ / failed ✗。
+          // v5 审计 P1-1：parallel N 卡由单条 tool_result 统一收尾（前缀
+          // 匹配 callId#i；逐项输出按「[i] …」行解析分发）。
           final saOut = (data['output'] ?? '').toString();
-          final settled = settleSubAgentRun(
+          final settledAll = settleSubAgentRuns(
             _subAgentRuns,
             (id ?? '').toString(),
             success: data['success'] == true,
             output: saOut,
             nowMs: DateTime.now().millisecondsSinceEpoch,
           );
-          if (settled != null) {
+          for (final settled in settledAll) {
             final si = _subAgentRuns.indexWhere((r) => r.id == settled.id);
             if (si >= 0) _subAgentRuns[si] = settled;
           }
@@ -1635,6 +1644,20 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               _subAgentRuns
                 ..clear()
                 ..addAll(settled);
+            }
+            // v5 审计 P2-2：done 后条区保留 4 秒（生成态已结束，保留
+            // 窗口内条区仍可见），到点淡出。
+            if (_subAgentRuns.isNotEmpty) {
+              _subAgentStripHoldUntil =
+                  DateTime.now().add(const Duration(seconds: 4));
+              _subAgentStripHoldTimer?.cancel();
+              _subAgentStripHoldTimer = Timer(const Duration(seconds: 4), () {
+                if (!mounted) return;
+                if (DateTime.now().isAfter(_subAgentStripHoldUntil ??
+                    DateTime.now())) {
+                  setState(() => _subAgentStripHoldUntil = null);
+                }
+              });
             }
             if (targetConvId != null && targetConvId.isNotEmpty) {
               _currentConvId ??= targetConvId;
@@ -2056,7 +2079,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       _streamParts.clear(); // v1.4.12：新回复的时序块从零开始
       // v4 审计批（第 97 批）：新一轮生成——清上一轮子代理条记录（侧栏子会话
       // 树已消费完上一轮），拉注册表供详情页展示角色/工具。
+      // v5 审计 P2-2：上一轮若仍在保留窗口内，新一轮开始即清（新一轮
+      // 生成态会重新显示条区，保留窗口只服务「收尾后可看清」场景）。
       _subAgentRuns.clear();
+      _subAgentStripHoldUntil = null;
       _subAgentRunsConvId = _currentConvId;
       _loadAgentSpecs();
     });
@@ -2326,9 +2352,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 // v4 目标系统（第 94 批）：目标卡片（聊天框上方置顶；无目标不占位，
             // 与该区域其他批插入点的排序由主会话验收合并时统一处理）。
             _buildGoalCard(),
-            // v4 审计批（第 97 批）：子代理条（生成期间的 delegate 工具卡片，
-            // 生成中且无子代理时条区不显示、不占位）。
-            if (_generatingOrStreaming && _subAgentRuns.isNotEmpty)
+            // v4 审计批（第 97 批）：子代理条（生成期间的 delegate 工具卡片）。
+            // v5 审计 P2-2：生成结束不再立即消失——保留 4 秒窗口（条区显示
+            // 条件 = 生成中 || 保留窗口内），用户能看清每个子代理的成败。
+            if ((_generatingOrStreaming || _subAgentStripHoldUntil != null) &&
+                _subAgentRuns.isNotEmpty)
               _buildSubAgentStrip(),
             _buildChatInput(),
           ],
@@ -6541,9 +6569,44 @@ for (final p in widget.api.personas)
                   itemCount: ordered.length,
                   itemBuilder: (ctx, i) {
                     final c = ordered[i];
-final childRuns = c.id == _subAgentRunsConvId
-                          ? sortSubAgentRuns(_subAgentRuns)
-                          : const <SubAgentRun>[];
+// v4 审计批（第 97 批）：内存运行记录（当前生成中的实时态）。
+                    final memRuns = c.id == _subAgentRunsConvId
+                        ? sortSubAgentRuns(_subAgentRuns)
+                        : const <SubAgentRun>[];
+                    // v5 审计 P0-2：落库子会话树（历史委派记录——重启后
+                    // 仍在；parent=当前会话 + meta.sub_agent 判定）。与内存
+                    // 运行中记录合并：内存记录 id（callId/callId#i）与子会话
+                    // id（sub-…）天然不撞，双源并集 = 运行中实时 + 历史。
+                    final subConvs = _conversations
+                        .where((sc) =>
+                            sc.parent == c.id && sc.isSubAgentConv)
+                        .toList()
+                      ..sort((a, b) =>
+                          ConvMetaUi.timeKey({'createdAt': a.createdAt})
+                              .compareTo(
+                                  ConvMetaUi.timeKey({'createdAt': b.createdAt})));
+                    final childRuns = <SubAgentRun>[
+                      ...memRuns,
+                      for (final sc in subConvs)
+                        SubAgentRun(
+                          id: sc.id,
+                          agentId: (sc.subAgentMeta?['agent_id'] ?? '')
+                              .toString(),
+                          task: sc.title,
+                          status: switch (
+                              (sc.subAgentMeta?['status'] ?? 'running')
+                                  .toString()) {
+                            'done' => SubAgentRunStatus.done,
+                            'failed' => SubAgentRunStatus.failed,
+                            _ => SubAgentRunStatus.running,
+                          },
+                          output: sc.messages.isNotEmpty
+                              ? sc.messages.last.content
+                              : '',
+                          startedAtMs: ConvMetaUi.timeKey(
+                              {'createdAt': sc.createdAt}),
+                        ),
+                    ];
                     final isActive = c.id == _currentConvId;
                     final isNew = widget.api.isNewConversation(c);
                     final pinned = _pinnedIds.contains(c.id);

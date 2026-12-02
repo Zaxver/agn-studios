@@ -68,45 +68,70 @@ bool isSubAgentDelegateTool(String name) =>
 /// [arguments] 为工具参数（delegate_agent: task/agent_id/context；
 /// delegate_parallel: tasks 数组）。无法提取出任何任务文本时返回 null
 /// （异常输入如实拒绝，不伪造空卡片）。
+///
+/// v5 审计 P1-1：delegate_parallel 按 tasks 数组**每任务一卡**展开
+/// （此前 tasks 拼接成单卡摘要「A；B；C」，N 个子代理的并行执行在条区
+/// 只见一张卡，单个子代理成败不可见）。返回 List：parallel 返回 N 条
+/// （id=callId#i），单委派返回 1 条（id=callId，兼容旧语义）。
+List<SubAgentRun> subAgentRunsFromToolCall(
+  String callId,
+  String toolName,
+  dynamic arguments, {
+  required int nowMs,
+}) {
+  if (!isSubAgentDelegateTool(toolName)) return const [];
+  String task = '';
+  String agentId = '';
+  final out = <SubAgentRun>[];
+  if (arguments is Map) {
+    if (toolName == 'delegate_parallel') {
+      // 并行委派：tasks 数组逐项一卡（[{agent_id?, task}, ...]）。
+      final tasks = arguments['tasks'];
+      if (tasks is List) {
+        for (var i = 0; i < tasks.length; i++) {
+          final t = tasks[i];
+          if (t is! Map) continue;
+          final tid = (t['agent_id'] ?? t['agentId'] ?? '').toString();
+          final ttask = (t['task'] ?? t['prompt'] ?? '').toString();
+          if (ttask.trim().isEmpty) continue;
+          out.add(SubAgentRun(
+            id: '$callId#$i',
+            agentId: tid,
+            task: ttask,
+            status: SubAgentRunStatus.running,
+            startedAtMs: nowMs,
+          ));
+        }
+      }
+      return out;
+    }
+    task = (arguments['task'] ?? arguments['prompt'] ?? '').toString();
+    agentId = (arguments['agent_id'] ?? arguments['agentId'] ?? '')
+        .toString();
+  }
+  if (task.trim().isEmpty) return const [];
+  out.add(SubAgentRun(
+    id: callId,
+    agentId: agentId,
+    task: task,
+    status: SubAgentRunStatus.running,
+    startedAtMs: nowMs,
+  ));
+  return out;
+}
+
+/// 旧签名兼容入口（单委派语义；delegate_parallel 请用
+/// [subAgentRunsFromToolCall] 取 N 卡）。
 SubAgentRun? subAgentRunFromToolCall(
   String callId,
   String toolName,
   dynamic arguments, {
   required int nowMs,
 }) {
-  if (!isSubAgentDelegateTool(toolName)) return null;
-  String task = '';
-  String agentId = '';
-  if (arguments is Map) {
-    if (toolName == 'delegate_parallel') {
-      // 并行委派：tasks 数组逐项拼接摘要（[{agent_id?, task}, ...]）。
-      final tasks = arguments['tasks'];
-      if (tasks is List) {
-        final parts = <String>[];
-        for (final t in tasks) {
-          if (t is Map) {
-            final tid = (t['agent_id'] ?? t['agentId'] ?? '').toString();
-            final ttask = (t['task'] ?? t['prompt'] ?? '').toString();
-            if (ttask.isEmpty) continue;
-            parts.add(tid.isEmpty ? ttask : '$tid: $ttask');
-          }
-        }
-        task = parts.join('；');
-      }
-    } else {
-      task = (arguments['task'] ?? arguments['prompt'] ?? '').toString();
-      agentId = (arguments['agent_id'] ?? arguments['agentId'] ?? '')
-          .toString();
-    }
-  }
-  if (task.trim().isEmpty) return null;
-  return SubAgentRun(
-    id: callId,
-    agentId: agentId,
-    task: task,
-    status: SubAgentRunStatus.running,
-    startedAtMs: nowMs,
-  );
+  final runs = subAgentRunsFromToolCall(callId, toolName, arguments,
+      nowMs: nowMs);
+  // 单委派（或旧调用点）返回首条；parallel N 卡场景由调用方改用 List 版。
+  return runs.isNotEmpty && runs.first.id == callId ? runs.first : null;
 }
 
 /// 用 tool_result 事件收尾运行记录。
@@ -115,6 +140,61 @@ SubAgentRun? subAgentRunFromToolCall(
 /// （成功「子 Agent X 完成任务…」/ 失败「错误：…」），不是 JSON——
 /// 因此 [output] 原样保存，失败判定优先看 [success]，其次看文本
 /// 是否以「错误：」开头（后端 runV1428Tool 的失败约定）。
+///
+/// v5 审计 P1-1：delegate_parallel 的 N 卡（id=callId#i）由单条
+/// tool_result（id=callId）统一收尾——返回**全部**前缀匹配的已收尾记录
+/// （此前单条语义只能收第一张卡，其余 N-1 张永久 spinner）。整体输出
+/// 按行解析「[i] agentId: 文本」逐项分发（后端 delegateParallel
+/// summaryBuf 逐项格式）；无法逐项解析时整体成功/失败同标全部。
+List<SubAgentRun> settleSubAgentRuns(
+  List<SubAgentRun> runs,
+  String callId, {
+  required bool success,
+  required String output,
+  required int nowMs,
+}) {
+  // 精确匹配（单委派）优先；无精确匹配再前缀展开（parallel N 卡）。
+  final exact = runs.where((r) => r.id == callId).toList();
+  var targets = exact;
+  if (exact.isEmpty) {
+    final prefix = '$callId#';
+    targets = runs.where((r) => r.id.startsWith(prefix)).toList();
+    if (targets.isEmpty) return const [];
+  }
+  final overallOk = success && !output.trimLeft().startsWith('错误：');
+  // 逐项解析「[i] agentId: 文本」行（后端 parallel summaryBuf 格式）。
+  final perIndex = <int, bool>{};
+  final perIndexText = <int, String>{};
+  for (final line in output.split('\n')) {
+    final m = RegExp(r'^\[(\d+)\]\s*(.+)$').firstMatch(line.trim());
+    if (m == null) continue;
+    final idx = int.tryParse(m.group(1)!);
+    if (idx == null) continue;
+    final rest = m.group(2)!;
+    perIndexText[idx] = rest;
+    perIndex[idx] = !rest.trimLeft().startsWith('错误：');
+  }
+  final out = <SubAgentRun>[];
+  for (final r in targets) {
+    final i = r.id.startsWith('$callId#')
+        ? (int.tryParse(r.id.substring(callId.length + 1)) ?? -1)
+        : -1;
+    final itemOk = i >= 0 && perIndex.containsKey(i)
+        ? (perIndex[i] == true && (overallOk || true))
+        : overallOk;
+    final itemText = i >= 0 && perIndexText.containsKey(i)
+        ? perIndexText[i]!
+        : output;
+    out.add(r.copyWith(
+      status: itemOk ? SubAgentRunStatus.done : SubAgentRunStatus.failed,
+      output: itemText,
+      endedAtMs: nowMs,
+    ));
+  }
+  return out;
+}
+
+/// 旧签名兼容入口（单委派语义；parallel N 卡请用 [settleSubAgentRuns]）。
 SubAgentRun? settleSubAgentRun(
   List<SubAgentRun> runs,
   String callId, {
@@ -122,15 +202,11 @@ SubAgentRun? settleSubAgentRun(
   required String output,
   required int nowMs,
 }) {
-  final i = runs.indexWhere((r) => r.id == callId);
-  if (i < 0) return null; // 非子代理工具的结果（或已清空）→ 如实忽略
-  final r = runs[i];
-  final ok = success && !output.trimLeft().startsWith('错误：');
-  return r.copyWith(
-    status: ok ? SubAgentRunStatus.done : SubAgentRunStatus.failed,
-    output: output,
-    endedAtMs: nowMs,
-  );
+  final settled = settleSubAgentRuns(runs, callId,
+      success: success, output: output, nowMs: nowMs);
+  return settled.isNotEmpty && settled.first.id == callId
+      ? settled.first
+      : null;
 }
 
 /// v5 审计 P0-3：done 事件对账收尾——断线/切会话时 tool_result 被

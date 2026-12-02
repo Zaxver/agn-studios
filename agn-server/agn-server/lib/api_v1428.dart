@@ -51,6 +51,10 @@ import 'models_dev_catalog.dart'
 import 'store.dart' show Store;
 import 'sub_agent.dart'
     show SubAgentSpec, a2aAgentCard, parseSubAgentSpec;
+// v5 审计 P0-1 / P0-2：子会话树派生（主会话 → 子会话节点，从会话列表
+// 派生而非内存态；侧栏树数据源）。
+import 'sub_agent_session.dart'
+    show subAgentChildIds, subAgentNodeOf;
 import 'tool_pkg.dart'
     show
         ToolPkgManifest,
@@ -89,6 +93,9 @@ class ApiV1428 {
     root.post('/api/agents/delegate', _delegateAgent);
     // v1.4.34 审计 R1：多-Key 并行委派——tasks 数组 → 各持专属 Key 并行执行。
     root.post('/api/agents/delegate-parallel', _delegateParallel);
+    // v5 审计 P0-1 / P0-2：子会话树查询——主会话 id → 子会话节点列表
+    //（侧栏树从会话列表派生，替代内存级 _subAgentRuns 生命周期）。
+    root.get('/api/agents/children', _agentChildren);
     // —— 记忆图谱（P2-13）——
     root.get('/api/memory/graph', _getGraph);
     root.post('/api/memory/graph', _setGraph);
@@ -518,7 +525,6 @@ class ApiV1428 {
     );
     return _json(r, r['ok'] == true ? 200 : 422);
   }
-
   /// v1.4.34 审计 R1：POST /api/agents/delegate-parallel —— 多-Key 并行委派。
   ///
   /// body: {tasks: [{agent_id?, task, context?}, ...], depth?, chain?, maxDepth?}
@@ -553,6 +559,32 @@ class ApiV1428 {
       maxDepth: int.tryParse(body['maxDepth'].toString()) ?? 3,
     );
     return _json(r, r['ok'] == true ? 200 : 422);
+  }
+
+  /// v5 审计 P0-1 / P0-2：GET /api/agents/children?parent=<主会话id>
+  /// —— 子会话树查询（侧栏树从会话列表派生）。节点字段见
+  /// subAgentNodeOf：{id, title, agent_id, status, rounds, elapsed_ms, depth}。
+  Response _agentChildren(Request req) {
+    final parent = (req.url.queryParameters['parent'] ?? '').trim();
+    if (parent.isEmpty) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': 'parent is required（主会话 id）',
+      }, 400);
+    }
+    final ids = subAgentChildIds(store.conversations, parent);
+    final nodes = <Map<String, dynamic>>[];
+    for (final id in ids) {
+      final conv = store.convById(id);
+      if (conv == null) continue;
+      nodes.add(subAgentNodeOf(conv));
+    }
+    return _json(<String, dynamic>{
+      'ok': true,
+      'parent': parent,
+      'children': nodes,
+      'total': nodes.length,
+    });
   }
 
   // ---------------- 记忆图谱（P2-13）----------------

@@ -73,7 +73,10 @@ class ConvMetaUi {
 
   /// 侧栏判定：归档会话不在默认列表显示（group='归档' 或 meta.archived）。
   static bool hiddenInDrawer(Map<String, dynamic> conv) =>
-      groupOf(conv) == '归档' || isArchived(conv);
+      groupOf(conv) == '归档' || isArchived(conv) ||
+      // v5 审计 P0-2：子代理子会话（group='子代理'）从抽屉平铺列表隐藏——
+      // 子会话以「主会话下的子项树」展示（侧栏派生层），平铺双显会混乱。
+      groupOf(conv) == '子代理';
 
   /// 服务端时间戳（store._now()：'yyyy-MM-dd HH:mm'，字典序 = 时间序）
   /// 或 ISO 字符串 → 可比较毫秒。解析失败返回 0（稳定排序保底）。

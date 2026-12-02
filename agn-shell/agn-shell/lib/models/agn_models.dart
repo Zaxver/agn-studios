@@ -35,6 +35,11 @@ class Conversation {
   /// v4 需求清单六章（第一百批）：会话模式 'chat'/'code'/'dual'，
   /// 缺省 'code'（与服务端 meta.mode 默认一致）。发起会话后不可更改。
   final String mode;
+  /// v5 审计 P0-1/P0-2：父会话 id（子代理子会话专用；普通会话为空串）。
+  final String parent;
+  /// v5 审计 P0-1/P0-2：子代理 meta（meta.sub_agent：agent_id/status/
+  /// rounds/elapsed_ms/depth；普通会话为 null——非子会话判定依据）。
+  final Map<String, dynamic>? subAgentMeta;
   Conversation({
     required this.id,
     required this.title,
@@ -47,7 +52,12 @@ class Conversation {
     this.favorite = false,
     this.locked = false,
     this.mode = kDefaultConvMode,
+    this.parent = '',
+    this.subAgentMeta,
   });
+  /// v5 审计 P0-2：是否为子代理子会话（group='子代理' 或 meta.sub_agent）。
+  bool get isSubAgentConv =>
+      group == '子代理' || subAgentMeta != null;
 
   /// 归档会话：副本 + 新 group（group 为 final，归档时整体替换）
   /// v4 第 96 批：copyWith 追加元数据可选参（收藏/锁定/文件夹切换用，
@@ -77,6 +87,10 @@ class Conversation {
     if (metaJson is Map && metaJson['mode'] != null) {
       rawMode = metaJson['mode'];
     }
+    // v5 审计 P0-1/P0-2：子代理子会话字段（parent + meta.sub_agent）。
+    final saMeta = (metaJson is Map && metaJson['sub_agent'] is Map)
+        ? Map<String, dynamic>.from(metaJson['sub_agent'] as Map)
+        : null;
     return Conversation(
       id: json['id'] ?? '',
       title: json['title'] ?? 'New Chat',
@@ -89,6 +103,9 @@ class Conversation {
       updatedAt: json['updated_at'] ?? json['updatedAt'] ?? '',
       workspace: json['workspace'],
       mode: normalizeConvMode(rawMode) ?? kDefaultConvMode,
+      // v5 审计 P0-1/P0-2：子代理子会话字段。
+      parent: (json['parent'] ?? '').toString(),
+      subAgentMeta: saMeta,
     );
   }
 }

@@ -294,6 +294,20 @@ class AgnApi {
     return await _http('GET', '/api/agents') as Map<String, dynamic>;
   }
 
+  /// v5 审计 P0-2/P2-3：GET /api/agents/children?parent=<主会话id> ——
+  /// 主会话的子代理子会话树（id/title/agent_id/status/rounds/elapsed_ms/depth）。
+  Future<List<Map<String, dynamic>>> agentChildren(String parent) async {
+    _ensure();
+    final d = await _http('GET',
+            '/api/agents/children?parent=${Uri.encodeQueryComponent(parent)}')
+        as Map<String, dynamic>;
+    final raw = (d['children'] as List?) ?? const [];
+    return [
+      for (final c in raw)
+        if (c is Map) Map<String, dynamic>.from(c),
+    ];
+  }
+
   Future<Map<String, dynamic>> saveSubAgent(Map<String, dynamic> body) async {
     _ensure();
     return await _http('POST', '/api/agents', body) as Map<String, dynamic>;
@@ -664,6 +678,11 @@ class AgnApi {
       locked: pickBool('locked'),
 // v4 第一百批：mode 归一（meta 优先、顶层兼容、非法/缺失 → code）。
       mode: normalizeConvMode(pickStr('mode')) ?? kDefaultConvMode,
+      // v5 审计 P0-1/P0-2：子代理子会话字段（parent + meta.sub_agent）。
+      parent: (j['parent'] ?? '').toString(),
+      subAgentMeta: meta is Map && meta['sub_agent'] is Map
+          ? Map<String, dynamic>.from(meta['sub_agent'] as Map)
+          : null,
       messages: ((j['messages'] as List?) ?? [])
             .map((m) => ChatMessage.fromJson({
                   'id': m['id'],

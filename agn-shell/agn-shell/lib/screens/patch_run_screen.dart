@@ -34,6 +34,7 @@ class PatchRunScreen extends StatefulWidget {
     required this.stepNames,
     this.autoStart = true,
     this.onRun,
+    this.onPollEvents,
   });
 
   /// patch 状态（来自 GET /api/patches/state）。
@@ -47,6 +48,12 @@ class PatchRunScreen extends StatefulWidget {
 
   /// 真实执行钩子（POST /api/patches/run）。缺省时按状态静默推进（测试用）。
   final Future<void> Function()? onRun;
+
+  /// v5 审计 P1-15：执行事件轮询钩子（GET /api/patches/events?since=<seq>）。
+  /// 传入后执行进度由事件驱动逐步推进（替代「整体等待后跳 100%」）；
+  /// 缺省走旧路径（onRun 整体等待）。事件 Map：phase/step_index/step_name/
+  /// progress/total_progress/resumed/seq。
+  final Future<Map<String, dynamic>?> Function(int since)? onPollEvents;
 
   @override
   State<PatchRunScreen> createState() => _PatchRunScreenState();
@@ -66,6 +73,9 @@ class _PatchRunScreenState extends State<PatchRunScreen>
   late bool _resuming;
   /// 是否已进入完成动画。
   bool _done = false;
+
+  /// v5 P1-15：事件轮询停止标志（onRun 返回/异常即停）。
+  bool _stopPolling = false;
 
   late final AnimationController _banner = AnimationController(
     vsync: this,
@@ -100,25 +110,30 @@ class _PatchRunScreenState extends State<PatchRunScreen>
 
   /// 驱动进度：有真实钩子走钩子，否则按步骤名静默推进。
   Future<void> _startRun() async {
-    // 有 onRun：交给后端执行（后端按断点续跑推进状态文件），执行完再拉
-    // 最新状态展示。为让用户看到双进度条，这里播一个「步进」视觉推进，
-    // 与后端执行并行；后端返回即视为最终态（不伪造步骤数）。
+    // v5 审计 P1-15：事件驱动路径——onRun 与事件轮询并行：onRun 走 REST
+    // 执行，轮询 since=0 起逐事件推进双进度条（替代「整体等待后跳 100%」
+    // 的跳变）。onRun 返回后停轮询，以 done 事件为准收尾。
     if (widget.onRun != null) {
+      final poller = _pollEventsUntilDone();
       try {
         await widget.onRun!.call();
       } catch (_) {
         // 执行异常：保留当前进度，不谎报完成
         if (mounted) setState(() => _stepName = tr('执行出错'));
         return;
+      } finally {
+        _stopPolling = true;
       }
       if (!mounted) return;
-      // 后端执行完成 → 视觉推到 100%
+      // 后端执行完成 → 以最后事件为准（无事件轮询时视觉推到 100%）
       setState(() {
         _stepIndex = widget.totalSteps;
         _totalProgress = 1;
         _stepProgress = 1;
       });
       await _playFinish();
+      // 事件轮询协程自然退出（_stopPolling 标志）。
+      await poller;
       return;
     }
     // 无钩子（测试/离线）：逐步推进动画，便于验证 UI 契约。
@@ -141,6 +156,65 @@ class _PatchRunScreenState extends State<PatchRunScreen>
       await Future<void>.delayed(const Duration(milliseconds: 120));
     }
     await _playFinish();
+  }
+
+  /// v5 P1-15：事件轮询协程——轮询 GET /api/patches/events?since=<seq>，
+  /// 逐事件推进双进度条。onRun 返回后由 [_stopPolling] 停止；[onPollEvents]
+  /// 为 null 时为 no-op 协程（兼容旧路径）。事件窗口截断（since 落后太多）
+  /// 时以 next_seq 重置（进度条已由最后事件推到头，不重放历史）。
+  Future<void> _pollEventsUntilDone() async {
+    if (widget.onPollEvents == null) return;
+    var since = 0;
+    while (!_stopPolling) {
+      try {
+        final d = await widget.onPollEvents!(since);
+        if (d == null) break;
+        final events = (d['events'] as List?) ?? const [];
+        final nextSeq = (d['next_seq'] is int) ? d['next_seq'] as int : since;
+        for (final e in events) {
+          if (e is! Map) continue;
+          if (!mounted) return;
+          _applyEvent(Map<String, dynamic>.from(e));
+        }
+        if (events.isEmpty && nextSeq <= since) {
+          // 无新事件且无进展：稍候再查（后端尚未开始 run 也可能如此）。
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          continue;
+        }
+        since = nextSeq;
+        if (mounted && _done) return; // done 事件已处理即收
+        // 有新事件但未 done：稍候（避免空转轮询 busy-loop；事件驱动
+        // 的推进粒度由后端事件节奏决定，200ms 轮询间隔足够）。
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      } catch (_) {
+        // 轮询异常：如实停止视觉推进（保留当前进度），不打断 onRun。
+        return;
+      }
+    }
+  }
+
+  /// 应用单个事件到双进度条（换算走 patch_ui 纯函数 applyPatchEvent，
+  /// 本方法只做 setState 落地）。
+  void _applyEvent(Map<String, dynamic> e) {
+    final v = applyPatchEvent(
+      PatchProgressView(
+        stepIndex: _stepIndex,
+        stepName: _stepName,
+        totalProgress: _totalProgress,
+        stepProgress: _stepProgress,
+        resuming: _resuming,
+        done: _done,
+      ),
+      PatchRunEvent.fromMap(e),
+    );
+    setState(() {
+      _stepIndex = v.stepIndex;
+      _stepName = v.stepName;
+      _totalProgress = v.totalProgress;
+      _stepProgress = v.stepProgress;
+      _resuming = v.resuming;
+      // done 事件只推进度视图；完成横幅仍由 _playFinish 统一触发。
+    });
   }
 
   /// 完成：推入红底白字横幅 → 停留 3 秒 → 回调进入主界面。

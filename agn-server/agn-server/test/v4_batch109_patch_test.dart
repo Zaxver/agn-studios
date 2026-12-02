@@ -344,7 +344,8 @@ void main() {
     test('activate 后 resumeIfPending 会执行（下次启动进入 patch 模式）',
         () async {
       await engine.importZip(buildPatchZip(validManifest(steps: 2)));
-      await engine.activate('demo-patch');
+      // v5 P1-17：服务端确认闸——引擎 activate 必须显式 confirm=true。
+      await engine.activate('demo-patch', confirm: true);
       expect(engine.readState()!.status, 'pending');
       expect(engine.isActivated('demo-patch'), isTrue);
       final e2 = PatchEngine(store);
@@ -420,12 +421,19 @@ void main() {
 
     test('activate 不存在的包 → 明确异常', () async {
       await expectLater(
-          engine.activate('ghost'), throwsA(isA<PatchEngineException>()));
+          engine.activate('ghost', confirm: true),
+          throwsA(isA<PatchEngineException>().having(
+              (e) => e.message, 'message', contains('包不存在'))));
+      // v5 P1-17：缺 confirm → 确认闸先行拒绝（优先于包存在性检查）。
+      await expectLater(
+          engine.activate('demo-patch'),
+          throwsA(isA<PatchEngineException>().having(
+              (e) => e.message, 'message', contains('确认'))));
     });
 
     test('delete 移除包文件 + 未完成状态置 aborted（不再续跑）', () async {
       await engine.importZip(buildPatchZip(validManifest(steps: 3)));
-      await engine.activate('demo-patch');
+      await engine.activate('demo-patch', confirm: true);
       await engine.delete('demo-patch');
       expect(engine.list(), isEmpty);
       expect(File('${tmp.path}/patches/demo-patch.zip').existsSync(), isFalse);
@@ -537,7 +545,9 @@ void main() {
       expect((ls['patches'] as List).length, 1);
       expect(((ls['patches'] as List).first as Map)['name'], '演示补丁');
       // activate
-      final act = await call('POST', '/api/patches/demo-patch/activate');
+      // v5 P1-17：激活需 body confirm=true（服务端确认闸）。
+      final act =
+          await call('POST', '/api/patches/demo-patch/activate', {'confirm': true});
       expect(act['ok'], isTrue);
       expect(act['activated'], isTrue);
       // list 带 state（激活态可查）
@@ -575,8 +585,15 @@ void main() {
     });
 
     test('R1: 404 激活不存在的包 / 404 执行不存在的包 / 400 缺 id', () async {
+      // v5 P1-17：确认闸优先——缺 confirm（即使包也不存在）→ 403。
       expect(
           (await callResp('POST', '/api/patches/ghost/activate')).statusCode,
+          403);
+      // 带 confirm 但包不存在 → 404（包存在性检查）。
+      expect(
+          (await callResp('POST', '/api/patches/ghost/activate',
+                  {'confirm': true}))
+              .statusCode,
           404);
       expect(
           (await callResp('POST', '/api/patches/run', {'id': 'ghost'}))

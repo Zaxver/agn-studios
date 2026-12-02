@@ -194,6 +194,13 @@ class ApiExtras {
     root.delete('/api/patches/<id>', _deletePatch);
     root.get('/api/patches/state', _getPatchState);
     root.post('/api/patches/run', _runPatch);
+    // v5 审计 P1-16：执行事件流轮询端点——引擎 onEvent 收集进内存事件
+    // 环（容量截断防泄漏），前端 PatchRunScreen 轮询 since=<seq> 增量
+    // 拉取，逐步推进双进度条（替代此前「整体等待后跳 100%」跳变）。
+    root.get('/api/patches/events', _listPatchEvents);
+    // v5 审计 P2-30：回滚 REST 端点——按 undo 日志倒序恢复本包全部
+    // 变更；done 状态的包可回滚（备份即回滚依据）。
+    root.post('/api/patches/<id>/rollback', _rollbackPatch);
   }
 
   // ---------------- 通用辅助 ----------------
@@ -2587,14 +2594,24 @@ class ApiExtras {
     }
   }
 
-  /// 激活：登记激活态（status=pending）。3 秒确认由前端完成——后端不
-  /// 重复设防（确认是 UI 交互，激活语义本身在后端）。
+  /// 激活：登记激活态（status=pending）。v5 审计 P1-17：服务端确认闸
+  /// ——body 必须带 confirm=true（缺省/false → 403 拒绝；此前可被 curl
+  /// 直接绕过前端 3 秒倒计时）。正常用户路径：前端 3 秒倒计时完成后由
+  /// 前端携带 confirm=true——倒计时天然满足冷却闸间隔。
   Future<Response> _activatePatch(Request req, String id) async {
+    final body = await _body(req);
+    final confirm = body['confirm'] == true;
     try {
-      await patchEngine.activate(id);
+      await patchEngine.activate(id, confirm: confirm);
       return _json({'ok': true, 'id': id, 'activated': true});
     } on PatchEngineException catch (e) {
-      return _json({'ok': false, 'error': e.message}, 404);
+      // 闸 1（confirm≠true）→ 403；冷却连点 → 403（均属用户侧误用）；
+      // 包不存在 → 404。
+      final msg = e.message;
+      if (msg.contains('确认') || msg.contains('频繁')) {
+        return _json({'ok': false, 'error': msg}, 403);
+      }
+      return _json({'ok': false, 'error': msg}, 404);
     }
   }
 
@@ -2617,10 +2634,76 @@ class ApiExtras {
       return _json({'ok': false, 'error': '缺少 id'}, 400);
     }
     try {
-      final r = await patchEngine.run(id);
+      // v5 P1-16：走事件挂接实例——run 期间 onEvent 收集进事件环，
+      // 前端轮询 /api/patches/events 拿增量进度。
+      final r = await _eventPatchedEngine.run(id);
       return _json(r.toJson());
     } on PatchEngineException catch (e) {
       return _json({'ok': false, 'error': e.message}, 404);
+    }
+  }
+
+  // ---------------- v5 P1-16：执行事件环 ----------------
+
+  /// 内存事件环（List<PatchEvent> + 全局序号；容量截断防泄漏——截断后
+  /// 旧事件的 seq 从窗口中消失，前端轮询拿不到即重置窗口，不会死循环）。
+  /// REST 层单进程单引擎实例，无并发写问题；patchEngine 为懒构造，
+  /// 事件环在首次访问时同步挂接 onEvent。
+  final List<Map<String, dynamic>> _patchEvents = <Map<String, dynamic>>[];
+  int _patchEventSeq = 0;
+  static const int _kPatchEventRingCapacity = 256;
+
+  PatchEngine get _eventPatchedEngine {
+    final e = patchEngine;
+    // 单次挂接：引擎懒构造后第一次访问时挂接事件收集器（引擎实例
+    // 不重建——懒构造缓存），后续直接复用，不重复挂接。
+    if (e.onEvent == null) {
+      e.onEvent = (event) {
+        _patchEventSeq++;
+        _patchEvents.add({
+          ...event.toJson(),
+          'seq': _patchEventSeq,
+        });
+        if (_patchEvents.length > _kPatchEventRingCapacity) {
+          _patchEvents.removeAt(0);
+        }
+      };
+    }
+    return e;
+  }
+
+  /// v5 P1-16：事件轮询端点。GET /api/patches/events?since=<seq>——
+  /// 返回 seq > since 的全部事件 + 当前已发总序号 next_seq。前端首次
+  /// since=0 起轮询，此后每次带 next_seq-1 增量拉取；事件窗口截断后
+  /// 拿不到旧事件时前端直接从 next_seq 重置继续（进度条已由 done 事件
+  /// 推到头，个别中间事件丢失不影响收敛）。
+  Response _listPatchEvents(Request req) {
+    _eventPatchedEngine; // 确保挂接（懒挂接幂等）
+    final qs = req.url.queryParameters;
+    var since = 0;
+    if (qs['since'] != null) {
+      since = int.tryParse(qs['since']!) ?? 0;
+    }
+    final next = _patchEventSeq;
+    final evs = _patchEvents.where((e) => (e['seq'] as int) > since).toList();
+    return _json({
+      'ok': true,
+      'events': evs,
+      'next_seq': next,
+    });
+  }
+
+  /// v5 P2-30：回滚 REST 端点。POST /api/patches/<id>/rollback——
+  /// 按 undo 日志倒序恢复本包全部变更（备份即回滚依据）；无日志 →
+  /// 如实成功（无可恢复即目标态）。完成后状态置 aborted。
+  Future<Response> _rollbackPatch(Request req, String id) async {
+    try {
+      await _eventPatchedEngine.rollback(id);
+      return _json({'ok': true, 'id': id, 'rolled_back': true});
+    } on PatchEngineException catch (e) {
+      return _json({'ok': false, 'error': e.message}, 404);
+    } catch (e) {
+      return _json({'ok': false, 'error': '回滚失败: $e'}, 500);
     }
   }
 }
