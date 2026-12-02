@@ -763,6 +763,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     }
     // v1.4.30：后端就绪后补拉渲染配置（首次 initState 可能因后端未启动而失败）。
     if (!_renderConfigLoaded) _loadRenderConfig();
+    // v5 P1-27：后端就绪后拉取插件消息菜单注册表（旧后端无端点时静默
+    // 空集，基础菜单不受影响）。
+    unawaited(_loadPluginMenuEntries());
     // v1.4.34 审计 L6：后端就绪 → 离线队列 FIFO 保序重发。
     _drainOutbox();
   }
@@ -4213,6 +4216,55 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     });
   }
 
+  /// v5 P1-27：插件消息菜单项（GET /api/plugins/msgmenu 注册表）。
+  /// 拉取失败静默保持硬编码基础菜单（后端旧版无端点不致命）。
+  List<Map<String, dynamic>> _pluginMenuEntries =
+      <Map<String, dynamic>>[];
+  bool _pluginMenuLoaded = false;
+  Future<void> _loadPluginMenuEntries() async {
+    if (_pluginMenuLoaded) return;
+    try {
+      final r = await widget.api.pluginMsgMenu();
+      final entries = r['entries'] is List ? r['entries'] as List : const [];
+      final list = <Map<String, dynamic>>[
+        for (final e in entries)
+          if (e is Map) Map<String, dynamic>.from(e),
+      ];
+      _pluginMenuEntries = list;
+    } catch (_) {
+      _pluginMenuEntries = <Map<String, dynamic>>[];
+    }
+    _pluginMenuLoaded = true;
+  }
+  /// v5 P1-27：执行插件消息菜单项——pluginInvoke(pkg, tool=id,
+  /// args={message: 消息文本})。结果以 SnackBar 如实展示（插件可返回
+  /// 任意 JSON，不吞错不伪造）。
+  Future<void> _runPluginMsgAction(
+      Map<String, dynamic> entry, ChatMessage msg) async {
+    final pkg = entry['pkg']?.toString() ?? '';
+    final id = entry['id']?.toString() ?? '';
+    final label = entry['label']?.toString() ?? id;
+    if (pkg.isEmpty || id.isEmpty) return;
+    _snack('${tr('执行中…')}：$label');
+    try {
+      final r = await widget.api.pluginInvoke(
+          pkg, id, <String, dynamic>{
+        'message': msg.content,
+        'role': msg.role,
+        'messageId': msg.id,
+      });
+      if (!mounted) return;
+      if (r['ok'] == true) {
+        final out = r['result']?.toString();
+        _snack(out == null || out.isEmpty ? '$label OK' : out);
+      } else {
+        _snack('${tr('插件执行失败')}：${r['error'] ?? r['stage'] ?? '未知错误'}');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      _snack('${tr('插件执行失败')}：$e');
+    }
+  }
   /// 长按消息 → 右键菜单（经典风格）
   void _showMsgMenu(ChatMessage msg, Offset pos) {
     final isUser = msg.role == 'user';
@@ -4251,9 +4303,26 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                       : AppC.fg),
             ),
           ),
+        // v5 P1-27：插件贡献的 msgmenu 项（注册表动态合并；拉取失败或
+        // 无插件时静默为空，基础菜单不受影响）。
+        for (final e in _pluginMenuEntries)
+          PopupMenuItem<Map<String, dynamic>>(
+            value: e,
+            height: 40,
+            child: Text(
+              e['label']?.toString() ?? '',
+              style: TextStyle(fontSize: 13, color: AppC.fg),
+            ),
+          ),
       ],
     ).then((action) {
       if (!mounted || action == null) return;
+      // 插件项（Map value）优先分流，再走基础菜单字符串 value。
+      if (action is Map) {
+        _runPluginMsgAction(
+            Map<String, dynamic>.from(action), msg);
+        return;
+      }
       switch (action) {
         case 'copy':
           Clipboard.setData(ClipboardData(text: msg.content));

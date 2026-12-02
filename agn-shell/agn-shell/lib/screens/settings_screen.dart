@@ -3040,7 +3040,11 @@ class _SkillsPageState extends State<_SkillsPage>
     final url = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(tr('从 URL 加载技能'), style: TextStyle(fontSize: 15)),
+        // v5 P2-10：语义标注——github.com/owner/repo 仓库 URL 走技能文档
+        // 导入（tar.gz 内 .md），dsh/npm 插件包请走「扩展功能 → 插件 →
+        // npm 安装」。此处不装插件包（装包语义走 tool-pkgs 安装链）。
+        title: Text(tr('从 URL 加载技能（GitHub 仓库 → 技能文档；插件包请用扩展页 npm 安装）'),
+            style: TextStyle(fontSize: 15)),
         content: TextField(
           controller: ctrl,
           keyboardType: TextInputType.url,

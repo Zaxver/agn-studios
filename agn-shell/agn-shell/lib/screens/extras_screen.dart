@@ -85,6 +85,15 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
       TextEditingController(text: '{}');
   String _invokeResult = '';
   bool _invoking = false;
+  // v5 P1-13（消费 agn_api 既有 toolPkgInstallPlan + 新增 install-dsh/
+  // uninstall 客户端）：插件安装 UI——npm（dsh）安装入口 + 本地
+  // manifest（AGNP）安装入口（安装计划预览 → 确认安装）+ 卸载按钮。
+  final TextEditingController _dshNameCtrl = TextEditingController();
+  final TextEditingController _dshVerCtrl =
+      TextEditingController(text: 'latest');
+  final TextEditingController _manifestCtrl = TextEditingController();
+  bool _installing = false;
+  String _installMsg = '';
 
 
   // ① 工具权限
@@ -242,6 +251,10 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
       }
     }
     _invokeArgsCtrl.dispose();
+    // v5 P1-13：安装 UI 控制器清理。
+    _dshNameCtrl.dispose();
+    _dshVerCtrl.dispose();
+    _manifestCtrl.dispose();
     super.dispose();
   }
 
@@ -1698,6 +1711,201 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
     }
   }
 
+  // v5 P1-13：npm（dsh）+ 本地 manifest（AGNP）双安装入口 + 卸载按钮。
+  Widget _buildPluginInstallSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(tr('extras_plugins_install'), style: TextStyle(fontSize: 13, color: AgC.textPrimary)),
+        const SizedBox(height: 4),
+        // —— npm（dsh）安装入口 ——
+        Row(
+          children: [
+            SizedBox(
+              width: 150,
+              child: TextField(
+                controller: _dshNameCtrl,
+                style: _fieldStyle,
+                decoration: InputDecoration(
+                  isDense: true,
+                  labelText: tr('extras_plugins_dsh_name'),
+                  labelStyle: TextStyle(fontSize: 12, color: AgC.textSecondary),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 110,
+              child: TextField(
+                controller: _dshVerCtrl,
+                style: _fieldStyle,
+                decoration: InputDecoration(
+                  isDense: true,
+                  labelText: tr('extras_plugins_dsh_ver'),
+                  labelStyle: TextStyle(fontSize: 12, color: AgC.textSecondary),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            _btn(tr('extras_plugins_install_dsh'), _installDsh),
+          ],
+        ),
+        const SizedBox(height: 8),
+        // —— 本地 manifest（AGNP）安装入口 ——
+        TextField(
+          controller: _manifestCtrl,
+          style: _fieldStyle,
+          maxLines: 4,
+          decoration: InputDecoration(
+            isDense: true,
+            labelText: tr('extras_plugins_manifest'),
+            labelStyle: TextStyle(fontSize: 12, color: AgC.textSecondary),
+            hintText: tr('extras_plugins_manifest_hint'),
+            hintStyle: TextStyle(fontSize: 11, color: AgC.textTertiary),
+            border: const OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            _btn(tr('extras_plugins_install_plan'), _previewInstallPlan),
+            const SizedBox(width: 8),
+            _btn(tr('extras_plugins_install_btn'), _installManifest),
+            const SizedBox(width: 8),
+            if (_installing)
+              const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            const SizedBox(width: 8),
+            if (_installMsg.isNotEmpty)
+              Expanded(
+                child: Text(
+                  _installMsg,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 11,
+                      color: _installMsg.startsWith('OK')
+                          ? AgC.textSecondary
+                          : AgC.errText),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 4),
+      ],
+    );
+  }
+  /// v5 P0-11/P0-12：npm（dsh）安装——POST /api/tool-pkgs/install-dsh。
+  Future<void> _installDsh() async {
+    final name = _dshNameCtrl.text.trim();
+    final version = _dshVerCtrl.text.trim();
+    if (name.isEmpty || version.isEmpty) {
+      setState(() => _installMsg = tr('npm 包名与版本不能为空'));
+      return;
+    }
+    setState(() {
+      _installing = true;
+      _installMsg = tr('extras_plugins_installing_dsh');
+    });
+    try {
+      final r = await _api.installDsh(name, version);
+      if (!mounted) return;
+      setState(() {
+        _installing = false;
+        _installMsg = r['ok'] == true
+            ? 'OK: ${r['name'] ?? name}@${r['version'] ?? version}'
+            : 'FAIL[${r['stage'] ?? 'install'}]: ${r['error'] ?? (r['errors'] is List && (r['errors'] as List).isNotEmpty ? (r['errors'] as List).first : '安装失败')}';
+      });
+      if (r['ok'] == true) await _loadPlugins();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _installing = false;
+        _installMsg = 'FAIL: $e';
+      });
+    }
+  }
+  /// v5 P1-13：本地 manifest 安装计划预览（POST install-plan；既有方法
+  /// 首次有调用方）。
+  Future<void> _previewInstallPlan() async {
+    final m = _parseManifestInput();
+    if (m == null) return;
+    setState(() => _installing = true);
+    try {
+      final r = await _api.toolPkgInstallPlan(m);
+      if (!mounted) return;
+      setState(() {
+        _installing = false;
+        _installMsg = 'OK plan: ${const JsonEncoder.withIndent('  ').convert(r)}';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _installing = false;
+        _installMsg = 'FAIL: $e';
+      });
+    }
+  }
+  /// v5 P1-13：本地 AGNP manifest 直装（POST install，granted 空集）。
+  Future<void> _installManifest() async {
+    final m = _parseManifestInput();
+    if (m == null) return;
+    setState(() {
+      _installing = true;
+      _installMsg = tr('extras_plugins_installing');
+    });
+    try {
+      final r = await _api.installToolPkg(m);
+      if (!mounted) return;
+      setState(() {
+        _installing = false;
+        _installMsg = r['ok'] == true
+            ? 'OK: ${r['name'] ?? m['name']}'
+            : 'FAIL: ${r['error'] ?? (r['errors'] is List && (r['errors'] as List).isNotEmpty ? (r['errors'] as List).first : '安装失败')}';
+      });
+      if (r['ok'] == true) await _loadPlugins();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _installing = false;
+        _installMsg = 'FAIL: $e';
+      });
+    }
+  }
+  Map<String, dynamic>? _parseManifestInput() {
+    try {
+      final d = jsonDecode(_manifestCtrl.text);
+      if (d is Map<String, dynamic>) return d;
+    } catch (_) {}
+    setState(() => _installMsg = tr('extras_plugins_manifest_bad'));
+    return null;
+  }
+  /// v5 P1-13：卸载（DELETE /api/tool-pkgs/<name>；后端同步清理
+  /// 脚本/设置/views + Agent 工具循环）。
+  Future<void> _uninstallPlugin(String name) async {
+    if (name.isEmpty) return;
+    setState(() => _installing = true);
+    try {
+      final r = await _api.uninstallToolPkg(name);
+      if (!mounted) return;
+      setState(() {
+        _installing = false;
+        _installMsg = r['ok'] == true
+            ? 'OK uninstalled: $name'
+            : 'FAIL: ${r['error'] ?? '卸载失败'}';
+      });
+      await _loadPlugins();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _installing = false;
+        _installMsg = 'FAIL: $e';
+      });
+    }
+  }
   Widget _buildPluginsTab() {
     if (!_pluginsLoaded) {
       _loadPlugins();
@@ -1723,8 +1931,9 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
       padding: const EdgeInsets.all(12),
       children: [
         _note(tr('插件说明：本地安装包（tool-pkg）的设置与调用。挂载位声明与风险分级在安装时登记；设置四型（开关/单选/文本/数字）；必填项未配置时调用将被拒绝。')),
+        _buildPluginInstallSection(),
         if (_plugins.isEmpty)
-          _note(tr('暂无已安装插件。通过 POST /api/tool-pkgs/install 安装。')),
+          _note(tr('extras_plugins_empty_new')),
         for (final p in _plugins)
           ExpansionTile(
             key: ValueKey('plugin-${p['name']}'),
@@ -1741,6 +1950,16 @@ class _ExtrasScreenState extends State<ExtrasScreen> {
             childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             children: [
               _buildPluginPanel(p),
+              // v5 P1-13：卸载按钮（DELETE /api/tool-pkgs/<name>，
+              // 后端同步清理脚本/设置/views + Agent 工具循环）。
+              Align(
+                alignment: Alignment.centerLeft,
+                child: _btn(
+                  tr('extras_plugins_uninstall'),
+                  () => unawaited(_uninstallPlugin(
+                      p['name']?.toString() ?? '')),
+                ),
+              ),
             ],
           ),
       ],
