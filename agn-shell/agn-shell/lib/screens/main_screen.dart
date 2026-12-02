@@ -56,6 +56,8 @@ import 'advanced_screen.dart';
 import 'native_capabilities_screen.dart';
 import 'orchestration_screen.dart';
 import 'message_favorites_screen.dart';
+// v5 S-6：年度报告页（Operit annualreport 源码级移植，AGN 适配）。
+import 'annual_report_screen.dart';
 import '../services/render_config.dart' show RenderConfig;
 import '../services/subagent_strip.dart';
 import '../widgets/subagent_detail_sheet.dart';
@@ -6702,6 +6704,16 @@ final childRuns = c.id == _subAgentRunsConvId
                     () => Navigator.push(context, MaterialPageRoute(
                         builder: (_) =>
                             MessageFavoritesScreen(api: widget.api))),
+                  ),
+                  const SizedBox(height: 6),
+                  // v5 S-6：年度报告（数据契约 13 段 · 年份切换）。
+                  _drawerStripButton(
+                    Icons.auto_graph,
+                    tr('年度报告'),
+                    tr('这一年的对话 · Token · 工具全记录'),
+                    () => Navigator.push(context, MaterialPageRoute(
+                        builder: (_) =>
+                            AnnualReportScreen(api: widget.api))),
                   ),
                 ],
               ),

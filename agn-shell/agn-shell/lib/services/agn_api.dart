@@ -2209,6 +2209,19 @@ class AgnApi {
         .toList();
   }
 
+  /// v5 S-6：年度报告（GET /api/annual-report?year=YYYY）。
+  /// 返回 null = 该年份尚未开始（后端 400）；失败抛异常如实上报。
+  Future<Map<String, dynamic>?> fetchAnnualReport({int? year}) async {
+    _ensure();
+    final path = (year == null)
+        ? '/api/annual-report'
+        : '/api/annual-report?year=$year';
+    final d = await _http('GET', path) as Map<String, dynamic>;
+    final report = d['report'];
+    if (report is Map) return Map<String, dynamic>.from(report);
+    return null;
+  }
+
   /// 收藏一条消息（幂等：同 conv+msg 已收藏返回 already=true）。
   /// 返回 (ok, already)——ok=false 表示会话/消息不存在（如实失败不伪造）。
   Future<({bool ok, bool already})> addMessageFavorite(

@@ -55,6 +55,8 @@ import 'deepseek_web_importer.dart';
 import 'export_targets.dart';
 import 'userscripts.dart';
 import 'tool_permissions.dart';
+// v5 S-6：年度报告纯逻辑（Operit annualreport 三件套源码级移植）。
+import 'annual_report.dart';
 
 class ApiExtras {
   ApiExtras(this.store, {this.workspaceDir = '', this.llm});
@@ -108,6 +110,8 @@ class ApiExtras {
     root.get('/api/usage/prices', _getUsagePrices);
     root.post('/api/usage/prices', _setUsagePrices);
     root.get('/api/usage/cost', _getUsageCost);
+    // v5 S-6：年度报告（Operit annualreport 三件套源码级移植，数据源适配）。
+    root.get('/api/annual-report', _getAnnualReport);
     // v3 审计不完整#13（第六十九批）：逐次用量记录查询（RikkaHub
     // UsageRecorder 四维对齐：provider/model/tag=convId/usage）。
     // usageLog 落库已含 v（provider）/g（tag=convId），此处提供过滤
@@ -1423,7 +1427,36 @@ class ApiExtras {
       'rows': rows,
     });
   }
-
+  // ================= v5 S-6：年度报告 =================
+  /// GET /api/annual-report?year=YYYY（缺省当年）。installAt 用 data 目录
+  /// 创建时间近似（AGN store 无首装时间戳，如实近似并标注）。
+  Future<Response> _getAnnualReport(Request req) async {
+    final q = req.url.queryParameters;
+    final now = DateTime.now();
+    var year = now.year;
+    if ((q['year'] ?? '').isNotEmpty) {
+      final parsed = int.tryParse(q['year']!);
+      if (parsed == null || parsed < 1970 || parsed > now.year + 1) {
+        return _json({'ok': false, 'error': 'year 参数非法（1970-${now.year + 1}）'}, 400);
+      }
+      year = parsed;
+    }
+    final report = buildAnnualReport(
+      year: year,
+      conversations: store.conversations,
+      usageLog: store.usageLog,
+      memoriesCount: store.memories.length,
+      personasCount: store.personas.length,
+      workflowsCount: store.workflows.length,
+      favoritesCount: store.messageFavorites.length,
+      toolStats: store.toolUsageOfYear(year),
+      now: now,
+    );
+    if (report == null) {
+      return _json({'ok': false, 'error': '年份 $year 尚未开始'}, 400);
+    }
+    return _json({'ok': true, 'year': year, 'report': report});
+  }
   // ================= v1.4.34 审计 L3：消息级收藏夹 =================
   // ================= v1.4.34 审计 E1：工作流持久化 CRUD =================
   Future<Response> _listWorkflows(Request req) async {

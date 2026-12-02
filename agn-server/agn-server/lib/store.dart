@@ -727,6 +727,32 @@ class Store {
     stats['failed_requests'] = (stats['failed_requests'] as int) + 1;
     markDirty();
   }
+  /// v5 S-6：per-tool 按年分桶工具调用计数（年报 tools 段数据源）。
+  /// stats['per_tool'][YYYY][toolName] = count；与 per_model 同风格。
+  void addToolUsage(String tool, {bool success = true}) {
+    if (tool.isEmpty) return;
+    final perTool = stats.putIfAbsent('per_tool', () => <String, dynamic>{});
+    if (perTool is! Map) return;
+    final year = _now().substring(0, 4);
+    final bucket = perTool.putIfAbsent(year, () => <String, dynamic>{});
+    if (bucket is! Map) return;
+    bucket[tool] = (((bucket[tool] ?? 0) as num).toInt()) + 1;
+    if (!success) {
+      final fails = perTool.putIfAbsent('failed_$year', () => <String, dynamic>{});
+      if (fails is Map) {
+        fails[tool] = (((fails[tool] ?? 0) as num).toInt()) + 1;
+      }
+    }
+    markDirty();
+  }
+  /// v5 S-6：读取某年 per-tool 计数（年报 REST 层数据源；无数据空 Map）。
+  Map<String, int> toolUsageOfYear(int year) {
+    final perTool = stats['per_tool'];
+    if (perTool is! Map) return <String, int>{};
+    final bucket = perTool['$year'];
+    if (bucket is! Map) return <String, int>{};
+    return bucket.map((k, v) => MapEntry(k.toString(), (v as num).toInt()));
+  }
 
   /// 清零全部统计（含用量流水，供 /api/stats/reset 与设置页「清零统计」）
   void resetStats() {

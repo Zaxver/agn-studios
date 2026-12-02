@@ -963,6 +963,8 @@ class LlmService {
     sw.stop();
     final ok = r['success'] == true;
     toolStats.record(name, success: ok, durationMs: sw.elapsedMilliseconds);
+    // v5 S-6：per-tool 计数落库（年报 tools 段数据源；内存 toolStats 之外）。
+    store.addToolUsage(name, success: ok);
     taskBoard.finish(task.id, ok ? 'done' : 'failed',
         (r['output'] ?? '').toString());
     if (hooks.isEmpty) return r;
