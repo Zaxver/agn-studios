@@ -662,6 +662,8 @@ class AgnApi {
       folder: pickStr('folder'),
       favorite: pickBool('favorite'),
       locked: pickBool('locked'),
+      // v5 P2-6：归档态（meta.archived 优先、顶层兼容）。
+      archived: pickBool('archived'),
 // v4 第一百批：mode 归一（meta 优先、顶层兼容、非法/缺失 → code）。
       mode: normalizeConvMode(pickStr('mode')) ?? kDefaultConvMode,
       messages: ((j['messages'] as List?) ?? [])
@@ -720,6 +722,69 @@ class AgnApi {
 
   /// 远程 Key 池同步（公开包装，供 UI 手动刷新）
   Future<void> syncRemoteKeys() async => _syncRemoteKeys();
+
+  // v5 P2-18：客户端主动发现——此前只有服务端被动 HTTP 发现（GET /agn.json
+  // 挂在根级，无人扫就无人知），客户端没有任何「找到同网段 agn-server」的
+  // 能力。这里补齐主动发现：对本机 Wi-Fi 网段 /24 做并发 /agn.json 探测，
+  // 短超时（400ms）快速剔除不在线的主机。UDP/mDNS 无第三方包依赖在
+  // Flutter 上需要原生插件（multicast 锁屏/省电差异大、Android Wi-Fi
+  // 组播默认关），故选纯 Dart TCP 路线——http 包直连即可、零新增依赖。
+  /// 扫描局域网内的 agn-server（本机 Wi-Fi 网段 /24，默认端口 11828）。
+  /// 返回发现的 [{host, port, version}] 列表（按 host 排序）。
+  /// [port] 显式指定端口（默认 11828）；[onProgress] 进度回调（已完成数）。
+  Future<List<Map<String, dynamic>>> scanLanAgnServers(
+      {int port = 11828, void Function(int done)? onProgress}) async {
+    final results = <Map<String, dynamic>>[];
+    // 本机 IP → 网段前缀（如 192.168.1.23 → '192.168.1.'）
+    final ifaces = await NetworkInterface.list();
+    String? prefix;
+    for (final i in ifaces) {
+      for (final addr in i.addresses) {
+        final s = addr.address;
+        // IPv4 且非回环（Wi-Fi/热点）；选第一个 /24 可推网段
+        if (s.contains('.') && !s.startsWith('127.')) {
+          final parts = s.split('.');
+          if (parts.length == 4) {
+            prefix = '${parts[0]}.${parts[1]}.${parts[2]}.';
+            break;
+          }
+        }
+      }
+      if (prefix != null) break;
+    }
+    if (prefix == null) return results;
+    var done = 0;
+    // 1-254 并发探测（Future.wait 一次发满，每连接 400ms 超时）
+    final probes = List.generate(254, (i) async {
+      final host = '$prefix${i + 1}';
+      try {
+        final r = await http
+            .get(Uri.parse('http://$host:$port/agn.json'))
+            .timeout(const Duration(milliseconds: 400));
+        if (r.statusCode == 200) {
+          final j = jsonDecode(r.body);
+          if (j is Map && j['service'] == 'agn-server') {
+            return <String, dynamic>{
+              'host': host,
+              'port': (j['port'] ?? port) is int ? j['port'] : port,
+              'version': (j['version'] ?? '').toString(),
+            };
+          }
+        }
+      } catch (_) {/* 不在线/非 AGN/超时——正常情况，静默 */}
+      return null;
+    }).map((f) async {
+      final r = await f;
+      done++;
+      onProgress?.call(done);
+      return r;
+    });
+    for (final r in await Future.wait(probes)) {
+      if (r != null) results.add(r);
+    }
+    results.sort((a, b) => (a['host'] as String).compareTo(b['host'] as String));
+    return results;
+  }
 
   /// 根据 config.server 段应用后端模式（后端页保存后 / 启动时调用）：
   /// - start_local=true 且允许内嵌 → 启动进程内真实 agn-server（回环端口）

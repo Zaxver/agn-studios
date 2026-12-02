@@ -175,9 +175,10 @@ class ResumeStore {
   ResumeStore._();
 
   static const String _fileName = 'agn_shell_resume.json';
-
   /// 静态缓存：null = 尚未读盘。
   static String? _cache;
+  /// v5 P2-17：续发弹窗「不再询问」缓存（null = 尚未读盘）。
+  static bool? _noPromptCache;
   static File? _file;
 
   /// 注入式文档目录获取（测试用）；null = 走 path_provider。
@@ -225,10 +226,45 @@ class ResumeStore {
       f?.writeAsStringSync(jsonEncode({'last_conv_id': next}));
     } catch (_) {}
   }
-
+  /// v5 P2-17：续发弹窗「不再询问」——跨启动持久化（false = 每次都问）。
+  /// 与 last_conv_id 同文件（agn_shell_resume.json），读缺省 false。
+  static Future<bool> loadNoResumePrompt() async {
+    if (_noPromptCache != null) return _noPromptCache!;
+    final f = _file ?? await _docFile();
+    _file = f;
+    try {
+      if (f != null && f.existsSync()) {
+        final j = jsonDecode(f.readAsStringSync());
+        if (j is Map && j['no_resume_prompt'] != null) {
+          _noPromptCache = j['no_resume_prompt'] == true;
+          return _noPromptCache!;
+        }
+      }
+    } catch (_) {}
+    _noPromptCache = false;
+    return _noPromptCache!;
+  }
+  /// v5 P2-17：记录「不再询问」（true = 之后启动不再弹续发确认）。
+  static Future<void> saveNoResumePrompt(bool v) async {
+    if (_noPromptCache == v) return;
+    _noPromptCache = v;
+    try {
+      final f = _file ?? await _docFile();
+      _file = f;
+      if (f != null && f.existsSync()) {
+        final j = jsonDecode(f.readAsStringSync());
+        final m = j is Map ? Map<String, dynamic>.from(j) : <String, dynamic>{};
+        m['no_resume_prompt'] = v;
+        f.writeAsStringSync(jsonEncode(m));
+      } else {
+        f?.writeAsStringSync(jsonEncode({'no_resume_prompt': v}));
+      }
+    } catch (_) {}
+  }
   /// 测试用：清空静态缓存（同一进程内多次 round-trip 需要重新读盘）。
   static void debugResetCache() {
     _cache = null;
     _file = null;
+    _noPromptCache = null;
   }
 }

@@ -95,7 +95,11 @@ ChatBubbleStyle chatModeBubbleStyle(String? rawMode) {
 }
 
 /// dual 模式的可切换提示条文案（chat 模式渲染下也用它做引导）。
-const String dualSwitchHintText = '当前会话为 dual 模式：气泡样式在「设置 → 主题和外观」里切换';
+/// v5 P2-16：原文案「气泡样式在『设置 → 主题和外观』里切换」误导——
+/// 用户以为切了开关 dual 会变成 chat 那样的双气泡，实际开关只调用户
+/// 气泡圆角。改为如实描述：消息按标准样式渲染 + 可调圆角。
+const String dualSwitchHintText =
+    '当前会话为 dual 模式：消息按标准样式渲染（用户气泡圆角可在「设置 → 主题和外观」调整，完整聊天气泡请在会话模式中选 chat）';
 
 /// 设置键：chat 模式显示思考过程。缺省 false（不展示思考）。
 const String kChatShowThinkingKey = 'chat_show_thinking';
