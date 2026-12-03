@@ -9,6 +9,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.util.Locale
@@ -428,6 +429,51 @@ class VoiceBridge(private val context: Context) {
                     // 初始化回调（成功/失败如实上报）。
                     pushEvent("onTtsInit", mapOf("ok" to ok, "error" to ttsError.get()))
                     if (ok) {
+                        // v5 审计 P1-3：注册 UtteranceProgressListener——
+                        // onDone/onStop/onError 推 onTtsDone 事件回 Dart
+                        // （事件驱动完成检测，兑现头注释承诺，替代 2s 轮询）。
+                        tts?.setOnUtteranceProgressListener(
+                            object : UtteranceProgressListener() {
+                                override fun onStart(utteranceId: String?) {
+                                    pushEvent("onTtsStart",
+                                        mapOf("utteranceId" to (utteranceId ?: "")))
+                                }
+
+                                override fun onDone(utteranceId: String?) {
+                                    currentUtterance.compareAndSet(utteranceId ?: "", "")
+                                    pushEvent("onTtsDone", mapOf(
+                                        "utteranceId" to (utteranceId ?: ""),
+                                        "reason" to "done",
+                                    ))
+                                }
+
+                                override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                                    currentUtterance.compareAndSet(utteranceId ?: "", "")
+                                    pushEvent("onTtsDone", mapOf(
+                                        "utteranceId" to (utteranceId ?: ""),
+                                        "reason" to "stop",
+                                        "interrupted" to interrupted,
+                                    ))
+                                }
+
+                                override fun onError(utteranceId: String?) {
+                                    currentUtterance.compareAndSet(utteranceId ?: "", "")
+                                    pushEvent("onTtsDone", mapOf(
+                                        "utteranceId" to (utteranceId ?: ""),
+                                        "reason" to "error",
+                                    ))
+                                }
+
+                                @Deprecated("Deprecated in Java")
+                                override fun onError(utteranceId: String?, errorCode: Int) {
+                                    currentUtterance.compareAndSet(utteranceId ?: "", "")
+                                    pushEvent("onTtsDone", mapOf(
+                                        "utteranceId" to (utteranceId ?: ""),
+                                        "reason" to "error",
+                                        "code" to errorCode,
+                                    ))
+                                }
+                            })
                         // 初始化成功：重放排队的 speak（Runnable 内部自行校验状态）。
                         retry.run()
                     } else {
