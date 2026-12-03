@@ -1851,7 +1851,9 @@ class ApiExtras {
       return _json({'ok': false,
         'error': '未匹配到任何会话（ids 无效或库为空）'}, 422);
     }
-    final r = exportToTarget(format, selected);
+    // v5 P2-39：dshgo 导出带 uploads 目录路径——用户消息附件图片
+    // 从 workspace/uploads/ 读出进 assets 段（内容寻址 id，与对端一致）。
+    final r = exportToTarget(format, selected, uploadsDir: '$_wsRoot/uploads');
     if (r['ok'] != true) {
       return _json(r, 400);
     }
