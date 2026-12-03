@@ -815,6 +815,13 @@ class _ThemePage extends StatefulWidget {
 class _ThemePageState extends State<_ThemePage> with _Cfg {
   @override
   AgnApi get api => widget.api;
+  /// v5 P2-21：气泡颜色自定义 hex 输入控制器。
+  final _bubbleColorCtrl = TextEditingController();
+  @override
+  void dispose() {
+    _bubbleColorCtrl.dispose();
+    super.dispose();
+  }
   static List _colors = [
     (tr('淡蓝紫'), Color(0xFFA5B4FC)),
     (tr('淡蓝'), Color(0xFF93C5FD)),
@@ -1036,6 +1043,139 @@ class _ThemePageState extends State<_ThemePage> with _Cfg {
     );
   }
 
+  // v5 P2-21：用户气泡颜色行——预设色块 + 自定义 hex（存 general.bubble_color）。
+  Widget _bubbleColorRow() {
+    final current = (cfg(['general', 'bubble_color'], '') as String?) ?? '';
+    const presets = <(String, String)>[
+      ('默认', ''),
+      ('青蓝', '#42A5F5'),
+      ('翠绿', '#66BB6A'),
+      ('琥珀', '#FFA726'),
+      ('玫红', '#EC407A'),
+      ('紫罗兰', '#7E57C2'),
+    ];
+    // 解析 hex 供色块显示（非法/空 → null 用描边占位）。
+    Color? parse(String hex) {
+      var h = hex.startsWith('#') ? hex.substring(1) : hex;
+      if (h.length == 6) h = 'FF$h';
+      if (h.length != 8) return null;
+      final v = int.tryParse(h, radix: 16);
+      return v == null ? null : Color(v);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          children: [
+            for (final (name, hex) in presets)
+              InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: () => patch({'general': {'bubble_color': hex}}),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: current == hex
+                        ? AppC.sheet2
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                        color: current == hex
+                            ? Brand.primary
+                            : AppC.border),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (hex.isNotEmpty)
+                        Container(
+                          width: 12,
+                          height: 12,
+                          decoration: BoxDecoration(
+                            color: parse(hex),
+                            shape: BoxShape.circle,
+                          ),
+                        )
+                      else
+                        Icon(Icons.format_color_reset,
+                            size: 12, color: AppC.fg3),
+                      const SizedBox(width: 5),
+                      Text(tr(name),
+                          style: TextStyle(
+                              fontSize: 12, color: AppC.fg2)),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        // 自定义 hex 输入（#RRGGBB）
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _bubbleColorCtrl,
+                style: TextStyle(fontSize: 12.5, color: AppC.fg2),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: tr('自定义 #RRGGBB'),
+                  hintStyle:
+                      TextStyle(fontSize: 11, color: AppC.fg3),
+                  contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 10, vertical: 8),
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide:
+                          const BorderSide(color: Color(0xFF2A2A2A))),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              onPressed: () {
+                final v = _bubbleColorCtrl.text.trim();
+                // 只接受合法 hex（#RRGGBB / RRGGBB），非法如实提示
+                var h = v.startsWith('#') ? v.substring(1) : v;
+                final okHex = h.length == 6 &&
+                    int.tryParse(h, radix: 16) != null;
+                if (!okHex) {
+                  TopToast.show(context, tr('请输入合法的十六进制颜色（如 #42A5F5）'),
+                      error: true);
+                  return;
+                }
+                patch({'general': {'bubble_color': v}});
+              },
+              child: Text(tr('应用'), style: const TextStyle(fontSize: 12.5)),
+            ),
+          ],
+        ),
+        // 当前生效值（含自定义 hex 预览色块）
+        if (current.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Container(
+                width: 12,
+                height: 12,
+                decoration: BoxDecoration(
+                  color: parse(current),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: AppC.border),
+                ),
+              ),
+              const SizedBox(width: 5),
+              Text('${tr('当前')}：$current',
+                  style: TextStyle(fontSize: 11, color: AppC.fg3)),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final pureBlack = cfg(['general', 'pure_black'], true) as bool;
@@ -1112,6 +1252,9 @@ class _ThemePageState extends State<_ThemePage> with _Cfg {
           _secLabel(tr('聊天气泡样式')),
           _chips([(tr('圆角'), '圆角'), (tr('直角'), '直角'), (tr('气泡尾巴'), '气泡尾巴')],
               bubble, (v) => patch({'general': {'bubble_style': v}})),
+          // v5 P2-21：用户气泡颜色（预设 + 自定义 hex；空 = 品牌原色）。
+          _secLabel(tr('用户气泡颜色')),
+          _bubbleColorRow(),
           // v4 需求清单 13-D（第一百零五批）：聊天背景自定义图片。
           _secLabel(tr('聊天背景')),
           _buildChatBgSection(bgPath, bgDim, bgFile, bgExists),

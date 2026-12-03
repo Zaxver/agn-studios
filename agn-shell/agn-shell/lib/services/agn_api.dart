@@ -2254,6 +2254,18 @@ class AgnApi {
     }
   }
 
+  /// v5 P2-21：PATCH 收藏备注（原「删旧插新」hack 的正式替代）。
+  Future<bool> patchMessageFavorite(String favId, String note) async {
+    _ensure();
+    try {
+      final d = await _http('PATCH', '/api/message-favorites/$favId',
+              {'note': note}) as Map<String, dynamic>;
+      return d['ok'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   // ===================== 统计 =====================
   Future<Map<String, dynamic>> getStats() async {
     _ensure();

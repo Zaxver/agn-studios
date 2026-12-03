@@ -120,6 +120,8 @@ class ApiExtras {
     // v1.4.34 审计 L3：消息级收藏夹（跨会话收藏任意消息 + 备注）。
     root.get('/api/message-favorites', _listMessageFavorites);
     root.post('/api/message-favorites', _addMessageFavorite);
+    // v5 P2-21：PATCH 收藏项（改备注），与 GET/POST/DELETE 补全 CRUD。
+    root.patch('/api/message-favorites/<id>', _patchMessageFavorite);
     root.delete('/api/message-favorites/<id>', _deleteMessageFavorite);
     // v1.4.34 审计 E1：工作流持久化——CRUD（引擎已就绪，补存储与管理面）。
     // run_workflow 工具支持 workflow_id 引用持久化定义（免临时 JSON）。
@@ -2267,6 +2269,24 @@ class ApiExtras {
     }
     store.markDirty();
     return _json({'ok': true});
+  }
+
+  /// v5 P2-21：PATCH 收藏项（改备注）。不存在 → 404；note 必须为字符串。
+  Future<Response> _patchMessageFavorite(Request req) async {
+    final id = req.url.pathSegments.last;
+    final body = await _body(req);
+    final fav = store.messageFavorites
+        .where((f) => (f['id'] ?? '').toString() == id)
+        .firstOrNull;
+    if (fav == null) {
+      return _json({'error': 'favorite not found: $id'}, 404);
+    }
+    if (body['note'] == null) {
+      return _json({'error': 'note is required'}, 400);
+    }
+    fav['note'] = body['note'].toString();
+    store.markDirty();
+    return _json({'ok': true, 'favorite': fav});
   }
 
   // ================= v1.4.34 审计 C5：工作区变更追踪 =================

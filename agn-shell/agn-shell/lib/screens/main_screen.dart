@@ -510,6 +510,17 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   /// 聊天气泡样式：圆角 / 直角 / 气泡尾巴
   String get _bubbleStyle => _generalCfg['bubble_style'] as String? ?? '圆角';
+  /// v5 P2-21：用户气泡颜色参数化（general.bubble_color，#RRGGBB / #AARRGGBB；
+  /// 缺省 / 非法 → Brand.primary 原色零变化）。
+  Color get _userBubbleColor {
+    final raw = (_generalCfg['bubble_color'] ?? '').toString().trim();
+    if (raw.isEmpty) return Brand.primary;
+    var hex = raw.startsWith('#') ? raw.substring(1) : raw;
+    if (hex.length == 6) hex = 'FF$hex'; // #RRGGBB → 不透明
+    if (hex.length != 8) return Brand.primary;
+    final v = int.tryParse(hex, radix: 16);
+    return v == null ? Brand.primary : Color(v);
+  }
 
   /// 是否显示消息时间戳
   bool get _showTimestamp => _generalCfg['show_timestamp'] as bool? ?? true;
@@ -3254,7 +3265,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       height: 28,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: isUser ? Brand.primary.withValues(alpha: 0.22) : AppC.card2,
+        color: isUser ? _userBubbleColor.withValues(alpha: 0.22) : AppC.card2,
         shape: BoxShape.circle,
         border: isUser ? null : Border.all(color: AppC.border, width: 0.8),
       ),
@@ -3298,7 +3309,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                   child: CustomPaint(
                     size: const Size(8, 10),
                     painter: _BubbleTailPainter(
-                        color: Brand.primary.withOpacity(0.14),
+                        color: _userBubbleColor.withValues(alpha: 0.14),
                         flip: false),
                   ),
                 ),
@@ -3310,7 +3321,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                   child: Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: Brand.primary.withOpacity(0.14),
+                      color: _userBubbleColor.withValues(alpha: 0.14),
                       borderRadius: _userBubbleRadius,
                     ),
                     child: Column(
@@ -6870,7 +6881,14 @@ final childRuns = c.id == _subAgentRunsConvId
                             () => Navigator.push(context,
                                 MaterialPageRoute(builder: (_) =>
                                     MessageFavoritesScreen(
-                                        api: widget.api))))),
+                                        api: widget.api,
+                                        // v5 P2-21：跳转源会话——
+                                        // 切换当前会话并关抽屉回聊天页。
+                                        onJumpToConv: (convId) {
+                                          if (convId.isEmpty) return;
+                                          _selectConv(convId);
+                                          Navigator.pop(context);
+                                        }))))),
                     const SizedBox(width: 6),
                     // v5 S-6：年度报告（数据契约 13 段 · 年份切换）。
                     Expanded(

@@ -15,8 +15,15 @@ import '../services/agn_theme.dart';
 import '../services/brand.dart';
 
 class MessageFavoritesScreen extends StatefulWidget {
-  const MessageFavoritesScreen({super.key, required this.api});
+  const MessageFavoritesScreen({
+    super.key,
+    required this.api,
+    // v5 P2-21：跳转源会话回调（宿主传 MainScreen 的会话切换逻辑；
+    // 缺省 null 时入口隐藏——跳转能力不伪造）。
+    this.onJumpToConv,
+  });
   final AgnApi api;
+  final void Function(String convId)? onJumpToConv;
 
   @override
   State<MessageFavoritesScreen> createState() => _MessageFavoritesScreenState();
@@ -93,20 +100,71 @@ class _MessageFavoritesScreenState extends State<MessageFavoritesScreen> {
       ),
     );
     if (note == null) return;
-    // REST 无 PATCH 端点：删旧插新（内容快照重存）。
-    final ok1 = await widget.api.deleteMessageFavorite(
-        (fav['id'] ?? '').toString());
-    final ok2 = await widget.api.addMessageFavorite(
-        (fav['convId'] ?? '').toString(),
-        (fav['msgId'] ?? '').toString(),
-        note: note);
+    // v5 P2-21：改走 PATCH /api/message-favorites/<id>（原「删旧插新」
+    // hack 会换 id + 丢失 savedAt，正式端点保留原条目只改 note）。
+    final ok = await widget.api.patchMessageFavorite(
+        (fav['id'] ?? '').toString(), note);
     if (!mounted) return;
-    if (ok1 && ok2.ok) {
+    if (ok) {
       _reload();
     } else {
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(tr('保存失败（消息可能已删除）'))));
+          .showSnackBar(SnackBar(content: Text(tr('保存失败（条目可能已不存在）'))));
     }
+  }
+
+  /// v5 P2-21：收藏卡片操作菜单（跳转源会话 / 复制内容 / 编辑备注 / 删除）。
+  void _showFavMenu(Map<String, dynamic> fav) {
+    final content = (fav['content'] ?? '').toString();
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: AppC.sheet,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.onJumpToConv != null)
+              ListTile(
+                leading: const Icon(Icons.chat_bubble_outline, size: 20),
+                title: Text(tr('跳转源会话')),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  widget.onJumpToConv!(
+                      (fav['convId'] ?? '').toString());
+                },
+              ),
+            ListTile(
+              leading: const Icon(Icons.copy, size: 20),
+              title: Text(tr('复制内容')),
+              onTap: () {
+                Navigator.pop(ctx);
+                Clipboard.setData(ClipboardData(text: content));
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(SnackBar(content: Text(tr('已复制'))));
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.edit_note, size: 20),
+              title: Text(tr('编辑备注')),
+              onTap: () {
+                Navigator.pop(ctx);
+                _editNote(fav);
+              },
+            ),
+            ListTile(
+              leading: Icon(Icons.delete_outline,
+                  size: 20, color: AppC.err),
+              title: Text(tr('删除收藏'),
+                  style: TextStyle(color: AppC.err)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _delete(fav);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -200,7 +258,9 @@ class _MessageFavoritesScreenState extends State<MessageFavoritesScreen> {
           ScaffoldMessenger.of(context)
               .showSnackBar(SnackBar(content: Text(tr('已复制'))));
         },
-        onLongPress: () => _delete(fav),
+        // v5 P2-21：长按弹操作菜单（跳转源会话 / 复制 / 编辑备注 / 删除），
+        // 替代原「长按直接删」（误触风险 + 操作不可发现）。
+        onLongPress: () => _showFavMenu(fav),
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Column(
