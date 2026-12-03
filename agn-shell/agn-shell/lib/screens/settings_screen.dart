@@ -25,6 +25,7 @@ import '../services/chat_bg.dart';
 import '../services/search_source_config.dart';
 import '../services/chat_mode_ui.dart';
 import '../services/system_channel.dart';
+import '../services/deepseek_zip_import.dart';
 // v4 审计批（第 106 批）：启动进入档位归一化（与 main_screen 启动路径同源）。
 import '../services/resume_service.dart';
 // v4 需求清单 12-D（第一百零七批）：通知设置页（四类开关 + 前台抑制）。
@@ -1331,9 +1332,17 @@ class _DataPageState extends State<_DataPage> with _Cfg {
       // withData/bytes 已移除，统一用 readAsBytes() 跨平台读取
       final files = await FilePicker.pickFiles(
         type: FileType.custom,
-        allowedExtensions: const ['json'],
+        // v5 P2-20：新增 zip——DeepSeek 网页端「导出数据」压缩包
+        // （chat_sessions/*.json 批量导入）
+        allowedExtensions: const ['json', 'zip'],
       );
       if (files.isEmpty) return;
+      // v5 P2-20：zip 分流——DeepSeek 网页端导出 ZIP 批量导入
+      final zipPath = files.first.path?.toLowerCase() ?? '';
+      if (zipPath.endsWith('.zip')) {
+        await _importDeepSeekZip(files.first);
+        return;
+      }
       final bytes = await files.first.readAsBytes();
       final data = jsonDecode(utf8.decode(bytes));
       if (data is! Map<String, dynamic>) {
@@ -1382,6 +1391,66 @@ class _DataPageState extends State<_DataPage> with _Cfg {
                     'p2': result.personas,
                   })
               : tr('导入失败'));
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, trParams('导入失败: {p0}', {'p0': e}),
+            error: true);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// v5 P2-20：DeepSeek 网页端「导出数据」ZIP 批量导入。
+  /// 解包 chat_sessions/*.json → 逐会话走既有 /api/import/deepseek
+  /// （后端 id 去重 422，批量下逐个如实汇总）。
+  Future<void> _importDeepSeekZip(PlatformFile zipFile) async {
+    try {
+      final zipBytes = await zipFile.readAsBytes();
+      final extracted = extractDeepSeekSessionsFromZip(zipBytes);
+      if (!mounted) return;
+      if (!extracted.hasData) {
+        TopToast.show(
+            context, tr('ZIP 中未找到 DeepSeek 会话（chat_sessions/*.json）'));
+        return;
+      }
+      setState(() => _busy = true);
+      var imported = 0;
+      final failed = <String>[];
+      final skippedFrags = <String, int>{};
+      for (final session in extracted.sessions) {
+        try {
+          final r = await api.importDeepSeekWeb(session);
+          if (r['ok'] == true) {
+            imported++;
+            final sf = r['skipped_fragments'];
+            if (sf is Map) {
+              sf.forEach((k, v) {
+                final key = k.toString();
+                skippedFrags[key] = (skippedFrags[key] ?? 0) + ((v as num?) ?? 0).toInt();
+              });
+            }
+          } else {
+            failed.add((session['title'] ?? session['id'] ?? '?').toString());
+          }
+        } catch (_) {
+          failed.add((session['title'] ?? session['id'] ?? '?').toString());
+        }
+      }
+      if (!mounted) return;
+      var msg = trParams('DeepSeek ZIP 导入完成：成功 {p0} / {p1} 个会话',
+          {'p0': imported, 'p1': extracted.sessions.length});
+      if (skippedFrags.isNotEmpty) {
+        final totalSkipped = skippedFrags.values.reduce((a, b) => a + b);
+        msg += trParams('（跳过 {p0} 个工具/提示片段）', {'p0': totalSkipped});
+      }
+      if (extracted.skipped.isNotEmpty) {
+        msg += trParams('（{p0} 个文件跳过）', {'p0': extracted.skipped.length});
+      }
+      if (failed.isNotEmpty) {
+        msg += trParams('；重复或失败 {p0} 个', {'p0': failed.length});
+      }
+      TopToast.show(context, msg);
     } catch (e) {
       if (mounted) {
         TopToast.show(context, trParams('导入失败: {p0}', {'p0': e}),
