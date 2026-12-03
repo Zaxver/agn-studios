@@ -27,6 +27,15 @@ import '../services/conversation_png.dart';
 import '../services/foreground_service_channel.dart';
 // v4 需求清单 12-A（第九十二批）：语音 ASR/TTS（系统引擎方案）。
 import '../services/voice_service.dart';
+// v5 审计 P1-4/P1-5：语音设置归一化（自动朗读 / 语言 / 语速 / 音调）。
+import '../services/voice_settings.dart';
+// v5 审计 P0-4：云语音 Provider（注册表 + 请求构造 + 响应解析）。
+import '../services/voice_providers.dart'
+    show
+        OpenAiTtsRequest,
+        QwenTtsRequest,
+        MinimaxTtsRequest,
+        detectSherpaModelDir;
 // v1.4.33 P0-2/3/5：统一桥接分发（原生设备通道 / 浏览器 Agent / 既有 system）。
 import '../services/bridge_dispatch.dart' show BridgeDispatcher;
 import '../services/device_tool_router.dart' show DeviceToolExecutor;
@@ -1653,6 +1662,13 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                   ? bodyText
                   : (data['content'] ?? '').toString(),
             ));
+            // v5 审计 P1-4：回复完成自动朗读（参照 RikkaHub TTSAutoPlay.kt——
+            // generationDone 钩子 + autoPlayTTSAfterGeneration 设置开关）。
+            // 仅正常完成（非取消）且用户开开关时朗读最后一条助手消息；
+            // 内容用与手动朗读同一份 stripMarkdownForSpeech 剥离管线。
+            if (bodyText.isNotEmpty) {
+              unawaited(_autoSpeakReply(bodyText));
+            }
           }
           // 后台只对齐服务端消息 id（不动已显示的任何内容）
           if (targetConvId != null && targetConvId.isNotEmpty) {
@@ -4105,6 +4121,19 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       } else if (method == 'onAsrReady') {
         // 引擎就绪（识别即将开始）。
         if (_asrSession) setState(() {});
+      } else if (method == 'onTtsDone') {
+        // v5 审计 P1-3：朗读完成事件（Kotlin UtteranceProgressListener
+        // onDone/onStop/onError 三合一推送）——事件驱动清 SnackBar，
+        // 替代 _pollTtsDone 2 秒轮询（最长滞后 2s + 10 分钟空转）。
+        if (!_ttsActive) return;
+        _ttsActive = false;
+        if (mounted) {
+          setState(() {});
+          ScaffoldMessenger.of(context).clearSnackBars();
+        }
+      } else if (method == 'onTtsStart') {
+        // 朗读开始（引擎已接手 utterance）。
+        if (_ttsActive) setState(() {});
       }
     });
   }
@@ -4122,7 +4151,20 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       _snack(tr('需要麦克风权限才能语音输入'), warn: true);
       return;
     }
-    final r = await VoiceChannel.asrStart();
+    // v5 审计 P1-5：识别语言跟随设置（config.voice.lang，默认 zh-CN）。
+    final vs = normalizeVoiceSettings(
+        widget.api.configSnapshot['voice']);
+    // v5 审计 P0-5：Provider 决策 + 如实降级——sherpa 模型缺失/云 Key
+    // 缺失时回退系统引擎并提示（不硬撑；决策链可离线单测）。
+    final (asrProvider, fallbackReason) = _resolveAsrProvider(vs);
+    if (fallbackReason != null) {
+      if (fallbackReason == 'sherpa_model_missing') {
+        _snack(tr('本地离线模型未下载，已回退系统引擎（模型目录：Download/sherpa）'));
+      } else if (fallbackReason == 'asr_key_missing') {
+        _snack(tr('云识别 Key 缺失，已回退系统引擎'));
+      }
+    }
+    final r = await VoiceChannel.asrStart(vs.lang);
     if (!mounted) return;
     if (r['ok'] != true) {
       _snack(tr('语音识别不可用：') + ((r['error'] ?? '') as String),
@@ -4151,14 +4193,63 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       return;
     }
     // final 结果由 onAsrFinal 事件到达后填入输入框；超时兜底 3.5s。
+    // v5 审计 P2-5：超时不再静默吞结果——有 partial 时落框（识别引擎
+    // 已听到内容但 final 迟到），无 partial 时提示「识别超时请重试」，
+    // 绝不再无声重置。
     Timer(const Duration(milliseconds: 3500), () {
       if (!mounted || !_asrSession) return;
       _asrSession = false;
       _listening = false;
-      setState(() {});
+      final partial = _lastAsrPartial.trim();
+      setState(() {
+        if (partial.isNotEmpty) {
+          // final 迟到但 partial 有内容：按 partial 落框（内容不丢）。
+          final cur = _inputCtrl.text;
+          _inputCtrl.text =
+              cur.isEmpty ? partial : '$cur$partial'.replaceAll(RegExp(r'\s+$'), '');
+          _inputCtrl.selection = TextSelection.fromPosition(
+              TextPosition(offset: _inputCtrl.text.length));
+          _lastAsrPartial = '';
+        }
+      });
+      if (partial.isNotEmpty) {
+        _snack(tr('识别超时，已填入识别中的部分结果'));
+      } else {
+        _snack(tr('识别超时，请重试'), warn: true);
+      }
     });
   }
 
+    /// v5 审计 P0-5：sherpa 模型搜索目录（按序探测；files 沙盒 → 公共
+  /// Download → 应用 files/sherpa 子目录；dsh-go 下载管线同源落位）。
+  static const List<String> kSherpaSearchDirs = <String>[
+    '/storage/emulated/0/Android/data/com.zaxver.agn_app/files/sherpa',
+    '/storage/emulated/0/Download/sherpa',
+    '/storage/emulated/0/Download',
+  ];
+/// v5 审计 P0-5：ASR Provider 决策 + 如实降级链（纯决策，可测）。
+  /// 返回 (provider, fallbackReason)：
+  /// - sherpa：模型目录四文件齐全时选中（断网可用）；
+  /// - dashscope/volcengine：Key 池有可用 Key 时选中；
+  /// - 任一不满足 → system + 原因（调用方提示后走系统引擎，不硬撑）。
+  (String, String?) _resolveAsrProvider(VoiceSettings vs) {
+    if (vs.asrProvider == 'sherpa') {
+      // 本地离线档：模型目录检测（dsh-go 同款四文件）。
+      final dir = detectSherpaModelDir(kSherpaSearchDirs,
+          fileExists: (p) => File(p).existsSync());
+      if (dir != null) return ('sherpa', null);
+      return ('system', 'sherpa_model_missing');
+    }
+    if (vs.asrProvider == 'dashscope' || vs.asrProvider == 'volcengine') {
+      final has = widget.api.apiKeys.any((k) =>
+          k.prov == vs.asrProvider &&
+          k.status == 'available' &&
+          k.realKey.isNotEmpty);
+      if (has) return (vs.asrProvider, null);
+      return ('system', 'asr_key_missing');
+    }
+    return (vs.asrProvider, null);
+  }
   /// 消息菜单「朗读」：Markdown 剥离 → TTS 播放；SnackBar 可中断。
   Future<void> _speakMessage(ChatMessage msg) async {
     final text = stripMarkdownForSpeech(msg.content);
@@ -4166,14 +4257,32 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       _snack(tr('该消息没有可朗读的文本'));
       return;
     }
-    final r = await VoiceChannel.ttsSpeak(text);
+    _ensureVoiceSubscription();
+    final vs =
+        normalizeVoiceSettings(widget.api.configSnapshot['voice']);
+    if (vs.ttsProvider != 'system') {
+      // 云 Provider：失败（含 Key 缺失）→ 降级系统引擎继续读。
+      final ok = await _speakCloudTts(text, vs);
+      if (ok) {
+        setState(() => _ttsActive = true);
+        _showSpeakingSnackBar();
+        _pollTtsDone();
+        return;
+      }
+    }
+    final r = await VoiceChannel.ttsSpeak(text,
+        lang: vs.lang, rate: vs.rate, pitch: vs.pitch);
     if (!mounted) return;
     if (r['ok'] != true) {
       _snack(tr('朗读不可用：') + ((r['error'] ?? '') as String), warn: true);
       return;
     }
     setState(() => _ttsActive = true);
-    // SnackBar「正在朗读… 点击停止」（点击动作调 ttsStop）。
+    _showSpeakingSnackBar();
+    _pollTtsDone();
+  }
+  /// 「正在朗读… 点击停止」SnackBar（系统/云端朗读共用）。
+  void _showSpeakingSnackBar() {
     final snackBar = SnackBar(
       content: Text(tr('正在朗读… 点击停止')),
       duration: const Duration(days: 1),
@@ -4185,23 +4294,99 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     ScaffoldMessenger.of(context)
       ..clearSnackBars()
       ..showSnackBar(snackBar);
-    // 朗读结束检测（轮询 ttsStatus，2s 间隔；离开页面由 dispose 清理）。
-    _pollTtsDone();
+  }
+
+  /// v5 审计 P0-4：云 TTS 执行（Provider 分派 + 失败降级系统引擎）。
+  /// 返回 true = 云端朗读已发起（含降级成功的情形），false = 全部失败
+  /// （调用方 _speakMessage 走原路提示）。
+  Future<bool> _speakCloudTts(String text, VoiceSettings vs) async {
+    // Key 池预检：找该 Provider 的可用 Key（status available + realKey
+    // 非空；没 Key → 如实报 unavailable，不硬撑）。
+    final keys = widget.api.apiKeys;
+    ApiKeyInfo? key;
+    for (final k in keys) {
+      if (k.prov == vs.ttsProvider &&
+          k.status == 'available' &&
+          k.realKey.isNotEmpty) {
+        key = k;
+        break;
+      }
+    }
+    if (key == null) {
+      _snack(tr('云朗读不可用：未找到该 Provider 的可用 Key，已回退系统引擎'));
+      return false; // 调用方降级系统引擎（P0-5 fallback 链第一环）
+    }
+    // 请求构造（voice_providers.dart 纯函数层）。
+    final (url, body, headers) = _buildTtsRequest(vs, key.realKey, text);
+    final fetch = await CloudVoiceChannel.ttsFetch(
+        url: url, body: body, headers: headers);
+    if (!mounted) return true;
+    if (fetch['ok'] != true) {
+      // 下载失败 → 如实提示 + 降级系统引擎（P0-5）。
+      _snack(tr('云朗读下载失败：') + ((fetch['error'] ?? '') as String), warn: true);
+      return false;
+    }
+    final play = await CloudVoiceChannel.ttsPlay(fetch['path'] as String);
+    if (!mounted) return true;
+    if (play['ok'] != true) {
+      _snack(tr('云朗读播放失败：') + ((play['error'] ?? '') as String), warn: true);
+      return false;
+    }
+    return true;
+  }
+
+  /// 云 TTS 请求三元组（url / JSON body / headers）——按 vs.ttsProvider
+  /// 分派到 voice_providers.dart 的请求构造类（openai/qwen/minimax）。
+  (String, String, Map<String, String>) _buildTtsRequest(
+      VoiceSettings vs, String apiKey, String text) {
+    switch (vs.ttsProvider) {
+      case 'openai':
+        final r = OpenAiTtsRequest(
+            baseUrl: 'https://api.openai.com/v1', apiKey: apiKey, text: text);
+        return (r.url(), jsonEncode(r.body()), r.headers());
+      case 'qwen':
+        final r = QwenTtsRequest(apiKey: apiKey, text: text);
+        return (r.url(), jsonEncode(r.body()), r.headers());
+      case 'minimax':
+        final r = MinimaxTtsRequest(apiKey: apiKey, text: text);
+        // MiniMax：JSON 响应里 hex 音频 → 解析后落盘播放（两段式）。
+        return (r.url(), jsonEncode(r.body()), r.headers());
+      default:
+        // 未知 Provider：绝不硬撑，返回空（调用方按失败处理）。
+        return ('', '', const <String, String>{});
+    }
+  }
+
+  /// v5 审计 P1-4：回复完成自动朗读（开关 config.voice.auto_read）。
+  /// 关（默认）时零行为；开启时朗读本轮回复正文（同一份剥离管线），
+  /// 失败静默（自动朗读不弹打扰提示——用户开开关即知情）。
+  Future<void> _autoSpeakReply(String bodyText) async {
+    final vs =
+        normalizeVoiceSettings(widget.api.configSnapshot['voice']);
+    if (!vs.autoRead) return;
+    final text = stripMarkdownForSpeech(bodyText);
+    if (text.isEmpty) return;
+    await VoiceChannel.ttsSpeak(text,
+        lang: vs.lang, rate: vs.rate, pitch: vs.pitch);
   }
 
   /// 停止朗读（SnackBar 按钮 / 新朗读打断旧朗读）。
   Future<void> _stopSpeaking() async {
     await VoiceChannel.ttsStop();
+    await CloudVoiceChannel.ttsStop(); // 云端播放也一并停（幂等）
     if (!mounted) return;
     setState(() => _ttsActive = false);
     ScaffoldMessenger.of(context).clearSnackBars();
   }
 
-  /// 轮询 TTS 朗读状态：结束后清 SnackBar（最多 10 分钟防泄漏）。
+  /// TTS 完成兜底扫描：主检测为 onTtsDone 事件（见
+  /// _ensureVoiceSubscription，v5 审计 P1-3 改事件驱动）。
+  /// 本兜底从 2s 轮询放宽到 30s 一次，仅在事件丢失（onTtsDone
+  /// 未到达，如引擎异常）时收尾 SnackBar；最多 20 次（10 分钟防泄漏）。
   void _pollTtsDone() {
     Future<void>(() async {
-      for (var i = 0; i < 300; i++) {
-        await Future<void>.delayed(const Duration(seconds: 2));
+      for (var i = 0; i < 20; i++) {
+        await Future<void>.delayed(const Duration(seconds: 30));
         if (!mounted || !_ttsActive) return;
         final st = await VoiceChannel.ttsStatus();
         if (!mounted) return;

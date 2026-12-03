@@ -1122,6 +1122,36 @@ const Map<String, String> _en = {
   '该消息没有可朗读的文本': 'Nothing to read aloud in this message',
   '朗读不可用：': 'Text-to-speech unavailable: ',
   '正在朗读… 点击停止': 'Reading aloud… Tap to stop',
+  // ── v5 审计 P1-4/P1-5（语音域批）：语音设置 + ASR 超时提示 ──
+  '语音': 'Voice',
+  // ── v5 审计 P0-4（云 Provider 下拉）：语音引擎组 ──
+  '语音引擎': 'Voice engines',
+  '识别引擎（ASR Provider）': 'ASR provider',
+  '朗读引擎（TTS Provider）': 'TTS provider',
+  '系统引擎（内置免费，零 Key；dsh-go 同款兜底位）':
+      'System engine (built-in, free, no key; same fallback as dsh-go)',
+  '系统引擎（内置免费，零 Key）': 'System engine (built-in, free, no key)',
+  '云朗读：Key 缺失或网络失败时自动回退系统引擎':
+      'Cloud TTS: falls back to system engine when key is missing or network fails',
+  // ── v5 审计 P0-5（断网回退提示）──
+  '本地离线模型未下载，已回退系统引擎（模型目录：Download/sherpa）':
+      'Local offline model not downloaded; fell back to system engine (model dir: Download/sherpa)',
+  '云识别 Key 缺失，已回退系统引擎':
+      'Cloud ASR key missing; fell back to system engine',
+  '自动朗读 · 语言 · 语速音调': 'Auto-read · Language · Rate/Pitch',
+  '回复完成自动朗读': 'Auto-read replies when done',
+  '每轮回复正常完成时用语音朗读正文（Markdown 先剥离；取消的回复不读）':
+      'Read each completed reply aloud (Markdown stripped first; cancelled replies are not read)',
+  '识别与朗读语言': 'Speech & TTS language',
+  '语音识别与朗读共用该语言（默认跟随简体中文）；系统引擎按语言分派，机型无对应语言数据时如实报错。':
+      'ASR and TTS share this language (defaults to Simplified Chinese); engines dispatch by locale and report honestly when language data is missing.',
+  '朗读语速': 'Speech rate',
+  '朗读音调': 'Speech pitch',
+  '语速/音调默认 1.0（正常）；范围 0.1–3.0，实时保存，下次朗读生效。':
+      'Rate/pitch default 1.0 (normal); range 0.1–3.0, saved instantly, effective on the next playback.',
+  '识别超时，请重试': 'Recognition timed out, please retry',
+  '识别超时，已填入识别中的部分结果':
+      'Recognition timed out; partial result filled in',
   // ── v4 需求清单六章（第一百零二批）：chat 模式三预设回答 ──
   '建议回复': 'Suggested replies',
   '创建时间 {p0} · {p1}': 'Created {p0} · {p1}',
@@ -2332,6 +2362,36 @@ const Map<String, String> _ja = {
   '该消息没有可朗读的文本': '読み上げるテキストがありません',
   '朗读不可用：': '読み上げを利用できません：',
   '正在朗读… 点击停止': '読み上げ中… タップで停止',
+  // ── v5 审计 P1-4/P1-5（语音域批）：语音设置 + ASR 超时提示 ──
+  '语音': '音声',
+  // ── v5 审计 P0-4（云 Provider 下拉）：语音引擎组 ──
+  '语音引擎': '音声エンジン',
+  '识别引擎（ASR Provider）': '認識エンジン（ASR Provider）',
+  '朗读引擎（TTS Provider）': '読み上げエンジン（TTS Provider）',
+  '系统引擎（内置免费，零 Key；dsh-go 同款兜底位）':
+      'システムエンジン（内蔵無料、キー不要；dsh-go と同じフォールバック）',
+  '系统引擎（内置免费，零 Key）': 'システムエンジン（内蔵無料、キー不要）',
+  '云朗读：Key 缺失或网络失败时自动回退系统引擎':
+      'クラウド読み上げ：キー不足やネットワーク失敗時はシステムエンジンへ自動フォールバック',
+  // ── v5 审计 P0-5（断网回退提示）──
+  '本地离线模型未下载，已回退系统引擎（模型目录：Download/sherpa）':
+      'ローカルオフラインモデル未ダウンロードのため、システムエンジンへフォールバックしました（モデル置き場：Download/sherpa）',
+  '云识别 Key 缺失，已回退系统引擎':
+      'クラウド認識キー不足のため、システムエンジンへフォールバックしました',
+  '自动朗读 · 语言 · 语速音调': '自動読み上げ · 言語 · 速度/ピッチ',
+  '回复完成自动朗读': '返信完了時に自動読み上げ',
+  '每轮回复正常完成时用语音朗读正文（Markdown 先剥离；取消的回复不读）':
+      '完了した各返信を音声で読み上げます（Markdown は先に除去；キャンセルされた返信は読み上げません）',
+  '识别与朗读语言': '音声認識と読み上げの言語',
+  '语音识别与朗读共用该语言（默认跟随简体中文）；系统引擎按语言分派，机型无对应语言数据时如实报错。':
+      '音声認識と読み上げはこの言語を共有します（既定は簡体字中国語）；エンジンは言語で振り分け、言語データがない機種では正直にエラーを報告します。',
+  '朗读语速': '読み上げ速度',
+  '朗读音调': '読み上げピッチ',
+  '语速/音调默认 1.0（正常）；范围 0.1–3.0，实时保存，下次朗读生效。':
+      '速度/ピッチは既定 1.0（標準）；範囲 0.1–3.0、即時保存で次回の読み上げから有効。',
+  '识别超时，请重试': '認識がタイムアウトしました。再試行してください',
+  '识别超时，已填入识别中的部分结果':
+      '認識がタイムアウトしました。認識途中の部分的な結果を入力欄に反映しました',
   // ── v4 需求清单六章（第一百零二批）：chat 模式三预设回答 ──
   '建议回复': '返信候補',
   '创建时间 {p0} · {p1}': '作成 {p0} · {p1}',
