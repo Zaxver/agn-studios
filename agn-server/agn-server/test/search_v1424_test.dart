@@ -26,11 +26,14 @@ void main() {
       expect(resolveSearchProvider('SEARXNG'), SearchProvider.searxng);
     });
 
-    test('未知 / 空 / null 回落 ddg', () {
-      expect(resolveSearchProvider(null), SearchProvider.ddg);
-      expect(resolveSearchProvider(''), SearchProvider.ddg);
-      expect(resolveSearchProvider('weird'), SearchProvider.ddg);
-      expect(resolveSearchProvider(123), SearchProvider.ddg);
+    test('未知 / 空 / null 回落 bingRss（v5 P1-11 起默认源切换）', () {
+      expect(resolveSearchProvider(null), SearchProvider.bingRss);
+      expect(resolveSearchProvider(''), SearchProvider.bingRss);
+      expect(resolveSearchProvider('weird'), SearchProvider.bingRss);
+      expect(resolveSearchProvider(123), SearchProvider.bingRss);
+      // v5 P1-11：显式 ddg / duckduckgo 仍走具名 case，不受默认切换影响。
+      expect(resolveSearchProvider('ddg'), SearchProvider.ddg);
+      expect(resolveSearchProvider('duckduckgo'), SearchProvider.ddg);
     });
   });
 

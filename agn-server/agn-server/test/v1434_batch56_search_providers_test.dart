@@ -17,8 +17,8 @@ void main() {
     expect(resolveSearchProvider('rikkahub'), SearchProvider.rikkahub);
     expect(resolveSearchProvider('rikka'), SearchProvider.rikkahub);
     expect(resolveSearchProvider('rikka-search'), SearchProvider.rikkahub);
-    // 未识别仍默认 ddg（既有语义零回归）
-    expect(resolveSearchProvider('unknown-xx'), SearchProvider.ddg);
+    // 未识别仍默认 bingRss（v5 P1-11 后语义零回归）
+    expect(resolveSearchProvider('unknown-xx'), SearchProvider.bingRss);
   });
 
   test('S2 名称映射：六家 name 输出正确', () {

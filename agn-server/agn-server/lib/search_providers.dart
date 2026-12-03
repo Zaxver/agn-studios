@@ -46,11 +46,15 @@ enum SearchProvider {
   bingApi,
 }
 
-/// 从配置值解析 provider，未知/空 → 默认 ddg。
+/// 从配置值解析 provider，未知/空 → 默认 bingRss（v5 审计 P1-11：
+/// 未配置时回落免 Key 的 Bing RSS 免费源，对标 LineCode 默认 bing_rss_free）。
 SearchProvider resolveSearchProvider(dynamic raw) {
   switch (raw.toString().toLowerCase().trim()) {
     case 'bing':
       return SearchProvider.bing;
+    case 'ddg':
+    case 'duckduckgo':
+      return SearchProvider.ddg;
     case 'custom':
       return SearchProvider.custom;
     case 'tavily':
@@ -107,9 +111,12 @@ SearchProvider resolveSearchProvider(dynamic raw) {
     case 'bing-api':
     case 'bingapi':
       return SearchProvider.bingApi;
-    case 'ddg':
     default:
-      return SearchProvider.ddg;
+      // v5 审计 P1-11：未配置 provider 的回落改为 bingRss（Bing RSS 免费源，
+      // 免 Key 即可用，对标 LineCode 默认 bing_rss_free——此前回落 ddg
+      // （HTML 抓取）在反爬环境下首个请求就易失败）。显式配置 'ddg'/
+      // 'duckduckgo' 走上方具名 case，不受影响。
+      return SearchProvider.bingRss;
   }
 }
 
@@ -257,6 +264,39 @@ int _maxResults(dynamic raw) {
   if (n < 1) return 1;
   if (n > 20) return 20;
   return n;
+}
+/// v5 审计 P1-12：custom 源的认证位置双字段（对标 LineCode
+/// webSearch.apiKeyHeader / apiKeyParam）。
+///   - `api_key_header`：认证头名（如 'X-Api-Key'）。非空 → 认证走 Header。
+///   - `api_key_param`：Query 参数名（如 'api_key'）。非空 → 认证走 Query。
+/// 两字段可同时配（Header + Query 都带）；都为空（默认）→ 无认证，
+/// custom 源仍是纯 HTML/JSON 抓取，历史行为零变化。
+/// `api_key` 为空时即使配了认证字段也不发空值（绝不发空认证头）。
+class CustomAuthSpec {
+  final String headerName;
+  final String paramName;
+  final String apiKey;
+  const CustomAuthSpec({
+    this.headerName = '',
+    this.paramName = '',
+    this.apiKey = '',
+  });
+  bool get hasHeader => headerName.isNotEmpty && apiKey.isNotEmpty;
+  bool get hasParam => paramName.isNotEmpty && apiKey.isNotEmpty;
+  bool get isEnabled => hasHeader || hasParam;
+}
+/// 从 search 配置段解析 custom 源认证字段（键名对齐 LineCode
+/// webSearch.apiKeyHeader / webSearch.apiKeyParam）。header 名做最小
+/// 规范化（trim；首尾空白），param 名同样 trim；两者均不猜测默认值。
+CustomAuthSpec resolveCustomAuth(Map<String, dynamic> cfg) {
+  final header = (cfg['api_key_header'] ?? '').toString().trim();
+  final param = (cfg['api_key_param'] ?? '').toString().trim();
+  final key = (cfg['api_key'] ?? '').toString().trim();
+  return CustomAuthSpec(
+    headerName: header,
+    paramName: param,
+    apiKey: key,
+  );
 }
 
 /// 为 API 型 provider 构造请求规格；ddg/bing/custom 返回 null。
@@ -509,9 +549,37 @@ ApiSearchSpec? buildApiSearchSpec(
       );
     case SearchProvider.ddg:
     case SearchProvider.bing:
-    case SearchProvider.custom:
     case SearchProvider.js:
       return null;
+    case SearchProvider.custom:
+      // v5 审计 P1-12：custom 源配置了认证双字段（api_key_header /
+      // api_key_param）时走 API 型请求规格（含认证头/Query 认证）；
+      // 未配置时保持历史行为（返回 null → buildSearchUri HTML 抓取路径）。
+      final auth = resolveCustomAuth(cfg);
+      if (!auth.isEnabled) return null;
+      final ep = (cfg['custom_endpoint'] ?? '').toString().trim();
+      final q = Uri.encodeQueryComponent(query);
+      final base = ep.isEmpty ? 'https://html.duckduckgo.com/html/' : ep;
+      // custom 端点含 {q} 占位符时先替换再追加认证参数（占位符优先级最高）。
+      final String urlBase;
+      if (base.contains('{q}')) {
+        urlBase = base.replaceAll('{q}', q);
+      } else if (!base.contains('?')) {
+        urlBase = '$base?q=$q';
+      } else {
+        urlBase = '$base&q=$q';
+      }
+      final url = auth.hasParam
+          ? '${urlBase}${urlBase.contains('?') ? '&' : '?'}'
+              '${auth.paramName}=${Uri.encodeQueryComponent(auth.apiKey)}'
+          : urlBase;
+      return ApiSearchSpec(
+        uri: Uri.parse(url),
+        method: 'GET',
+        headers: <String, String>{
+          if (auth.hasHeader) auth.headerName: auth.apiKey,
+        },
+      );
   }
 }
 // ───────── v1.4.34 审计 O2：JS 自定义搜索源（两段式契约） ─────────

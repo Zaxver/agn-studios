@@ -35,6 +35,11 @@ class ModelIconMatcher {
         RegExp(r'zhipu|z\.ai|zai|bigmodel|智谱|glm|codegeex|cogview|cogvideox'),
         'zhipu-color.png'),
     _IconRule(RegExp(r'mistral'), 'mistral-color.png'),
+    // v5 审计 P2-9b：LM Studio 本地模型图标（此前无规则——lmstudio /
+    // lm-studio / lm studio 的模型全部落默认图标）。规则置于 meta/llama
+    // 之前：lmstudio-llama 这类名字必须先命中 lmstudio，否则会被
+    // meta 规则的 'llama' 抢先。资产为 Simple Icons 官方 7 段横条标志。
+    _IconRule(RegExp(r'lm[-_ ]?studio'), 'lmstudio.png'),
     _IconRule(RegExp(r'meta\b|llama|muse'), 'meta-color.png'),
     _IconRule(RegExp(r'hunyuan|tencent|\bhy(\b|\d)'), 'hunyuan-color.png'),
     _IconRule(RegExp(r'gemma'), 'gemma-color.png'),
@@ -50,8 +55,13 @@ class ModelIconMatcher {
     _IconRule(RegExp(r'xai'), 'xai.png'),
     _IconRule(RegExp(r'juhenext'), 'juhenext.png'),
     // v4 第 89 批：Kimi K 字官方图标接线——月之暗面品牌统一为 Kimi，
-    // 原 moonshot 规则并入本条（moonshot.png 资产保留未删）
-    _IconRule(RegExp(r'kimi|moonshot|月之暗面|k3'), 'kimi-color.png'),
+    // 原 moonshot 规则并入本条（moonshot.png 资产保留未删）。
+    // v5 审计 P2-9c：收窄 k3 误命中——k3 曾匹配任意含 'k3' 的模型名
+    // （如 k3-sd），改为 k3 后必须紧跟版本号（k3.5）、结尾或空白
+    // （(?=[.\d\s]|$)），k3-sd 这类连字后缀不命中。
+    _IconRule(
+        RegExp(r'kimi|moonshot|月之暗面|\bk3(?=[.\d\s]|$)'),
+        'kimi-color.png'),
     _IconRule(RegExp(r'302'), '302ai.png'),
     _IconRule(RegExp(r'step|阶跃'), 'stepfun-color.png'),
     _IconRule(RegExp(r'intern|书生'), 'internlm-color.png'),
@@ -63,7 +73,10 @@ class ModelIconMatcher {
     _IconRule(RegExp(r'vercel'), 'vercel.png'),
     _IconRule(RegExp(r'groq'), 'groq.png'),
     _IconRule(RegExp(r'tokenpony|小马算力'), 'tokenpony.png'),
-    _IconRule(RegExp(r'ling|ring|百灵'), 'ling.png'),
+    // v5 审计 P2-9c：ling 误命中（ring/herring 等含 'ling' 子串）收窄——
+    // 词边界 + 百灵中文名；'ring' 从规则中移除（与百灵模型无关，曾把
+    // 任意含 ring 的模型名误匹配为百灵）。
+    _IconRule(RegExp(r'\bling\b|百灵'), 'ling.png'),
     _IconRule(RegExp(r'mimo|xiaomi|小米'), 'xiaomimimo.png'),
     _IconRule(RegExp(r'longcat'), 'longcat-color.png'),
     _IconRule(RegExp(r'elevenlabs'), 'elevenlabs.png'),

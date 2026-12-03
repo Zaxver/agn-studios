@@ -429,6 +429,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   String? _quickError; // 拉取失败如实展示（不冒充空列表）
   // v1.4.0：思考深度 6 档（off/low/medium/high/xhigh/max）
   String _effortLevel = 'medium';
+  // v5 审计 P1-2/P1-22：闪电模式（父 agent 只编排、活派给子代理）——
+  // 接线前为 EffortPanel 纯本地态，开关切换对生成零影响（假开关）。
+  bool _lightningMode = false;
   final List<String> _pendingQueue = []; // 长按发送 → 待发送队列
   /// v1.4.2：点停止时已提示过（done(cancelled) 到达不再重复提示）
   bool _stopNotified = false;
@@ -1114,6 +1117,20 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               : null;
           if (fixedModel != null) {
             setState(() => _selectedModel = fixedModel.id);
+          } else if (fixed == null) {
+            // v5 审计 P2-37：'last' 策略真记忆——冷启动回读上次使用的模型
+            // （ResumeStore last_model_id，发送/切换时更新）。此前一律
+            // models.first（首个启用模型），'last' 名不副实。模型已删/
+            // 无记录 → 回落 models.first（旧行为零回归）。
+            final lastId = await ResumeStore.loadLastModelId();
+            final lastModel =
+                lastId.isNotEmpty && models.any((m) => m.id == lastId)
+                    ? models.firstWhere((m) => m.id == lastId)
+                    : null;
+            if (mounted) {
+              setState(() => _selectedModel =
+                  lastModel?.id ?? models.first.id);
+            }
           } else {
             setState(() => _selectedModel = models.first.id);
           }
@@ -2075,6 +2092,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       if (_effortLevel != 'off' &&
           widget.api.modelSupportsEffort(_selectedModel ?? ''))
         'effort': _effortLevel,
+      // v5 审计 P1-2/P1-22：闪电模式（父 agent 只做编排，活全部派给
+      // 子代理）——后端 llm.dart 在 system 提示词注入「只编排不执行」指令。
+      if (_lightningMode) 'lightning': true,
       // 联网搜索 / 角色卡（后端注入 system 提示词与搜索结果）
       'search': _searchEnabled,
       if (_activePersona != null) 'persona': _activePersona,
@@ -5171,6 +5191,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                     : null,
                 onTap: () {
                   setState(() => _selectedModel = m['id'] as String);
+                  // v5 审计 P2-37：记录上次使用模型（'last' 策略数据源）
+                  ResumeStore.saveLastModelId(m['id'] as String);
                   Navigator.pop(ctx);
                 },
               ),
@@ -5699,6 +5721,22 @@ for (final p in widget.api.personas)
               tps: _lastTps,
               onChanged: (v) {
                 if (mounted) setState(() => _effortLevel = v);
+              },
+              // v5 审计 P1-2/P1-22：闪电开关真接线（initialLightning 回显 +
+              // onLightningChanged 持有到 State，发送时携带 lightning 键）。
+              initialLightning: _lightningMode,
+              onLightningChanged: (v) {
+                if (mounted) setState(() => _lightningMode = v);
+              },
+              // v5 审计 P2-36：皮肤持久化——初始读 config.ui.effort_skin，
+              // 切换写回（PATCH /api/config 同一真源，App 重启后皮肤保留）。
+              initialSkinId: ((widget.api.configSnapshot['ui']
+                          as Map?)?['effort_skin'] as String?) ??
+                  'fluid',
+              onSkinChanged: (id) {
+                widget.api.patchConfig({
+                  'ui': {'effort_skin': id}
+                });
               },
             ),
           ),

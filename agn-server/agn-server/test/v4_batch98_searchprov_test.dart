@@ -288,11 +288,11 @@ void main() {
       expect(tavily.method, 'POST');
       expect(tavily.headers['Authorization'], 'Bearer k');
     });
-    test('P8c 默认源仍是 ddg（本批不切换默认，行为零回归）', () {
-      expect(resolveSearchProvider('unknown-xx'), SearchProvider.ddg);
-      expect(resolveSearchProvider(null), SearchProvider.ddg);
-      expect(resolveSearchProvider(''), SearchProvider.ddg);
-      expect(searchProviderName(SearchProvider.ddg), 'ddg');
+    test('P8c 默认源回落 bingRss（v5 P1-11 起切换，ddg 具名保留）', () {
+      expect(resolveSearchProvider('unknown-xx'), SearchProvider.bingRss);
+      expect(resolveSearchProvider(null), SearchProvider.bingRss);
+      expect(resolveSearchProvider(''), SearchProvider.bingRss);
+      expect(searchProviderName(SearchProvider.bingRss), 'bingRss');
     });
     test('P8d 新三家在 HTML 抓取路径的兜底与既有 API 型一致（防御路径）',
         () {

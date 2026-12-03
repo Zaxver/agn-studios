@@ -619,11 +619,18 @@ class LlmService {
 
   /// 组装 system 提示词（v1.4.0 注入链，每段可开关）：
   /// UA 行 → 工具调用提示词 → 系统提示词 → 角色卡 → 用户人设 → 手动注入
-  String buildSystem({Map<String, dynamic>? persona, bool search = false, String? userQuery, String? model, String? convId}) {
+  String buildSystem({Map<String, dynamic>? persona, bool search = false, String? userQuery, String? model, String? convId, bool lightning = false}) {
     final agent = _cfgMap(store.config['agent']);
     final pr = _cfgMap(store.config['prompts']);
     bool on(String k) => pr[k] != false;
     final parts = <String>[];
+    // 0. 闪电模式（v5 审计 P1-2/P1-22）：父 agent 只做编排，活全部
+    // 派给子代理——不开闪电时零注入（零回归）。
+    if (lightning) {
+      parts.add('【闪电模式】你处于闪电编排模式：只做任务拆解与派发，'
+          '把全部实际工作分派给子代理（agent 工具）执行，自己不直接'
+          '产出长内容；子代理结果返回后由你汇总收尾。');
+    }
     // 1. UA（一句话，如 AGN2.0/mobile）
     if (on('ua_enabled') && (pr['ua_text'] ?? '').toString().isNotEmpty) {
       parts.add('[${pr['ua_text']}]');
@@ -1324,6 +1331,11 @@ String relevantMemories(String? query) {
     required String model,
     String? effort,
     bool search = false,
+    // v5 审计 P1-2/P1-22：闪电模式——父 agent 只做编排，活全部派给
+    // 子代理（buildSystem 注入「只编排不执行」指令段）。
+    bool lightning = false,
+    // v5 审计 P1-20：WebUI 流式开关——请求级覆盖 general.stream。
+    bool? streamOverride,
     Map<String, dynamic>? persona,
     List<String> attachments = const [],
     bool Function()? isCancelled,
@@ -1565,6 +1577,8 @@ String relevantMemories(String? query) {
           content: content,
           searchCtx: searchCtx,
           persona: persona,
+          lightning: lightning,
+          streamOverride: streamOverride,
           attachments: attachments,
           isCancelled: isCancelled,
           onEvent: onEvent,
@@ -1772,6 +1786,10 @@ String relevantMemories(String? query) {
     required String content,
     required String searchCtx,
     required Map<String, dynamic>? persona,
+    // v5 审计 P1-2/P1-22：闪电模式（buildSystem 注入编排指令段）
+    bool lightning = false,
+    // v5 审计 P1-20：WebUI 流式开关——请求级覆盖 general.stream。
+    bool? streamOverride,
     List<String> attachments = const [],
     bool Function()? isCancelled,
     required void Function(Map<String, dynamic>) onEvent,
@@ -1924,7 +1942,7 @@ String relevantMemories(String? query) {
     //     role 可配 user/assistant/system（默认 system）；超界夹逼到头。
     // 未命中任何分档条目时 msgs 结构与旧版逐字一致（零回归）。
     final sysPrompt =
-        buildSystem(persona: persona, userQuery: content, model: model, convId: convId);
+        buildSystem(persona: persona, userQuery: content, model: model, convId: convId, lightning: lightning);
     final lb = _pendingLorebookSystem;
     _pendingLorebookSystem = null; // 单次消费，防跨请求泄漏
     final chat = <Map<String, dynamic>>[
@@ -1933,10 +1951,11 @@ String relevantMemories(String? query) {
           : {
               'role': h['role'],
               'content': _userContent(h['content'] as String, '',
-                  (h['attachments'] as List).map((e) => e.toString()).toList())
+                  (h['attachments'] as List).map((e) => e.toString()).toList(),
+                  modelInfo: modelInfo)
             }),
-      {'role': 'user', 'content': _userContent(content, searchCtx, attachments)},
-    ];
+      {'role': 'user', 'content': _userContent(content, searchCtx, attachments, modelInfo: modelInfo)},
+];
     // at_depth：插入点索引 = chat.length - depth（同点按条目序排列）。
     final depthMap = <int, List<Map<String, dynamic>>>{};
     for (final d in (lb?.atDepth ?? const <Map<String, dynamic>>[])) {
@@ -1963,9 +1982,10 @@ String relevantMemories(String? query) {
       ...?followUpMessages,
     ];
 
-    // 流式开关：general.stream（设置页「流式输出」）真实控制请求模式
+    // 流式开关：general.stream（设置页「流式输出」）真实控制请求模式；
+    // v5 审计 P1-20：WebUI 参数页 streamToggle 请求级覆盖优先。
     final g = _cfgMap(store.config['general']);
-    final streamEnabled = g['stream'] != false;
+    final streamEnabled = streamOverride ?? (g['stream'] != false);
     // v1.4.25 §6 P1④：Provider 抽象层——按 provider 配置选择原生上游协议
     // （OpenAI Chat / Responses / Anthropic Messages / Google Gemini），
     // 自定义 HTTP 头与请求体覆盖一并透传。OpenAI 特有参数只在该协议下注入。
@@ -1989,6 +2009,8 @@ String relevantMemories(String? query) {
         // v3 报告 7.4（第七十二批）：思考档位——模型级 thinking_level 优先，
         // 会话 effort（用户当轮切换）其次；均为 off 时不发送（既有行为）。
         // 读取走 model_config 纯函数（旧数据无字段 → 'off'，零破坏）。
+        // v5 审计 P2-34：effort 归一收敛到 effectiveEffort（见下方
+        // protocolOptions），openaiChat 继续走 builtinOverrides 既有键位。
         if (effort != null && effort != 'off')
           'reasoning_effort': effort
         else if (modelThinkingLevel(modelInfo) != 'off')
@@ -2000,6 +2022,21 @@ String relevantMemories(String? query) {
       // 的 serverTools / serverToolOptions 参数（不走 bodyOverrides：
       // List 类型 override 会整体覆盖 function tools，必须追加）。
     };
+    // v5 审计 P2-34：effort 多协议映射——此前仅 openaiChat 注入
+    // reasoning_effort，Responses / Anthropic / Gemini 三协议下切档位
+    // 完全无效（假开关）。现在档位统一经 effortProtocolOptions 映射到
+    // 各协议官方推理键，经 protocolOptions 传入 buildUpstreamRequest：
+    //   Responses → reasoning.effort
+    //   Anthropic → thinking {type:'enabled', budget_tokens:N}
+    //   Gemini    → generationConfig.thinkingConfig.thinkingBudget
+    // openaiChat 保持既有 reasoning_effort 路径（避免双写）。
+    final effectiveEffort = (effort != null && effort != 'off')
+        ? effort
+        : modelThinkingLevel(modelInfo);
+    final effortOpts = effortProtocolOptions(
+      protocol: protocol,
+      effort: effectiveEffort == 'off' ? null : effectiveEffort,
+    );
     final spec = buildUpstreamRequest(
       protocol: protocol,
       base: base,
@@ -2021,6 +2058,8 @@ String relevantMemories(String? query) {
       serverTools: _serverToolDeclarations(prov),
       serverToolOptions: _serverToolOptions(prov),
       customHeaders: customHeaders,
+      // v5 审计 P2-34：effort 档位多协议映射（见上方 effortProtocolOptions）。
+      protocolOptions: effortOpts.isEmpty ? null : effortOpts,
       bodyOverrides: <String, dynamic>{
         ...builtinOverrides,
         ...?userOverrides,
@@ -2330,6 +2369,8 @@ String relevantMemories(String? query) {
         content: content,
         searchCtx: searchCtx,
         persona: persona,
+        lightning: lightning,
+        streamOverride: streamOverride,
         attachments: attachments,
         isCancelled: isCancelled,
         onEvent: onEvent,
@@ -2445,19 +2486,28 @@ thinkingMs: ttftMs,
     return v;
   }
 
-  /// 用户消息内容：文本注入 + 图片走 OpenAI vision parts
-  dynamic _userContent(
-      String content, String searchCtx, List<String> attachments) {
+  /// 用户消息内容：文本注入 + 图片走 OpenAI vision parts。
+  /// v5 审计 P1-21：modelInfo 声明不支持图片（input_types 不含 image
+  /// 且旧 vision 开关未开）时，图片不再硬塞 vision parts——降级为文本
+  /// 说明（附件名 + 如实提示），既不静默丢弃也不伪造图片理解。
+  dynamic _userContent(String content, String searchCtx, List<String> attachments,
+      {Map<String, dynamic>? modelInfo}) {
     final textBuf = StringBuffer();
     if (searchCtx.isNotEmpty) textBuf.write('【搜索结果】\n$searchCtx\n\n');
     textBuf.write(content);
     final images = <File>[];
     final texts = <String>[];
+    // v5 审计 P1-21：模型不支持图片时图片降级为文本说明（附件名 +
+    // 如实提示），不硬塞 vision parts（上游会报错或静默丢图）。
+    final bool visionOk = modelInfo == null || modelSupportsImage(modelInfo);
     for (final a in attachments) {
       final f = File('$workspaceDir/uploads/$a');
       if (!f.existsSync()) continue;
-      if (_imageMime(f) != null) {
+      if (_imageMime(f) != null && visionOk) {
         images.add(f);
+      } else if (_imageMime(f) != null && !visionOk) {
+        texts.add('【附件：$a（图片）】当前模型未声明支持图片输入'
+            '（input_types 不含 image），图片内容未发送。');
       } else if (isDocumentFile(a)) {
         // v1.4.25 §3-A2#16：PDF/DOCX/PPTX/EPUB 等走真实正文抽取，
         // 不再把二进制当字符串塞进上下文（解析失败也不假装成功）。

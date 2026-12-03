@@ -105,7 +105,10 @@ Map<String, dynamic> buildSearchConfigPatch({
   String customEndpoint = '',
   int? maxResults,
 }) {
-  final id = normalizeSearchSourceId(providerId) ?? 'ddg';
+  // v5 审计 P1-11：默认搜索源从 ddg（HTML 抓取，反爬易失败）切换为
+  // bing_rss（Bing RSS 免费源，免 Key 即可用），与后端
+  // resolveSearchProvider 的 default 回落保持一致。
+  final id = normalizeSearchSourceId(providerId) ?? 'bing_rss';
   final out = <String, dynamic>{'provider': id};
   if (keyShown) out['api_key'] = apiKey.trim();
   if (searchSourceHasEndpoint(id)) {

@@ -65,10 +65,21 @@ class ApiEngine {
 
   // ---------------- 引擎参数：读 ----------------
   Response _getParams(Request req) {
+    // v5 审计 P2-33：runtime.* 参数读运行时真源（注册表），config 无此键——
+    // 不显示假 defaultValue，registry 未注入时如实标注 null。
+    final params = readEngineParams(store.config);
+    final reg = registry;
+    for (final p in params) {
+      if (p['key'] == 'runtime.parallel.max_concurrent') {
+        p['value'] = reg?.maxConcurrent;
+        p['note'] = (p['note'] ?? '').toString() +
+            (reg == null ? '（并行任务表未注入，当前值不可用）' : '（当前值：${reg.maxConcurrent}）');
+      }
+    }
     return _json(<String, dynamic>{
       'ok': true,
       'version': agnSoftwareVersion,
-      'params': readEngineParams(store.config),
+      'params': params,
       'models': _modelIds.toList()..sort(),
       'note': '读写与 App 设置页同一份 store.config（点路径深合并），'
           '无第二套真源；范围口径取自后端实际校验处。',
@@ -88,15 +99,74 @@ class ApiEngine {
             for (final e in body.entries)
               if (e.key != 'params') e.key: e.value,
           };
+    // v5 审计 P2-33：runtime.* 参数是运行时型（存注册表等进程内状态，
+    // 不落 config 持久键）——先从 patch 分流，校验后转发对应运行时通道。
+    final runtimePatch = <String, dynamic>{};
+    final persistPatch = <String, dynamic>{};
+    for (final e in patch.entries) {
+      if (e.key.startsWith('runtime.')) {
+        runtimePatch[e.key] = e.value;
+      } else {
+        persistPatch[e.key] = e.value;
+      }
+    }
+    // 运行时型：runtime.parallel.max_concurrent → registry.setMaxConcurrent。
+    // 校验复用规格表（类型/范围一致），registry 未注入时如实 400。
+    final runtimeApplied = <String, Object?>{};
+    for (final e in runtimePatch.entries) {
+      final spec = engineParamSpecOf(e.key);
+      if (spec == null) {
+        return _json(<String, dynamic>{
+          'ok': false,
+          'error': '未知参数「${e.key}」',
+        }, 400);
+      }
+      // v5 P2-33：coerce 抛 EngineParamException（类型/范围非法）——
+      // 转成 400 响应而非让异常冒泡成 500。
+      Object? v;
+      try {
+        v = coerceEngineParam(spec, e.value, modelIds: _modelIds);
+      } on EngineParamException catch (ex) {
+        return _json(<String, dynamic>{'ok': false, 'error': ex.message},
+            400);
+      }
+      if (e.key == 'runtime.parallel.max_concurrent') {
+        final reg = registry;
+        if (reg == null) {
+          return _json(<String, dynamic>{
+            'ok': false,
+            'error': '并行任务表未注入，无法调整 ${e.key}',
+          }, 400);
+        }
+        if (!reg.setMaxConcurrent(v as int)) {
+          return _json(<String, dynamic>{
+            'ok': false,
+            'error': '${e.key} 越界（允许 ${spec.min}..${spec.max}）',
+          }, 400);
+        }
+        runtimeApplied[e.key] = v;
+      }
+    }
+    if (persistPatch.isEmpty && runtimeApplied.isEmpty) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': '没有需要更新的参数（body 为空）',
+      }, 400);
+    }
     try {
-      final applied = applyEngineParams(store.config, patch,
-          modelIds: _modelIds);
-      store.markDirty();
-      store.log('info', 'engine',
-          '引擎参数已更新：${applied.keys.join(', ')}');
+      final applied = persistPatch.isEmpty
+          ? <String, Object?>{}
+          : applyEngineParams(store.config, persistPatch,
+              modelIds: _modelIds);
+      if (persistPatch.isNotEmpty) store.markDirty();
+      final allKeys = <String>[
+        ...applied.keys,
+        ...runtimeApplied.keys,
+      ];
+      store.log('info', 'engine', '引擎参数已更新：${allKeys.join(', ')}');
       return _json(<String, dynamic>{
         'ok': true,
-        'applied': applied,
+        'applied': <String, Object?>{...applied, ...runtimeApplied},
         'params': readEngineParams(store.config),
       });
     } on EngineParamException catch (e) {
