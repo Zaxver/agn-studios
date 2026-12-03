@@ -25,20 +25,22 @@ class FloatingChatMessage {
 
 class FloatingChatChannel {
   static const _ch = MethodChannel('agn/floating_chat');
-
   static bool _installed = false;
   static void Function(String text, String conversationId)? _onMessage;
   static void Function(String conversationId)? _onConversationSelected;
-
+  // v5 审计 S-5：语音按钮触摸回调（action=down/up/cancel + 会话 id）。
+  static void Function(String action, String conversationId)? _onVoiceTouch;
   /// 安装 Kotlin→Dart 回调（幂等；重复调用会覆盖回调）。
   static void install({
     void Function(String text, String conversationId)? onMessage,
     void Function(String conversationId)? onConversationSelected,
+    void Function(String action, String conversationId)? onVoiceTouch,
   }) {
     if (onMessage != null) _onMessage = onMessage;
     if (onConversationSelected != null) {
       _onConversationSelected = onConversationSelected;
     }
+    if (onVoiceTouch != null) _onVoiceTouch = onVoiceTouch;
     if (_installed) return;
     _installed = true;
     _ch.setMethodCallHandler((call) async {
@@ -54,6 +56,14 @@ class FloatingChatChannel {
           final args = call.arguments;
           final id = (args is Map ? args['id'] : null)?.toString() ?? '';
           if (id.isNotEmpty) _onConversationSelected?.call(id);
+          break;
+        case 'onVoiceTouch':
+          // v5 审计 S-5：语音按钮按下/松手（ASR start/stop 由调用方接线）。
+          final args = call.arguments;
+          final action = (args is Map ? args['action'] : null)?.toString() ?? '';
+          final convId =
+              (args is Map ? args['conversationId'] : null)?.toString() ?? '';
+          _onVoiceTouch?.call(action, convId);
           break;
       }
       return null;
@@ -124,5 +134,14 @@ class FloatingChatChannel {
   /// 关闭悬浮聊天窗（简单版，忽略返回结构）。
   static Future<void> dismiss() async {
     await _safe(() => _ch.invokeMethod('dismissChat'));
+  }
+  /// v5 审计 S-5：向浮层输入框写入文本（ASR final 结果落框用；
+  /// append=true 时在现有文本后追加）。
+  static Future<Map<String, dynamic>?> updateInput(String text,
+      {bool append = false}) async {
+    final r = await _safe(() => _ch.invokeMethod<Map<dynamic, dynamic>>(
+          'updateInput', {'text': text, 'append': append},
+        ));
+    return r == null ? null : Map<String, dynamic>.from(r);
   }
 }

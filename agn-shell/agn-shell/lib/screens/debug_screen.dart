@@ -10,6 +10,7 @@
 /// 按等级提权（root → su -c）。
 library;
 
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart' as pm;
 import '../services/agn_api.dart';
@@ -17,6 +18,9 @@ import '../services/crash_channel.dart';
 import '../services/agn_theme.dart';
 import '../services/brand.dart';
 import '../services/floating_chat_channel.dart';
+// v5 审计 S-5：浮窗语音通话（ASR 事件 + 设置读取）。
+import '../services/voice_service.dart';
+import '../services/voice_settings.dart';
 import '../services/system_channel.dart';
 import '../widgets/top_toast.dart';
 import '../l10n/app_strings.dart';
@@ -299,7 +303,52 @@ class _DebugScreenState extends State<DebugScreen>
           .map((c) => {'id': c.id, 'title': c.title})
           .toList();
       final firstId = sessions.isNotEmpty ? sessions.first['id']! : '';
-      // 回调：浮层输入 → 主应用聊天链路发送 → 回推浮层消息刷新。
+      // v5 审计 S-5：语音按钮回调——按下 asrStart（跟随 config.voice.lang），
+      // partial 实时落浮层输入框（updateInput append），松手 asrStop，
+      // final 到达追加落框。识别文本停留输入框：用户确认后点发送（与主
+      // 聊天页微信式追加一致，不自动发送）。回复到达后按 auto_read
+      // 开关自动朗读（TTS 全链路）。
+      var voiceSession = false;
+      StreamSubscription<Map<String, dynamic>>? voiceSub;
+      void startVoice() {
+        voiceSub?.cancel();
+        voiceSession = true;
+        final vs =
+            normalizeVoiceSettings(widget.api.configSnapshot['voice']);
+        VoiceChannel.asrStart(vs.lang).then((r) {
+          if (r['ok'] != true) {
+            voiceSession = false;
+            if (mounted) {
+              TopToast.show(
+                  context, tr('语音识别不可用：') + ((r['error'] ?? '') as String));
+            }
+          }
+        });
+      }
+      void endVoice() {
+        if (!voiceSession) return;
+        VoiceChannel.asrStop();
+      }
+      voiceSub = VoiceChannel.events.listen((e) {
+        if (!voiceSession) return;
+        final m = e['__method'] as String? ?? '';
+        if (m == 'onAsrPartial') {
+          final t = (e['text'] ?? '').toString();
+          if (t.trim().isNotEmpty) {
+            FloatingChatChannel.updateInput(t.trim());
+          }
+        } else if (m == 'onAsrFinal') {
+          final t = (e['text'] ?? '').toString().trim();
+          if (t.isNotEmpty) {
+            FloatingChatChannel.updateInput(t);
+          }
+          voiceSession = false;
+        } else if (m == 'onAsrError') {
+          voiceSession = false;
+        }
+      });
+      // 回调：浮层输入 → 主应用聊天链路发送 → 回推浮层消息刷新
+      //（S-5：发送完成 = 本轮回复生成，auto_read 开启时自动朗读）。
       FloatingChatChannel.install(
         onMessage: (text, conversationId) async {
           try {
@@ -307,6 +356,23 @@ class _DebugScreenState extends State<DebugScreen>
             await widget.api.httpRaw('POST', '/api/chat/text',
                 {'conversation_id': convId, 'content': text});
             await _pushFloatingMessages(convId);
+            // v5 审计 S-5：语音通话闭环——回复送达后自动朗读（开关
+            // config.voice.auto_read，与主聊天页 P1-4 同源钩子）。
+            final vs =
+                normalizeVoiceSettings(widget.api.configSnapshot['voice']);
+            if (vs.autoRead) {
+              final conv = await widget.api.getConversation(convId);
+              final last = conv.messages.isNotEmpty
+                  ? conv.messages.last
+                  : null;
+              if (last != null && last.role == 'assistant') {
+                final body = stripMarkdownForSpeech(last.content);
+                if (body.isNotEmpty) {
+                  VoiceChannel.ttsSpeak(body,
+                      lang: vs.lang, rate: vs.rate, pitch: vs.pitch);
+                }
+              }
+            }
           } catch (_) {
             if (mounted) {
               TopToast.show(context, tr('悬浮聊天发送失败（后端未连接）'));
@@ -315,6 +381,16 @@ class _DebugScreenState extends State<DebugScreen>
         },
         onConversationSelected: (conversationId) =>
             _pushFloatingMessages(conversationId),
+        onVoiceTouch: (action, conversationId) {
+          if (action == 'down') {
+            startVoice();
+          } else if (action == 'up') {
+            endVoice();
+          } else if (action == 'cancel') {
+            voiceSession = false;
+            VoiceChannel.asrCancel();
+          }
+        },
       );
       final r = await FloatingChatChannel.showChat(sessions: sessions);
       if (mounted) {
