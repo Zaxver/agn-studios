@@ -28,6 +28,13 @@ import 'goal.dart';
 // 导入/激活/删除 + 断点续跑执行引擎；当前无可用包，动作枚举仅 noop 占位）。
 import 'patch_engine.dart';
 import 'dart:typed_data' show Uint8List;
+// v5 S-2：subpack 高权限子包工具域（发现二进制 + PE/APK 只读解析）。
+import 'subpack_tools.dart'
+    show
+        SubpackService,
+        apkZipInfo,
+        parsePeSummary,
+        sandboxSubpackPath;
 import 'importer.dart' show importFrom;
 import 'migration_rikka_operit.dart'
     show migrateExport, migrateImport;
@@ -200,6 +207,9 @@ class ApiExtras {
     root.delete('/api/patches/<id>', _deletePatch);
     root.get('/api/patches/state', _getPatchState);
     root.post('/api/patches/run', _runPatch);
+    // —— v5 S-2：subpack 高权限子包工具域（Operit core/subpack 对标）——
+    root.post('/api/subpack/tool', _runSubpackTool);
+    root.post('/api/subpack/analyze', _analyzeBinary);
   }
 
   // ---------------- 通用辅助 ----------------
@@ -2686,7 +2696,100 @@ class ApiExtras {
       final r = await patchEngine.run(id);
       return _json(r.toJson());
     } on PatchEngineException catch (e) {
-      return _json({'ok': false, 'error': e.message}, 404);
+return _json({'ok': false, 'error': e.message}, 404);
     }
+  }
+
+  // ---------------- v5 S-2：subpack 高权限子包工具域 ----------------
+
+  /// 后端内 SubpackService 实例（懒构造；store 绑定）。
+  SubpackService? _subpack;
+  SubpackService get subpack => _subpack ??= SubpackService(store);
+
+  /// POST /api/subpack/tool —— 工具二进制执行（apksigner / zipalign /
+  /// keytool；workspace 沙箱 + 结构化 argv，不走 shell）。
+  /// body：{tool: apksigner|zipalign|keytool, args: [...], timeout_secs?}
+  /// 工具名白名单外 → 400（防任意命令执行）。
+  Future<Response> _runSubpackTool(Request req) async {
+    final body = await _body(req);
+    final tool = (body['tool'] ?? '').toString().trim();
+    const allowed = <String>{'apksigner', 'zipalign', 'keytool'};
+    if (!allowed.contains(tool)) {
+      return _json({
+        'ok': false,
+        'error': 'unknown tool: $tool（支持 apksigner / zipalign / keytool）',
+      }, 400);
+    }
+    final rawArgs = body['args'];
+    if (rawArgs is! List) {
+      return _json({'ok': false, 'error': 'args 必须是数组'}, 400);
+    }
+    final args = rawArgs.map((e) => e.toString()).toList();
+    // 参数白名单防线：工具路径外的绝对路径 / 命令注入形态拒绝
+    for (final a in args) {
+      if (a.contains(';') || a.contains('&&') || a.contains('|')) {
+        return _json({
+          'ok': false,
+          'error': '参数含 shell 元字符，已拒绝（结构化 argv 直跑）',
+        }, 400);
+      }
+    }
+    final timeoutSecs = ((body['timeout_secs'] ?? 0) as num?)?.toInt() ?? 0;
+    final r = await subpack.runToolBinary(tool, args,
+        timeout: Duration(seconds: timeoutSecs > 0 ? timeoutSecs : 60));
+    return _json(r, r['ok'] == true ? 200 : 422);
+  }
+
+  /// POST /api/subpack/analyze —— 二进制只读分析（纯 Dart PE/APK 解析，
+  /// 零依赖零执行）。body：{file: <workspace 相对路径>}。
+  Future<Response> _analyzeBinary(Request req) async {
+    final body = await _body(req);
+    final rel = (body['file'] ?? '').toString();
+    final path = sandboxSubpackPath(rel, _wsRoot);
+    if (path == null) {
+      return _json({'ok': false, 'error': '非法路径（空或含 ..）'}, 400);
+    }
+    final f = File(path);
+    if (!f.existsSync()) {
+      return _json({'ok': false, 'error': '文件不存在: $rel'}, 404);
+    }
+    Uint8List bytes;
+    try {
+      bytes = f.readAsBytesSync();
+    } catch (e) {
+      return _json({'ok': false, 'error': '读取失败: $e'}, 400);
+    }
+    // 先 PE 后 APK（MZ 头判定 PE；PK 头判定 ZIP/APK）
+    if (bytes.length >= 2 && bytes[0] == 0x4D && bytes[1] == 0x5A) {
+      final pe = parsePeSummary(bytes);
+      return _json({
+        'ok': true,
+        'kind': 'pe',
+        'file': rel,
+        'is_pe': pe.isPe,
+        'dos_signature': pe.dosSignature,
+        'machine': pe.machine,
+        'sections': pe.sections,
+        'resource_table_rva': pe.resourceTableRva,
+        'resource_table_size': pe.resourceTableSize,
+        'icon_group_count': pe.iconGroupCount,
+        'size_bytes': bytes.length,
+      });
+    }
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x50 &&
+        bytes[1] == 0x4B) {
+      final info = apkZipInfo(bytes);
+      return _json({
+        'ok': true,
+        'kind': 'apk',
+        'file': rel,
+        ...info,
+      });
+    }
+    return _json({
+      'ok': false,
+      'error': '未识别格式（非 PE / 非 ZIP）：MZ 或 PK 魔数均未命中',
+    }, 422);
   }
 }
