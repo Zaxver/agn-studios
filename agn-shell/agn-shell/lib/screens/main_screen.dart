@@ -31,6 +31,8 @@ import '../services/voice_service.dart';
 import '../services/bridge_dispatch.dart' show BridgeDispatcher;
 import '../services/device_tool_router.dart' show DeviceToolExecutor;
 import '../services/system_channel.dart';
+
+import 'toolbox_screens.dart' show ToolboxScreen;
 // v4 需求清单 12-D（第一百零七批）：通知 / 提醒（四类系统通知 + 深链）。
 import '../services/notify_service.dart';
 import '../services/message_queue.dart';
@@ -2728,6 +2730,13 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                   Navigator.push(context,
                       MaterialPageRoute(builder: (_) => const AdvancedScreen()));
                   break;
+                // v5 S-1：工具箱（Operit toolbox 七屏对标入口）
+                case 'toolbox':
+                  Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) => ToolboxScreen(api: widget.api)));
+                  break;
                 case 'tester':
                   Navigator.push(
                     context,
@@ -2777,6 +2786,15 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                   const Icon(Icons.science_outlined, size: 18),
                   const SizedBox(width: 10),
                   Text(tr('工具测试器')),
+                ]),
+              ),
+              // v5 S-1：工具箱入口（Operit toolbox 对标）
+              PopupMenuItem(
+                value: 'toolbox',
+                child: Row(children: [
+                  const Icon(Icons.apps_outlined, size: 18),
+                  const SizedBox(width: 10),
+                  Text(tr('工具箱')),
                 ]),
               ),
             ],
