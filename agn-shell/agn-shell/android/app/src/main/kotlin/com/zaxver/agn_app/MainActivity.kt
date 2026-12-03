@@ -82,6 +82,8 @@ class MainActivity : FlutterActivity() {
         try { ScreenPickChannel(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         // v4 需求清单 12-A（第九十二批）：语音 ASR/TTS 通道（系统引擎方案）
         try { VoiceBridge(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
+        // v5 审计 P0-4：云语音 Provider 通道（HTTP TTS 下载+播放执行层）
+        try { CloudVoiceBridge(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         // v4 需求清单 12-D（第一百零七批）：通知 / 提醒通道（四类通知 + 本地提醒）
         try { NotifyBridge(this).attach(flutterEngine.dartExecutor.binaryMessenger) } catch (e: Exception) { /* no-op */ }
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "agn/system")

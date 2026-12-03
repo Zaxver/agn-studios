@@ -5,6 +5,8 @@
 //   - ASR：asrStart(lang) / asrStop / asrCancel / asrAvailable；
 //     partial + final 两级结果事件（onAsrPartial / onAsrFinal）；
 //   - TTS：ttsSpeak(text, lang, rate, pitch) / ttsStop / ttsStatus；
+//     完成事件 onTtsDone（v5 P1-3：UtteranceProgressListener 事件驱动，
+//     前端不再 2s 轮询 ttsStatus）；
 //
 // 如实边界（与 SystemChannel._safe 同口径）：
 // - 插件缺失/通道异常一律 ok:false，绝不冒充成功；
@@ -97,7 +99,8 @@ class VoiceChannel {
   static Future<bool> asrAvailable() async =>
       (await _call('asrAvailable'))['available'] == true;
 
-  /// 开始语音识别（长按说话）。
+  /// 开始语音识别（长按说话）。[lang] 由设置页语音分组持久化
+  /// （config.voice.lang，P1-5：默认 zh-CN，不再全链路硬编码）。
   static Future<Map<String, dynamic>> asrStart(
           [String lang = 'zh-CN']) =>
       _call('asrStart', {'lang': lang});
@@ -108,7 +111,9 @@ class VoiceChannel {
   /// 放弃识别（取消）。
   static Future<Map<String, dynamic>> asrCancel() => _call('asrCancel');
 
-  /// 朗读文本（lang 默认跟随识别语言；rate/pitch 默认 1.0 预留）。
+  /// 朗读文本（lang 默认跟随识别语言；rate/pitch 由设置页语音分组
+  /// 持久化——P1-5：config.voice.rate / config.voice.pitch）。
+  /// 完成事件 onTtsDone（P1-3：Kotlin UtteranceProgressListener 推送）。
   static Future<Map<String, dynamic>> ttsSpeak(String text,
           {String lang = 'zh-CN', double rate = 1.0, double pitch = 1.0}) =>
       _call('ttsSpeak',
@@ -119,4 +124,67 @@ class VoiceChannel {
 
   /// TTS 引擎状态。
   static Future<Map<String, dynamic>> ttsStatus() => _call('ttsStatus');
+}
+
+/// v5 审计 P0-4：云语音 Provider 通道封装（agn/cloud_voice →
+/// CloudVoiceBridge.kt）。Dart 配置层（voice_providers.dart）构造
+/// url/body/headers，本类执行 HTTP 下载 + MediaPlayer 播放；
+/// 完成/出错事件 onCloudTtsDone 走 [events]（与系统 TTS 同一事件流，
+/// 供 UI 统一收尾）。
+class CloudVoiceChannel {
+  static const MethodChannel _ch = MethodChannel('agn/cloud_voice');
+
+  /// 下载云端 TTS 音频：POST [url]（[body] JSON 字符串）→ 落盘 →
+  /// 返回 {ok, path?, bytes?}。调用方（main_screen 云 TTS 分支）负责
+  /// Key 缺失预检与失败降级系统引擎（P0-5 fallback 链）。
+  static Future<Map<String, dynamic>> ttsFetch({
+    required String url,
+    required String body,
+    Map<String, String> headers = const {},
+  }) async {
+    try {
+      final r = await _ch.invokeMethod<dynamic>('cloudTtsFetch',
+          {'url': url, 'body': body, 'headers': headers});
+      if (r is Map) return Map<String, dynamic>.from(r);
+      return <String, dynamic>{'ok': false, 'error': 'invalid_channel_result'};
+    } on MissingPluginException {
+      return <String, dynamic>{
+        'ok': false,
+        'error': 'cloud_voice_unavailable',
+        'unavailable': true,
+      };
+    } catch (e) {
+      return <String, dynamic>{'ok': false, 'error': e.toString()};
+    }
+  }
+
+  /// 播放已下载的音频文件（path 来自 ttsFetch）。
+  static Future<Map<String, dynamic>> ttsPlay(String path) async {
+    try {
+      final r = await _ch.invokeMethod<dynamic>('cloudTtsPlay', {'path': path});
+      if (r is Map) return Map<String, dynamic>.from(r);
+      return <String, dynamic>{'ok': false, 'error': 'invalid_channel_result'};
+    } on MissingPluginException {
+      return <String, dynamic>{
+        'ok': false,
+        'error': 'cloud_voice_unavailable',
+        'unavailable': true,
+      };
+    } catch (e) {
+      return <String, dynamic>{'ok': false, 'error': e.toString()};
+    }
+  }
+
+  /// 停止云端播放（幂等）。
+  static Future<Map<String, dynamic>> ttsStop() async {
+    try {
+      final r = await _ch.invokeMethod<dynamic>('cloudTtsStop');
+      if (r is Map) return Map<String, dynamic>.from(r);
+      return <String, dynamic>{'ok': false, 'error': 'invalid_channel_result'};
+    } on MissingPluginException {
+      return <String, dynamic>{'ok': false, 'error': 'cloud_voice_unavailable'};
+    } catch (e) {
+      return <String, dynamic>{'ok': false, 'error': e.toString()};
+    }
+  }
 }
