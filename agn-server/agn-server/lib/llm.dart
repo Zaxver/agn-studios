@@ -154,14 +154,23 @@ Map<String, dynamic> _cfgMap(dynamic v) =>
 /// List<Map<String, dynamic>>，不 import / 不依赖 D（mcp_client.dart）的具体类型。
 // MCP_HOOK
 List<Map<String, dynamic>> mcpDynamicTools = <Map<String, dynamic>>[];
-
 /// v1.4.23：MCP 工具调用回调（由 bootstrap 的 McpRegistry 注入）。
 /// llm.dart 不 import mcp_client.dart，保持「工具循环」与具体 MCP 实现解耦；
 /// 未注入时 _runTool 的 default 分支仍返回原有「未知工具」。
 typedef McpToolInvoker = Future<Map<String, dynamic>> Function(
     String name, Map<String, dynamic> args);
-
 McpToolInvoker? mcpToolInvoker;
+// v5 P1-14：插件工具动态注册进 function calling。
+// 仿 MCP_HOOK 契约：ApiV1428 安装/卸载插件时把包内工具 schema 整体赋给
+// 本列表（_toolSchemas() 拼接在 mcpDynamicTools 之后），调用回调经
+// pluginToolInvoker 注入；llm.dart 不 import 插件运行时具体实现（D），
+// schema 仅依赖 List<Map<String, dynamic>>（与 mcpDynamicTools 同构）。
+// PLUGIN_TOOL_HOOK
+List<Map<String, dynamic>> pluginDynamicTools = <Map<String, dynamic>>[];
+/// v5 P1-14：插件工具调用回调（{tool, args} → {success, output}）。
+typedef PluginToolInvoker = Future<Map<String, dynamic>> Function(
+    String name, Map<String, dynamic> args);
+PluginToolInvoker? pluginToolInvoker;
 
 
 class _NoMockOverrides extends HttpOverrides {
@@ -3154,6 +3163,10 @@ thinkingMs: ttftMs,
       ...browserToolSchemas(),
       // MCP_HOOK：主 agent 注入的动态工具（mcpDynamicTools）在此拼接。
       ...mcpDynamicTools,
+      // v5 P1-14：插件工具动态注册（PLUGIN_TOOL_HOOK；ApiV1428 安装
+      // 插件时同步刷新 pluginDynamicTools，卸载时移除——与 mcpDynamicTools
+      // 同构拼接，模型即可 function calling 调用插件工具）。
+      ...pluginDynamicTools,
     ];
   }
 
@@ -5325,6 +5338,11 @@ thinkingMs: ttftMs,
           // v1.4.23 MCP_HOOK：未知工具优先交给已注入的 MCP 调用回调。
           final invoker = mcpToolInvoker;
           if (invoker != null) return await invoker(name, args);
+          // v5 P1-14：再交给插件工具回调（安装了含 tools 的插件时，
+          // PLUGIN_TOOL_HOOK 注入的 invoker 按包内脚本执行链返回
+          // {success, output}；未安装时保持原有「未知工具」语义）。
+          final pluginInvoker = pluginToolInvoker;
+          if (pluginInvoker != null) return await pluginInvoker(name, args);
           return {'success': false, 'output': '未知工具: $name'};
       }
     } catch (e) {

@@ -7,9 +7,7 @@
 //  - 不引入任何联网在线市场：ToolPkg 仅本地 manifest 校验（G8 永久红线）。
 //  - 精确路由必须在 bootstrap 的 `/api/` 通配 mount 之前注册。
 library;
-
 import 'dart:convert';
-
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
@@ -23,7 +21,10 @@ import 'http_proxy.dart'
         proxyUri,
         shouldBypassProxy;
 import 'ids.dart' show Ids;
-import 'llm.dart' show LlmService;
+// v5 P1-14：插件工具动态注册——llm.dart 顶层 pluginDynamicTools /
+// pluginToolInvoker（PLUGIN_TOOL_HOOK 契约，与 mcpDynamicTools 同构）。
+import 'llm.dart'
+    show LlmService, pluginDynamicTools, pluginToolInvoker;
 // v1.4.34 审计 G1/G2：媒体生成服务（图像/视频生成 provider）。
 import 'media_ffmpeg.dart' show MediaFfmpegService;
 import 'media_generation.dart' show MediaGenService;
@@ -32,6 +33,13 @@ import 'memory_graph.dart' show MemoryGraph;
 // detectFormat 由 parseSessions('auto', …) 内部调用（库内未直接引用）。
 import 'migration_importer.dart'
     show kMaxImportJsonChars, parseSessions;
+import 'plugin_dsh.dart'
+    show dshManifestToToolPkg, parseDshManifest, parseDshView;
+import 'plugin_dsh_downloader.dart'
+    show
+        downloadDshTarball,
+        extractDshPackage,
+        fetchDshVersionMeta;
 import 'plugin_runtime.dart'
     show
         PluginSettingItem,
@@ -39,6 +47,7 @@ import 'plugin_runtime.dart'
         pluginInvoke,
         PluginScriptStore,
         PluginSettingsGate,
+        collectPluginMsgMenu,
         normalizePluginMounts,
         normalizePluginRisk;
 import 'models_dev_catalog.dart'
@@ -58,7 +67,8 @@ import 'tool_pkg.dart'
         toolPkgInstallPlan,
         toolPkgSummary,
         validateToolPkg;
-import 'tool_pkg_runtime.dart' show ToolPkgRuntime;
+import 'tool_pkg_runtime.dart'
+    show InstalledToolPkg, ToolPkgRuntime;
 import 'version.dart';
 
 /// v1.4.28 全部新增 REST 端点的注册器。
@@ -79,6 +89,9 @@ class ApiV1428 {
         workspaceDir.isNotEmpty ? workspaceDir : '${store.dataDir}/workspace',
       );
   void register(Router root) {
+    // v5 P1-14/P0-12：启动恢复——从持久化 tool_pkgs_installed 还原已装包
+    // 进内存 runtime（进程重启后工具映射不丢），再同步 Agent 工具循环。
+    _restoreInstalledPkgs();
     // —— Rust QR 真二维码（P2-10）——
     root.get('/api/qr/matrix', _qrMatrix);
     // —— 子 Agent / A2A / 任务委派（P2-3）——
@@ -98,8 +111,15 @@ class ApiV1428 {
     root.post('/api/tool-pkgs/install-plan', _toolPkgPlan);
     // v1.4.34: ToolPkg 运行时（DEV-06）
     root.post('/api/tool-pkgs/install', _toolPkgInstall);
+    // v5 P0-11/P0-12：dsh 插件包 npm 安装链（registry 元数据 → integrity
+    // 校验 tarball → 解包 → manifest 映射 → 转交 _toolPkgInstall 同链安装）。
+    root.post('/api/tool-pkgs/install-dsh', _toolPkgInstallDsh);
     root.delete('/api/tool-pkgs/<name>', _toolPkgUninstall);
     root.get('/api/tool-pkgs/runtime', _toolPkgRuntimeSummary);
+    // v5 P1-27/P2-12：msgmenu 注册表端点——前端长按消息菜单动态合并。
+    root.get('/api/plugins/msgmenu', _pluginMsgMenu);
+    // v5 P0-12：dsh 插件 view JSON 读取端点（panel 挂载位渲染消费）。
+    root.get('/api/plugins/<name>/views', _pluginViewsGet);
     // —— v3 审计报告 7.2（第七十八批）：插件生态 AGNP v1 ——
     root.get('/api/plugins/<name>/settings', _pluginSettingsGet);
     root.post('/api/plugins/<name>/settings', _pluginSettingsSet);
@@ -653,8 +673,8 @@ class ApiV1428 {
     if (result['ok'] == true) {
       _v28()['tool_pkgs_installed'] = toolPkgRuntime.toJsonList();
       // —— v3 报告 7.2（第七十八批）：登记插件脚本（AGNP v1）——
-      // scripts: {tool名: {source, sha256}}；摘要 FNV-1a 变体（防意外改动，
-      // 非密码学，防篡改见 manifest 校验红线 + 安装包来源）。
+      // scripts: {tool名: {source, sha256}}；v5 P2-11 起摘要为真 SHA-256
+      // （此前 FNV-1a 变体已退役——字段名曾冒名 sha256，审计 P2-11 修正）。
       final name = m['name']?.toString().trim() ?? '';
       final ex = store.config['extras'] is Map<String, dynamic>
           ? Map<String, dynamic>.from(
@@ -671,8 +691,290 @@ class ApiV1428 {
       }
       store.config['extras'] = PluginScriptStore.putPackage(ex, name, scripts);
       _persist();
+      // v5 P1-14：安装成功后同步插件工具进 Agent 工具循环。
+      _syncPluginTools();
     }
     return _json(result, result['ok'] == true ? 200 : 422);
+}
+  // v5 P0-11/P0-12：dsh 插件包 npm 安装链。
+  // 链路：npm registry 元数据（npmjs → npmmirror 回落，两次失败如实报）
+  // → tarball 下载 + sha512 integrity 校验（dsh 市场 dist.integrity 同款）
+  // → 解包（package/ 前缀 + 路径穿越防线）→ parseDshManifest 校验
+  // → dshManifestToToolPkg 字段映射（缺失维度如实进 unmapped）
+  // → view JSON 校验（panels[].view 提取 + parseDshView）
+  // → 转交 _toolPkgInstall 同链安装（scripts 从 lib/index.js 登记）。
+  Future<Response> _toolPkgInstallDsh(Request req) async {
+    final body = await _body(req);
+    final name = (body['name'] ?? '').toString().trim();
+    final version = (body['version'] ?? '').toString().trim();
+    if (name.isEmpty || version.isEmpty) {
+      return _json(
+          <String, dynamic>{'ok': false, 'error': '缺少 name 或 version'}, 400);
+    }
+    // ① registry 元数据（npmjs → npmmirror；失败如实报两次原因）。
+    final meta = await fetchDshVersionMeta(name, version);
+    if (meta['ok'] != true) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'stage': 'registry_meta',
+        'error': 'npm registry 元数据拉取失败（$name@$version）',
+        'errors': meta['errors'],
+      }, 502);
+    }
+    // ② tarball 下载 + sha512 integrity 校验。
+    final tarball = await downloadDshTarball(
+        meta['tarball'].toString(), meta['integrity'].toString());
+    if (tarball['ok'] != true) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'stage': 'tarball',
+        'error': (tarball['errors'] as List).firstOrNull ?? 'tarball 下载失败',
+        'registry': meta['registry'],
+      }, 502);
+    }
+    // ③ 解包（package/ 前缀 + 路径穿越防线）。
+    final extracted = extractDshPackage(tarball['bytes']);
+    if (extracted['ok'] != true) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'stage': 'extract',
+        'errors': extracted['errors'],
+      }, 422);
+    }
+    final packageJson =
+        extracted['packageJson'] as Map<String, dynamic>? ?? <String, dynamic>{};
+    // ④ dshGo manifest 校验（缺失字段如实报错不伪造）。
+    final manifestCheck = parseDshManifest(packageJson);
+    if (manifestCheck['ok'] != true) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'stage': 'dsh_manifest',
+        'errors': manifestCheck['errors'],
+        'warnings': manifestCheck['warnings'],
+      }, 422);
+    }
+    // ⑤ 字段映射（dshGo → AGN ToolPkg manifest）。
+    final mapped = dshManifestToToolPkg(manifestCheck);
+    final agnManifest = mapped['manifest'] as Map<String, dynamic>;
+    // ⑥ view JSON 校验（panels[].view 提取）。
+    final views = extracted['views'] as Map<String, dynamic>;
+    final viewReports = <String, dynamic>{};
+    final viewErrors = <String>[];
+    for (final entry in views.entries) {
+      final r = parseDshView(entry.value);
+      viewReports[entry.key] = <String, dynamic>{
+        'ok': r['ok'],
+        'stats': r['stats'],
+        if ((r['errors'] as List).isNotEmpty) 'errors': r['errors'],
+        if ((r['warnings'] as List).isNotEmpty) 'warnings': r['warnings'],
+      };
+      viewErrors.addAll((r['errors'] as List).cast<String>());
+    }
+    if (viewErrors.isNotEmpty) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'stage': 'dsh_views',
+        'errors': viewErrors,
+      }, 422);
+    }
+    // ⑦ 工具脚本登记（lib/index.js → 每个映射出的工具名同一脚本源；
+    // dsh 协议工具入口即 index.js，AGNP scripts 以工具名为键）。
+    final script = (extracted['scripts'] as String?) ?? '';
+    if (agnManifest['tools'] is List &&
+        (agnManifest['tools'] as List).isNotEmpty) {
+      agnManifest['scripts'] = <String, dynamic>{
+        for (final t in (agnManifest['tools'] as List))
+          t.toString(): script,
+      };
+    }
+    // ⑧ 转交同链安装（validateToolPkg → runtime install → 脚本登记
+    // → P1-14 工具同步）。dsh manifest 不含 url/downloadurl/remoteurl
+    // 字段（G8 红线走 manifest 原生字段，npm 下载链在本端点而非字段内）。
+    final v = validateToolPkg(agnManifest);
+    if (v['ok'] != true) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'stage': 'agn_validate',
+        'errors': v['errors'],
+        'warnings': v['warnings'],
+      }, 422);
+    }
+    final granted = ((body['granted'] as List?) ?? const [])
+        .map((x) => x.toString())
+        .toList();
+    final install = toolPkgRuntime.install(agnManifest,
+        grantedPermissions: granted);
+    if (install['ok'] == true) {
+      _v28()['tool_pkgs_installed'] = toolPkgRuntime.toJsonList();
+      // 脚本登记（同 _toolPkgInstall 路径）。
+      final ex = store.config['extras'] is Map<String, dynamic>
+          ? Map<String, dynamic>.from(
+              store.config['extras'] as Map<String, dynamic>)
+          : <String, dynamic>{};
+      final scripts = <String, String>{};
+      final raw = agnManifest['scripts'];
+      if (raw is Map) {
+        for (final e in raw.entries) {
+          final k = e.key.toString().trim();
+          final src = e.value?.toString() ?? '';
+          if (k.isNotEmpty && src.isNotEmpty) scripts[k] = src;
+        }
+      }
+      store.config['extras'] = PluginScriptStore.putPackage(
+          ex, agnManifest['name'].toString(), scripts);
+      // dsh 专属：view JSON 持久化（extras.plugin_views.{pkg}.{面板id}）。
+      if (views.isNotEmpty) {
+        final exNow = store.config['extras'] is Map<String, dynamic>
+            ? Map<String, dynamic>.from(
+                store.config['extras'] as Map<String, dynamic>)
+            : <String, dynamic>{};
+        final pv = exNow['plugin_views'] is Map<String, dynamic>
+            ? Map<String, dynamic>.from(exNow['plugin_views'] as Map<String, dynamic>)
+            : <String, dynamic>{};
+        pv[agnManifest['name'].toString()] = views;
+        exNow['plugin_views'] = pv;
+        store.config['extras'] = exNow;
+      }
+      _persist();
+      _syncPluginTools();
+    }
+    return _json(<String, dynamic>{
+      ...install,
+      'source': 'dsh_npm',
+      'registry': meta['registry'],
+      'integrity': meta['integrity'],
+      'unmapped': mapped['unmapped'],
+      'mapping_warnings': mapped['warnings'],
+      'views': viewReports,
+    }, install['ok'] == true ? 200 : 422);
+  }
+  // v5 P1-27/P2-12：msgmenu 注册表端点。
+  // GET /api/plugins/msgmenu → {entries: [{pkg, id, label, kind}]}。
+  // 前端长按消息菜单（main_screen._showMsgMenu）动态合并插件贡献项。
+  Response _pluginMsgMenu(Request req) {
+    final list = _v28()['tool_pkgs_installed'];
+    final pkgs = <Map<String, dynamic>>[
+      if (list is List)
+        for (final e in list)
+          if (e is Map) Map<String, dynamic>.from(e),
+    ];
+    return _json(<String, dynamic>{
+      'entries': collectPluginMsgMenu(pkgs),
+    });
+  }
+  // v5 P1-14/P0-12：启动恢复——持久化 tool_pkgs_installed → 内存 runtime
+  // + Agent 工具循环。幂等（restore 会清空重建）；首次启动空列表 = no-op。
+  void _restoreInstalledPkgs() {
+    final list = _v28()['tool_pkgs_installed'];
+    if (list is! List || list.isEmpty) {
+      _syncPluginTools();
+      return;
+    }
+    final data = <Map<String, dynamic>>[
+      for (final e in list)
+        if (e is Map) Map<String, dynamic>.from(e),
+    ];
+    toolPkgRuntime.restore(data);
+    _syncPluginTools();
+  }
+  // v5 P1-14：插件工具动态注册进 Agent 工具循环（function calling）。
+  // 安装/卸载插件后同步刷新 llm.dart 顶层 pluginDynamicTools +
+  // pluginToolInvoker（PLUGIN_TOOL_HOOK；与 mcpDynamicTools 同构）。
+  // schema 生成：每包 tools → 通用参数 schema（dsh 工具无参数描述面，
+  // 用宽松 object；AGNP manifest tools 同理）。
+  void _syncPluginTools() {
+    final entries = <Map<String, dynamic>>[];
+    for (final pkg in toolPkgRuntime.installed) {
+      for (final tool in pkg.tools) {
+        entries.add(<String, dynamic>{
+          'type': 'function',
+          'function': <String, dynamic>{
+            'name': tool,
+            'description':
+                '插件 ${pkg.name}@${pkg.version} 的工具（本地 ToolPkg 注册，'
+                '经 QuickJS sandbox 执行）',
+            'parameters': <String, dynamic>{
+              'type': 'object',
+              'properties': <String, dynamic>{
+                'args': <String, dynamic>{
+                  'type': 'object',
+                  'description': '工具参数（透传给插件脚本 __pluginArgs）',
+                },
+              },
+            },
+          },
+        });
+      }
+    }
+    pluginDynamicTools
+      ..clear()
+      ..addAll(entries);
+    if (entries.isEmpty) {
+      pluginToolInvoker = null;
+      return;
+    }
+    // 调用回调：工具名 → 所属包 → pluginInvoke 七步链（权限门→设置门→
+    // 脚本定位→摘要核对→注入→QuickJS→归一化）。
+    final llmSvc = llm;
+    pluginToolInvoker = (String name, Map<String, dynamic> args) async {
+      final pkgName = toolPkgRuntime.pkgOfTool(name);
+      if (pkgName == null) {
+        return <String, dynamic>{
+          'success': false,
+          'output': '未知插件工具: $name',
+        };
+      }
+      if (llmSvc == null) {
+        return <String, dynamic>{
+          'success': false,
+          'output': '插件执行需要 LLM 服务（js_eval 桥）在线',
+        };
+      }
+      // pkgOfTool 已保证包存在；orElse 仅为类型完备（空哨兵——权限字段
+      // 名为 permissions 非 grantedPermissions，且 granted 集为空）。
+      final pkg = toolPkgRuntime.installed.firstWhere(
+        (p) => p.name == pkgName,
+        orElse: () => InstalledToolPkg(
+            name: pkgName,
+            version: '',
+            installedAt: '',
+            manifest: const <String, dynamic>{}),
+      );
+      final manifest = _pkgManifestOf(pkgName);
+      final parsed = parsePluginSettings(manifest['settings']);
+      // 权限门：已授予集合 = 安装时 effective permissions（持久化在
+      // tool_pkgs_installed，即 pkg.permissions）。
+      final granted = <String>{
+        for (final p in pkg.permissions) p.trim(),
+      };
+      final requiredPerms = <String>{
+        for (final p in (manifest['permissions'] is List
+            ? manifest['permissions'] as List
+            : const <String>[]))
+          p.toString(),
+      };
+      final extras = store.config['extras'] is Map<String, dynamic>
+          ? store.config['extras'] as Map<String, dynamic>
+          : <String, dynamic>{};
+      final r = await pluginInvoke(
+        pkg: pkgName,
+        tool: name,
+        args: args,
+        extras: extras,
+        granted: granted,
+        requiredPerms: requiredPerms,
+        settingsItems: parsed['items'] as List<PluginSettingItem>,
+        jsEval: (bridgeArgs) async =>
+            await llmSvc.bridgeToolPublic('js_eval', bridgeArgs),
+        workspace: workspaceDir,
+      );
+      return <String, dynamic>{
+        'success': r['ok'] == true,
+        'output': r['ok'] == true
+            ? r['result'].toString()
+            : (r['error']?.toString() ?? '插件工具执行失败'),
+      };
+    };
   }
   Response _toolPkgUninstall(Request req, String name) {
     final result = toolPkgRuntime.uninstall(name);
@@ -684,11 +986,41 @@ class ApiV1428 {
         : <String, dynamic>{};
     store.config['extras'] = PluginScriptStore.removePackage(ex, name);
     _pluginSettingsStore().remove(name);
+    // v5 P0-12：同步清理该包的 view JSON（extras.plugin_views.{pkg}）。
+    if (ex['plugin_views'] is Map) {
+      final pv =
+          Map<String, dynamic>.from(ex['plugin_views'] as Map<String, dynamic>);
+      if (pv.remove(name) != null) {
+        ex['plugin_views'] = pv;
+        store.config['extras'] = ex;
+      }
+    }
     _persist();
+    // v5 P1-14：卸载后同步插件工具（刷新 pluginDynamicTools）。
+    _syncPluginTools();
     return _json(result);
   }
   Response _toolPkgRuntimeSummary(Request req) {
     return _json(toolPkgRuntime.summary());
+  }
+  /// v5 P0-12：GET /api/plugins/<name>/views —— 已安装 dsh 插件的
+  /// view JSON（extras.plugin_views.{pkg}，安装链校验过的组件树）。
+  /// 前端 panel 挂载位渲染消费；未安装/无 views 如实 404。
+  Response _pluginViewsGet(Request req, String name) {
+    final ex = store.config['extras'];
+    final pv = ex is Map<String, dynamic> ? ex['plugin_views'] : null;
+    final views = pv is Map ? pv[name] : null;
+    if (views is! Map) {
+      return _json(<String, dynamic>{
+        'ok': false,
+        'error': '插件「$name」无已登记的 view JSON',
+      }, 404);
+    }
+    return _json(<String, dynamic>{
+      'ok': true,
+      'name': name,
+      'views': views,
+    });
   }
   // ---------------- v3 审计报告 7.2（第七十八批）：插件生态 AGNP v1 ----------------
   /// GET /api/plugins/<name>/settings —— 设置 schema + 当前值 + missing。

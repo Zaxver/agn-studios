@@ -338,12 +338,54 @@ class AgnApi {
     return await _http('POST', '/api/tool-pkgs/validate', {'manifest': manifest})
         as Map<String, dynamic>;
   }
-
   Future<Map<String, dynamic>> toolPkgInstallPlan(
       Map<String, dynamic> manifest) async {
     _ensure();
     return await _http('POST', '/api/tool-pkgs/install-plan',
-        {'manifest': manifest}) as Map<String, dynamic>;
+            {'manifest': manifest})
+        as Map<String, dynamic>;
+  }
+  /// v5 P1-13：卸载插件包（DELETE /api/tool-pkgs/<name>）。
+  Future<Map<String, dynamic>> uninstallToolPkg(String name) async {
+    _ensure();
+    return await _http(
+            'DELETE', '/api/tool-pkgs/${Uri.encodeComponent(name)}')
+        as Map<String, dynamic>;
+  }
+  /// v5 P1-13：本地 AGNP manifest 直装（POST /api/tool-pkgs/install）。
+  /// 安装前建议先 validate/install-plan 预览（既有客户端方法）。
+  Future<Map<String, dynamic>> installToolPkg(Map<String, dynamic> manifest,
+      {List<String> granted = const [], List<String> enabledTools = const []}) async {
+    _ensure();
+    return await _http('POST', '/api/tool-pkgs/install', <String, dynamic>{
+      'manifest': manifest,
+      'granted': granted,
+      'enabled_tools': enabledTools,
+    }) as Map<String, dynamic>;
+  }
+  /// v5 P0-11/P0-12：dsh 插件包 npm 安装（POST /api/tool-pkgs/install-dsh）。
+  /// 八步链：registry 元数据 → tarball+integrity → 解包 → manifest 映射 →
+  /// view 校验 → 脚本登记 → 安装；失败带 stage 如实返回。
+  Future<Map<String, dynamic>> installDsh(String name, String version,
+      {List<String> granted = const []}) async {
+    _ensure();
+    return await _http('POST', '/api/tool-pkgs/install-dsh', <String, dynamic>{
+      'name': name,
+      'version': version,
+      'granted': granted,
+    }) as Map<String, dynamic>;
+  }
+  /// v5 P1-27：插件消息菜单注册表（GET /api/plugins/msgmenu）。
+  Future<Map<String, dynamic>> pluginMsgMenu() async {
+    _ensure();
+    return await _http('GET', '/api/plugins/msgmenu')
+        as Map<String, dynamic>;
+  }
+  /// v5 P0-12：已安装 dsh 插件 view JSON（GET /api/plugins/<name>/views）。
+  Future<Map<String, dynamic>> pluginViews(String name) async {
+    _ensure();
+    return await _http('GET', '/api/plugins/$name/views')
+        as Map<String, dynamic>;
   }
   // —— v3 报告 7.2（第七十八批）：插件生态 AGNP v1 ——
   Future<Map<String, dynamic>> pluginSettingsGet(String name) async {

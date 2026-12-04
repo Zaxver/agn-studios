@@ -27,6 +27,8 @@ library;
 
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart' as crypto;
+
 /// 挂载位白名单（对齐 dsh-go 七挂载位的 v1 子集 + 前缀占位）。
 /// v1 渐进：panel（面板）先落地；其余六位（capsule/statusbar/msgmenu/
 /// plusmenu/convops/turnnote）仅允许声明、注册时如实标注 pending。
@@ -41,7 +43,9 @@ const Set<String> kPluginMountPoints = <String>{
 };
 
 /// v1 已实现（前端有对应挂载位渲染）的挂载位。
-const Set<String> kPluginMountsImplemented = <String>{'panel'};
+/// v5 P1-27/P2-12：msgmenu（消息菜单）落地——前端长按消息菜单动态
+/// 合并已安装插件 message.actions 贡献项（main_screen._showMsgMenu）。
+const Set<String> kPluginMountsImplemented = <String>{'panel', 'msgmenu'};
 
 /// 风险分级白名单（市场/安装页展示用）。
 const Set<String> kPluginRiskLevels = <String>{'low', 'medium', 'high'};
@@ -231,6 +235,8 @@ class PluginSettingsGate {
 /// {包名: {工具名: {source: String, sha256: String}}}。
 class PluginScriptStore {
   /// 写入一个包的全部脚本（安装时）。返回更新后的 plugin_scripts Map。
+  /// v5 P2-11：摘要字段改用真 SHA-256（crypto 包）——此前 FNV-1a 128bit
+  /// 变体冒名 sha256 字段名（审计指出），现为诚实命名 + 真算法双修。
   static Map<String, dynamic> putPackage(
     Map<String, dynamic> extras,
     String pkg,
@@ -244,7 +250,7 @@ class PluginScriptStore {
         for (final e in scripts.entries)
           e.key: <String, dynamic>{
             'source': e.value,
-            'sha256': _sha256Hex(e.value),
+            'sha256': sha256Hex(e.value),
           },
       };
     }
@@ -268,7 +274,7 @@ class PluginScriptStore {
     return t['source']?.toString();
   }
 
-  /// 摘要核对：脚本源码 sha256 与安装时登记的摘要是否一致（版本 pin /
+  /// 摘要核对：脚本源码摘要与安装时登记的摘要是否一致（版本 pin /
   /// 防篡改）。返回 true=一致或无登记摘要（旧数据兼容）。
   static bool verifyIntegrity(
       Map<String, dynamic> extras, String pkg, String tool, String source) {
@@ -278,7 +284,11 @@ class PluginScriptStore {
     if (t is! Map) return false;
     final reg = t['sha256']?.toString();
     if (reg == null || reg.isEmpty) return true; // 旧数据无摘要：放行
-    return reg == _sha256Hex(source);
+    // v5 P2-11：新数据为真 SHA-256（64 hex）；旧数据为 FNV-1a 128bit
+    // 变体（32 hex，字段名历史上冒名 sha256）。两种长度分别按各自算法
+    // 核对，不混算（旧脚本重装后自然升级为真 SHA-256）。
+    if (reg.length == 64) return reg == sha256Hex(source);
+    return reg == fnv1a128(source);
   }
 
   static Map<String, dynamic> _read(Map<String, dynamic> extras) {
@@ -290,10 +300,14 @@ class PluginScriptStore {
   }
 }
 
-String _sha256Hex(String input) {
+/// 真 SHA-256 摘要（hex 小写；crypto 包——pubspec 既有依赖）。
+String sha256Hex(String input) =>
+    crypto.sha256.convert(utf8.encode(input)).toString();
+
+/// FNV-1a 128bit 变体摘要（hex 32 位；v5 P2-11 前的旧算法，保留仅为
+/// 校验旧登记数据的完整性——不再用于新写入）。
+String fnv1a128(String input) {
   final bytes = utf8.encode(input);
-  // Dart 标准库无 SHA-256；这里用稳定的 FNV-1a 128bit 变体做内容摘要。
-  // 不作密码学承诺（本地完整性核对场景足够；如实注释，不冒充 SHA-256）。
   var h1 = 0xcbf29ce484222325, h2 = 0x84222325cbf29ce4;
   for (final b in bytes) {
     h1 = (h1 ^ b) * 0x100000001b3 & 0xFFFFFFFFFFFFFFFF;
@@ -427,4 +441,104 @@ Map<String, dynamic> _readPluginSettings(
   final v = ps[pkg];
   if (v is Map) return Map<String, dynamic>.from(v);
   return <String, dynamic>{};
+}
+
+// ---------------------------------------------------------------------------
+// v5 P1-27/P2-12：msgmenu（消息菜单）挂载位——注册表纯函数层
+// ---------------------------------------------------------------------------
+
+/// msgmenu 注册表条目（不可变语义的 plain map）：
+/// {pkg, id, label, kind}。kind：'dsh'（dshGo.message.actions 贡献项）/
+/// 'agn'（AGNP manifest.mounts 含 msgmenu 的包整包注册，label = description）。
+Map<String, dynamic> _msgmenuEntry(
+    String pkg, String id, String label, String kind) {
+  return <String, dynamic>{
+    'pkg': pkg,
+    'id': id,
+    'label': label,
+    'kind': kind,
+  };
+}
+
+/// 从已安装包清单（extras.v1428.tool_pkgs_installed）收集 msgmenu 注册表。
+/// dsh 包：读 manifest.dsh.contributes['message.actions']（id/label）；
+/// AGNP 包：manifest.mounts 含 'msgmenu' 即整包注册（无 per-item id，
+/// label 用包 description，id 用包名——点按走插件 invoke 语义）。
+/// 只收 mounts 含 msgmenu 的包；label 空/超长（>12 字符）如实跳过并记
+/// skipped（参照 dsh message.actions label ≤12 字符约束）。
+List<Map<String, dynamic>> collectPluginMsgMenu(
+    List<Map<String, dynamic>> installedPkgs) {
+  return (collectPluginMsgMenuDetailed(installedPkgs)['entries']
+      as List<Map<String, dynamic>>);
+}
+
+/// 收集 msgmenu 注册表（带 skipped 明细）。
+/// 返回 {entries: [{pkg, id, label, kind}], skipped: [原因]}。
+Map<String, dynamic> collectPluginMsgMenuDetailed(
+    List<Map<String, dynamic>> installedPkgs) {
+  final entries = <Map<String, dynamic>>[];
+  final skipped = <String>[];
+  for (final pkg in installedPkgs) {
+    final name = pkg['name']?.toString() ?? '';
+    if (name.isEmpty) continue;
+    final manifest = pkg['manifest'] is Map
+        ? Map<String, dynamic>.from(pkg['manifest'] as Map)
+        : <String, dynamic>{};
+    final mounts = normalizePluginMounts(manifest['mounts'])['mounts'];
+    if ((mounts as List?)?.contains('msgmenu') != true) continue;
+    // dsh 贡献面优先：per-item 注册。
+    final dsh = manifest['dsh'] is Map
+        ? Map<String, dynamic>.from(manifest['dsh'] as Map)
+        : <String, dynamic>{};
+    final contributes = dsh['contributes'] is Map
+        ? Map<String, dynamic>.from(dsh['contributes'] as Map)
+        : <String, dynamic>{};
+    final actions = contributes['message.actions'];
+    if (actions is List && actions.isNotEmpty) {
+      for (final a in actions) {
+        if (a is! Map) continue;
+        final id = a['id']?.toString() ?? '';
+        final label = _resolveDshLabel(a['label']);
+        if (id.isEmpty) {
+          skipped.add('$name: message.actions 项缺 id');
+          continue;
+        }
+        if (label.isEmpty) {
+          skipped.add('$name/$id: label 为空');
+          continue;
+        }
+        if (label.length > 12) {
+          skipped.add('$name/$id: label「$label」超过 12 字符（dsh 协议上限）');
+          continue;
+        }
+        entries.add(_msgmenuEntry(name, id, label, 'dsh'));
+      }
+      continue;
+    }
+    // AGNP 整包注册。
+    final label = manifest['description']?.toString() ?? '';
+    if (label.isEmpty || label.length > 12) {
+      skipped.add(
+          '$name: 整包 msgmenu 注册但 description 为空或超 12 字符，跳过');
+      continue;
+    }
+    entries.add(_msgmenuEntry(name, name, label, 'agn'));
+  }
+  return <String, dynamic>{'entries': entries, 'skipped': skipped};
+}
+
+/// dsh label 解析：string 直取；locale map 按 zh→en→first 回退
+/// （对齐 manifest.schema.json $defs.text 的 locale 解析序 exact→lang→
+/// en→zh→first 的实用子集）。
+String _resolveDshLabel(dynamic label) {
+  if (label is String) return label.trim();
+  if (label is Map && label.isNotEmpty) {
+    for (final k in ['zh', 'en']) {
+      final v = label[k];
+      if (v is String && v.trim().isNotEmpty) return v.trim();
+    }
+    final first = label.values.first;
+    if (first is String) return first.trim();
+  }
+  return '';
 }
