@@ -1597,6 +1597,64 @@ String relevantMemories(String? query) {
         );
         // v1.4.2：路由成功 → 游标推进（路由游标语义）
         _routeCursor++;
+        // v5 P1-10：目标续轮引擎——本轮成功后判定是否自动续轮。
+        // 判据（goal.dart shouldDriveNextRound）：goal active + 未达上限 +
+        // 末条消息为 assistant。流程：rounds+1 落库 → status 事件告知
+        // 前端续轮开始（状态条切回 generating）→ appendUserTurn 注入续轮
+        // 提示 → 递归 streamChat 驱动下一轮。cancel 优先（用户刚按停止
+        // 不续轮）；递归调用防御性 catch——内层异常不外溢进本层 attempt
+        // 循环（否则被 on _Cancelled 等分支捕获会对已落库内容重复落库）。
+        if (isCancelled == null || !isCancelled()) {
+          final goalConv = store.convById(convId);
+          final goal = goalConv == null ? null : getGoal(goalConv);
+          final roundsNow = goalConv == null ? 0 : goalRoundCount(goalConv);
+          final maxRounds =
+              goalConv == null ? maxRoundDefault : goalMaxRounds(goalConv);
+          final msgs = goalConv == null
+              ? const <Map<String, dynamic>>[]
+              : ((goalConv['messages'] as List?) ?? const [])
+                  .whereType<Map<String, dynamic>>()
+                  .toList();
+          if (shouldDriveNextRound(
+              goal: goal, rounds: roundsNow, maxRounds: maxRounds, messages: msgs)) {
+            final nextRound = roundsNow + 1;
+            final prompt = goalRoundPrompt(goal, round: nextRound);
+            // rounds 落库（goal_state 双镜像，_write 同款口径）
+            final idx = store.conversations
+                .indexWhere((c) => (c['id'] ?? '') == convId);
+            if (idx >= 0) {
+              store.conversations[idx] =
+                  bumpGoalRounds(store.conversations[idx]);
+              store.markDirty();
+            }
+            onEvent({
+              'type': 'status',
+              'state': 'generating',
+              'message': '目标续轮（第 $nextRound/$maxRounds 轮）…',
+            });
+            store.appendUserTurn(convId, prompt);
+            // 递归驱动下一轮：skipUserTurn=true（user 提示已手动落库，防止
+            // appendUserTurn 幂等检查误判吞掉续轮提示）
+            try {
+              await streamChat(
+                convId: convId,
+                content: prompt,
+                model: model,
+                effort: effort,
+                search: false,
+                persona: persona,
+                attachments: attachments,
+                isCancelled: isCancelled,
+                onEvent: onEvent,
+                bridge: bridge,
+                skipUserTurn: true,
+              );
+            } catch (e) {
+              store.log('warn', 'llm', '目标续轮失败：$e');
+              onEvent({'type': 'error', 'message': '目标续轮失败：$e'});
+            }
+          }
+        }
         return;
       } on _Cancelled catch (c) {
         // v1.2.2：停止生成也要保留已生成的部分内容（落库 + 推给前端）。
@@ -2176,6 +2234,9 @@ String relevantMemories(String? query) {
     // tool_calls 增量累积：index → {id, name, arguments}
     final toolBuf = <int, Map<String, dynamic>>{};
     Map<String, dynamic>? usage;
+    // v5 审计 P2-25：本轮 outcome（'done' / 'max_tokens' / 'interrupted'）。
+    // 声明在 try 外——SSE 循环里捕捉，try-catch 结束后结算时引用。
+    var finishReason = 'done';
     // v1.4.0：取消轮询——上游长时间不吐 token 时也能在 400ms 内响应停止
     // （此前 await for 阻塞在等待下一行，停止后要等上游下一个 chunk 才生效）
     Timer? cancelWatch;
@@ -2216,6 +2277,15 @@ String relevantMemories(String? query) {
           );
         }
         final choices = (j['choices'] as List?) ?? const [];
+        // v5 审计 P2-25：捕捉 finish_reason='length'（max-tokens 截断）——
+        // OpenAI 系协议在流式 chunk 里带 finish_reason；截断与正常完成此前
+        // 同走 done，用户不知道「完成」其实是「被截断」。
+        final fr = choices.isNotEmpty && choices.first is Map
+            ? (choices.first as Map)['finish_reason']
+            : null;
+        if (fr is String && fr == 'length') {
+          finishReason = 'length';
+        }
         if (choices.isEmpty) continue;
         final delta = _cfgMap(choices.first['delta']);
         final rc = delta['reasoning_content'];
@@ -2265,6 +2335,9 @@ String relevantMemories(String? query) {
       // 但明确标注"内容可能不完整"，不再假装正常完成
       if (!sawDone) {
         store.log('warn', 'llm', '上游 SSE 连接提前结束（未收到 [DONE]）');
+        // v5 审计 P2-25：断流 → outcome='interrupted'（done 事件带三态，
+        // 前端据此在通知/气泡文案里区分「完成」与「截断/中断」）。
+        finishReason = 'interrupted';
         if (replyBuf.isNotEmpty) {
           const note = '\n\n> ⚠️ 上游连接提前结束，以上内容可能不完整。';
           replyBuf.write(note);
@@ -2428,6 +2501,8 @@ String relevantMemories(String? query) {
     // v1.4.13：落库正文必须是**跨轮累积全文**——旧实现只传本轮 replyBuf，
     // 多轮工具调用时前几轮正文被丢弃（验收反馈「完成时会吞掉一些东西」）。
     final fullReply = '$prevText$reply';
+    // v5 审计 P2-25：'length' → max_tokens（done 事件 outcome 三态）。
+    final outcome = finishReason == 'length' ? 'max_tokens' : finishReason;
     await _finish(convId, content, fullReply, thinking, u, onEvent,
         attachments: attachments,
 thinkingMs: ttftMs,
@@ -2435,7 +2510,8 @@ thinkingMs: ttftMs,
         parts: parts,
         model: model,
 // v3 审计不完整#13（第六十九批）：透传 provider 供逐次用量记录。
-        provider: provName);
+        provider: provName,
+        outcome: outcome);
     // Key 状态刷新：成功 → 已用统计
     final k = store.keys.where((k) => k['kid'] == kid).firstOrNull;
     if (k != null) {
@@ -5638,7 +5714,11 @@ thinkingMs: ttftMs,
       // v3 审计不完整#13（第六十九批）：记录本次生成所用提供商与会话标签
       //（provider 逐次用量记录；tag=convId，会话即调用来源）。
       String provider = '',
-      bool cancelled = false}) async {
+      bool cancelled = false,
+      // v5 审计 P2-25：done 事件 outcome 三态——正常完成 done / max-tokens
+      // 截断 max_tokens / 上游断流（未收到 [DONE]）interrupted。缺省 'done'
+      // 与历史行为零差异；cancelled 路径不带（前端已单独处理）。
+      String outcome = 'done'}) async {
     // v1.4.25 §3-A8#60：正则输出过滤（config.extras.regex_rules）。
     // 规则为空时是严格 no-op，历史行为零回归；正文与 done.parts 同步过滤，
     // 保证前端以 parts 重建消息时不会跳回未过滤版本。
@@ -5696,6 +5776,10 @@ thinkingMs: ttftMs,
       'conversation_id': convId,
       // v1.4.2：取消路径的 done 带 cancelled（单一 done，前端只提示一次）
       if (cancelled) 'cancelled': true,
+      // v5 审计 P2-25：outcome 三态（done 正常完成 / max_tokens 截断 /
+      // interrupted 上游断流）。仅非 done 时下发——历史事件零变化，前端
+      // 缺省按 done 处理。
+      if (!cancelled && outcome != 'done') 'outcome': outcome,
     });
     await _autoTitle(convId, content);
     await _maybeAutoSummary(convId);

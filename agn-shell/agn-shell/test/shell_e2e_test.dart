@@ -321,7 +321,11 @@ void main() {
       await settleReal(tester);
       await tester.tap(find.widgetWithText(FilledButton, '新对话'));
       await settleReal(tester);
-
+      // v5 P1-19：新建会话先弹模式选择——点对话框外取消（缺省 code，
+      // 零回归路径：mode==null → 不 PATCH，会话照常创建）
+      expect(find.text('新会话模式'), findsOneWidget);
+      await tester.tapAt(const Offset(20, 40)); // 点 barrier → 取消
+      await settleReal(tester);
       // 重开抽屉：按钮变为禁用态文案
       await tester.tap(find.byTooltip('对话列表'));
       await settleReal(tester);

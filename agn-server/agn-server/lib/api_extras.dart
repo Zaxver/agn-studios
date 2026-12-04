@@ -341,11 +341,20 @@ class ApiExtras {
     final i = _convIndex(id);
     if (i < 0) return _json({'error': 'not found'}, 404);
     final status = (body['status'] ?? '').toString();
-    if (status != 'done') {
-      return _json({'error': 'unsupported status: $status'}, 400);
-    }
+    // v5 P1-10：三态 → 五态迁移。done 走 completeGoal（历史路径不变），
+    // paused/blocked/active 走 transitionGoal（白名单校验 + 幂等）。
     try {
-      store.conversations[i] = completeGoal(store.conversations[i]);
+      if (status == 'done') {
+        store.conversations[i] = completeGoal(store.conversations[i]);
+      } else if (status == 'paused' || status == 'blocked' ||
+          status == 'active') {
+        store.conversations[i] =
+            transitionGoal(store.conversations[i], status);
+      } else {
+        return _json({'error': 'unsupported status: $status'}, 400);
+      }
+    } on ArgumentError {
+      return _json({'error': 'unsupported status: $status'}, 400);
     } on StateError catch (e) {
       return _json({'error': e.message}, 409);
     }

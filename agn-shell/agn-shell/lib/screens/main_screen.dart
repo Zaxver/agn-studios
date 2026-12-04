@@ -108,6 +108,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   String _drawerFolder = '';
   final TextEditingController _drawerSearchCtrl = TextEditingController();
   String _drawerQuery = '';
+  /// v5 P1-8：内容搜索命中会话 id 集（后端 /api/messages/search 防抖异步
+  /// 拉取；标题∪内容混合过滤。null = 尚无结果/后端不可达 → 仅标题匹配）。
+  Set<String>? _contentMatchedIds;
+  /// v5 P1-8：内容搜索防抖计时器（400ms，参照 Operit ChatHistorySelector）。
+  Timer? _contentSearchDebounce;
   /// v4 第 96 批：筛选状态本地持久化键（agn_shell_settings.json 独立
   /// 偏好文件 agn_shell_drawer_pref.json，模式对齐草稿/置顶文件）。
   static const _drawerPrefFileName = 'agn_shell_drawer_pref.json';
@@ -186,6 +191,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   dynamic _ws;
   StreamSubscription? _wsSub;
   bool _wsConnected = false;
+  /// v5 P1-24：心跳探活——最近一次收到服务端 pong 的时间（watchdog 判定）。
+  /// 连接建立时置 now；心跳回调无条件 ping；连续两个周期无 pong → 重连。
+  DateTime? _lastPongAt;
   /// v1.4.33 P0-2/3/5：统一桥接分发（设备通道优先 / 浏览器页 / 既有 su 回退）。
   final BridgeDispatcher _bridgeDispatcher = BridgeDispatcher();
   // v3 审计报告不完整#3（第七十批）：QuickJS tools 沙箱工作区根。
@@ -582,6 +590,15 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           ),
         _ => BorderRadius.circular(16),
       };
+  /// v5 P2-15：chat 模式气泡圆角——按「聊天气泡样式」设置档位参数化：
+  /// 直角档 4 / 尾巴与圆角档 16（与 _userBubbleRadius 同源，设置即时生效）。
+  Radius get _chatBubbleRadius => switch (_bubbleStyle) {
+        '直角' => const Radius.circular(4),
+        _ => const Radius.circular(16),
+      };
+  /// v5 P2-15：chat 模式用户气泡近角（头像侧顶部角）——尾巴档收窄为 4，
+  /// 其余档位与主圆角一致（原硬编码 14 → 档位化 16）。
+  double get _chatUserNearRadius => _bubbleStyle == '气泡尾巴' ? 4 : 16;
 
   /// 消息时间戳（HH:mm；无时间不显示）
   String _msgTime(ChatMessage msg) {
@@ -656,6 +673,17 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       // 本地过滤，不打后端；setState 重建侧栏列表。
       if (_drawerQuery != _drawerSearchCtrl.text) {
         setState(() => _drawerQuery = _drawerSearchCtrl.text);
+        // v5 P1-8：标题∪内容混合搜索——查询变更时重置命中集并安排防抖
+        // 内容搜索（≥2 字符才值得打后端；空/单字符保持本地标题匹配）。
+        _contentSearchDebounce?.cancel();
+        _contentMatchedIds = null;
+        final q = _drawerQuery.trim();
+        if (q.length >= 2) {
+          _contentSearchDebounce =
+              Timer(const Duration(milliseconds: 400), () {
+            _runContentSearch(q);
+          });
+        }
       }
     });
     // v3 审计报告 7.7（第七十五批）：A11yKeeper 常驻看守启动
@@ -681,6 +709,25 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     _reconnectTimer =
         Timer.periodic(Duration(seconds: widget.api.heartbeatSeconds), (_) async {
       if (!mounted) return;
+      // v5 P1-24：心跳无条件 ping + pong watchdog——原实现在线即 return，
+      // TCP 半开（对端已死/网络切换 NAT 超时）无人发现，横幅永远在线。
+      // 现在每次心跳：① 在线也发 WS 应用层 ping（服务端 pong 响应器已有，
+      //   前端从未发过）；② 连续两个周期无 pong → _wsDown 触发既有重连链。
+      final now = DateTime.now();
+      if (_wsConnected && _ws != null) {
+        try {
+          _ws.sink.add(jsonEncode({'type': 'ping'}));
+        } catch (_) {/* 半开连接发送可能抛异常——走 watchdog 重连 */}
+        final deadline =
+            Duration(seconds: widget.api.heartbeatSeconds * 2 + 5);
+        if (_lastPongAt != null &&
+            now.difference(_lastPongAt!) > deadline) {
+          // 两个完整周期无 pong：判定半开，立即断开走重连
+          debugPrint('v5 P1-24: pong watchdog 触发（半开连接判定），重连');
+          _wsDown();
+          return;
+        }
+      }
       if (_backendOnline && _wsConnected) return;
       await _initData();
     });
@@ -801,7 +848,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           final filter = j['filter']?.toString() ?? '';
           if (filter == ConvMetaUi.filterAll ||
               filter == ConvMetaUi.filterFavorite ||
-              filter == ConvMetaUi.filterArchived) {
+              filter == ConvMetaUi.filterArchived ||
+              ConvMetaUi.isTagFilter(filter)) {
             _drawerFilter = filter;
           }
           _drawerFolder = j['folder']?.toString() ?? '';
@@ -844,6 +892,13 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         locked: patch['locked'] is bool ? patch['locked'] as bool : null,
         // v4 第一百批：会话模式乐观更新（非法值透传 null，保留原值）。
         mode: normalizeConvMode(patch['mode']),
+        // v5 P1-9：tags 乐观更新（List<String> 才动，否则保留原值）。
+        tags: patch['tags'] is List
+            ? (patch['tags'] as List)
+                .map((e) => e.toString().trim())
+                .where((s) => s.isNotEmpty)
+                .toList()
+            : null,
       );
     });
     try {
@@ -947,6 +1002,44 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// v5 P1-19：新会话模式选择对话框（创建前调用，参照 _pickConvMode 范式）。
+  /// 返回 null = 取消（缺省 code，零回归）；选中后由调用方在创建会话后
+  /// PATCH meta.mode + 本地乐观更新。
+  Future<String?> _pickNewChatMode() async {
+    final current = kDefaultConvMode;
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        backgroundColor: AppC.card,
+        title: Text(tr('新会话模式'), style: const TextStyle(fontSize: 15)),
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+            child: Text(tr('取消则使用默认模式'),
+                style: TextStyle(fontSize: 11, color: Colors.grey[500])),
+          ),
+          for (final m in kConvModes)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, m),
+              child: Row(children: [
+                Icon(
+                    current == m
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                    size: 16,
+                    color: current == m ? AppC.link : Colors.grey[600]),
+                const SizedBox(width: 10),
+                Text(_convModeLabel(m),
+                    style: TextStyle(
+                        fontSize: 13,
+                        color: current == m ? AppC.link : AppC.fg)),
+              ]),
+            ),
+        ],
+      ),
+    );
+  }
+
   /// v4 需求清单六章（第一百批）：会话模式选择对话框（chat / code / dual）。
   /// 仅空会话可达此处（调用方已做锁定判定），选中即 PATCH meta.mode。
   Future<void> _pickConvMode(Conversation c) async {
@@ -986,6 +1079,55 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     await _patchConvMeta(c, {'mode': choice});
     if (mounted) _snack(trParams('已切换到{p0}', {'p0': _convModeLabel(choice)}));
   }
+  /// v5 P1-9：tag 编辑对话框（逗号分隔多 tag；空 = 清除全部）。
+  /// 服务端 conversation_meta PATCH tags 已就绪（96 批断链的最后一环）。
+  Future<void> _editConvTags(Conversation c) async {
+    final ctrl = TextEditingController(text: c.tags.join(', '));
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppC.card,
+        title: Text(tr('编辑标签'), style: const TextStyle(fontSize: 15)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              style: const TextStyle(fontSize: 14),
+              decoration: InputDecoration(
+                labelText: tr('标签（逗号分隔）'),
+                hintText: tr('如：工作, 灵感, 待办'),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(tr('留空则清除全部标签'),
+                style: TextStyle(fontSize: 11, color: Colors.grey[500])),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(tr('取消'))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(tr('保存'))),
+        ],
+      ),
+    );
+    if (!mounted || ok != true) return;
+    final tags = ctrl.text
+        .split(RegExp(r'[,，]'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    await _patchConvMeta(c, {'tags': tags});
+    if (mounted) {
+      _snack(tags.isEmpty
+          ? tr('已清除标签')
+          : trParams('已保存标签：{p0}', {'p0': tags.join(', ')}));
+    }
+  }
 
   /// v4 第 96 批：Conversation → 纯函数层 Map 视图（复用 ConvMetaUi）。
   Map<String, dynamic> _convMetaMap(Conversation c) => <String, dynamic>{
@@ -997,6 +1139,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         'folder': c.folder,
         'favorite': c.favorite,
         'locked': c.locked,
+        // v5 P1-9：tags 透传（Conversation 模型已解析 meta.tags）。
+        'tags': c.tags,
       };
 
   /// v1.4.30 §4.2-21：把后端下发的渲染配置喂给 `RenderConfig.fromMap`
@@ -1042,6 +1186,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     VoiceChannel.ttsStop();
     _inputCtrl.dispose();
     _drawerSearchCtrl.dispose(); // v4 第 96 批
+    _contentSearchDebounce?.cancel(); // v5 P1-8
     _scrollCtrl.dispose();
     // 先取消订阅再关连接：close 触发的 onDone 回调若在 defunct element
     // 上 setState 会炸断言（unmount 窗口 mounted 仍为 true）
@@ -1151,11 +1296,38 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           final general = Map<String, dynamic>.from(
               (widget.api.configSnapshot['general'] ?? const {}) as Map);
           final lastId = await ResumeStore.loadLastConvId();
-          final target = ResumeUi.resolveStartupConv(
-            general['startup_destination']?.toString(),
-            lastId,
-            convs.map((c) => c.id).toList(),
-          );
+          // v5 P1-23：被杀恢复——home 档可能检测错会话：convs.first 是
+          // 创建序（服务端头插）≠ 最近活跃。启动时对 last_conv_id 记录的
+          // 会话直接做 detectInterrupt：被中断 → 无条件切到该会话（与启动
+          // 目的地设置无关——恢复优先于「进哪个会话」）；正常 → 沿用既有
+          // resolveStartupConv 语义零变化。
+          var resumeTarget = <String>[];
+          final inList = lastId.isNotEmpty &&
+              convs.any((c) => c.id == lastId);
+          if (inList) {
+            try {
+              final last = await widget.api.getConversation(lastId);
+              final msgs = [
+                for (final m in last.messages)
+                  <String, dynamic>{
+                    'role': m.role,
+                    'content': m.content,
+                    'interrupted': m.interrupted,
+                  }
+              ];
+              final r = ResumeUi.detectInterrupt(msgs);
+              if (r.interrupted && r.anchorText.trim().isNotEmpty) {
+                resumeTarget = [lastId];
+              }
+            } catch (_) {/* 检测失败静默——沿用既有目的地 */}
+          }
+          final target = resumeTarget.isNotEmpty
+              ? resumeTarget.first
+              : ResumeUi.resolveStartupConv(
+                  general['startup_destination']?.toString(),
+                  lastId,
+                  convs.map((c) => c.id).toList(),
+                );
           await _selectConv(
               target.isNotEmpty ? target : convs.first.id);
           // 进入会话后检查「上次是否在生成中被中断」→ 询问是否续发
@@ -1163,6 +1335,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           unawaited(_maybeOfferResume());
         }
       }
+
     } catch (e) {
       debugPrint('Load error: $e');
     }
@@ -1181,6 +1354,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   Future<void> _maybeOfferResume() async {
     if (_resumePromptShown) return;
     if (!mounted || _currentConv == null || _sending) return;
+    // v5 P2-17：跨启动「不再询问」——用户勾选后持久化到
+    // agn_shell_resume.json（no_resume_prompt），之后启动不再弹窗。
+    if (await ResumeStore.loadNoResumePrompt()) return;
     final conv = _currentConv!;
     final msgs = [
       for (final m in conv.messages)
@@ -1196,27 +1372,57 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     _resumePromptShown = true;
     final anchor = conv.messages[r.anchorIndex];
     if (!mounted) return;
+    // v5 P2-17：「不再询问」勾选项（弹窗内联，StatefulBuilder 管理）。
+    var noAsk = false;
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppC.card,
-        title: Text(tr('上次会话在生成中被中断，是否自动继续？'),
-            style: TextStyle(fontSize: 15, color: AppC.fg)),
-        content: Text(
-            trParams('会话「{p0}」的最后一条消息尚未收到完整回复，可把这条消息重新发送一次。',
-                {'p0': conv.title}),
-            style:
-                TextStyle(fontSize: 12.5, height: 1.5, color: AppC.fgSoft)),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: Text(tr('不继续'))),
-          TextButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: Text(tr('继续发送'))),
-        ],
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: AppC.card,
+          title: Text(tr('上次会话在生成中被中断，是否自动继续？'),
+              style: TextStyle(fontSize: 15, color: AppC.fg)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                  trParams('会话「{p0}」的最后一条消息尚未收到完整回复，可把这条消息重新发送一次。',
+                      {'p0': conv.title}),
+                  style:
+                      TextStyle(fontSize: 12.5, height: 1.5, color: AppC.fgSoft)),
+              const SizedBox(height: 10),
+              InkWell(
+                onTap: () => setDialogState(() => noAsk = !noAsk),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                        noAsk
+                            ? Icons.check_box
+                            : Icons.check_box_outline_blank,
+                        size: 15,
+                        color: noAsk ? AppC.link : Colors.grey[500]),
+                    const SizedBox(width: 5),
+                    Text(tr('不再询问'),
+                        style:
+                            TextStyle(fontSize: 11.5, color: Colors.grey[500])),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: Text(tr('不继续'))),
+            TextButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: Text(tr('继续发送'))),
+          ],
+        ),
       ),
     );
+    // v5 P2-17：勾选「不再询问」→ 持久化（无论点继续还是不继续）。
+    if (noAsk) unawaited(ResumeStore.saveNoResumePrompt(true));
     if (!mounted) return;
     if (ok == true) {
       await _resendMessage(anchor);
@@ -1229,6 +1435,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       _wsSub = null;
       _ws?.sink?.close();
       _ws = widget.api.connectWs();
+      // v5 P1-24：pong watchdog 基准——连接建立视为活体（首个周期不误判），
+      // 之后每次心跳无条件 ping，pong 应答刷新该时间戳。
+      _lastPongAt = DateTime.now();
       setState(() => _wsConnected = true);
       _wsSub = _ws.stream.listen(
         (data) {
@@ -1563,10 +1772,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             FgServiceChannel.stop();
             // v4 需求清单 12-D（第一百零七批）：隐藏会话完成 → done 通知
             // （后台时；前台抑制由 AgentNotify.suppressed 判定）。
+            // v5 P2-25：outcome 三态分流文案（与主 done 分支同口径）。
             unawaited(AgentNotify.generationDone(
               convTitle: _notifyConvTitle(data),
               convId: (data['conversation_id'] ?? '').toString(),
               reply: (data['content'] ?? '').toString(),
+              outcome: (data['outcome'] ?? 'done').toString(),
             ));
             // 静默刷新会话列表（原会话 updatedAt 变化），不切换当前查看
             widget.api.getConversations().then((convs) {
@@ -1689,12 +1900,16 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           // v4 需求清单 12-D（第一百零七批）：本轮正常完成 → done 通知。
           // 取消（cancelled）不提示——用户自己按的停止，没必要通知。
           if (!cancelled) {
+            // v5 P2-25：outcome 三态分流通知文案（max_tokens 截断 /
+            // interrupted 上游断流时如实标注，不假装一切正常）。
+            final outcome = (data['outcome'] ?? 'done').toString();
             unawaited(AgentNotify.generationDone(
               convTitle: _notifyConvTitle(data),
               convId: (targetConvId ?? _currentConvId ?? '').toString(),
               reply: bodyText.isNotEmpty
                   ? bodyText
                   : (data['content'] ?? '').toString(),
+              outcome: outcome,
             ));
           }
           // 后台只对齐服务端消息 id（不动已显示的任何内容）
@@ -1730,6 +1945,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                 ?.toString();
           });
         }
+        break;
+      case 'pong':
+        // v5 P1-24：心跳探活——服务端 pong 应答（心跳回调无条件 ping 的对端）。
+        // 重置 watchdog 时间戳；连续两个周期无 pong → _wsDown 触发重连，
+        // 半开 TCP（对端已死但本地不知道）由此被应用层发现。
+        _lastPongAt = DateTime.now();
         break;
       case 'error':
         // v1.4.11：会话隔离——错误属于其他会话（生成中切走了）→ 静默收尾，
@@ -1781,6 +2002,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   Future<void> _selectConv(String id) async {
     // v1.4.13：切换会话时先保存旧会话统计，再恢复目标会话的统计
     if (_currentConvId != null && _currentConvId != id) _saveCurrentStats();
+    // v5 P1-6b：通知路由感知当前查看会话（正在看的会话前台抑制系统通知）。
+    AgentNotify.updateCurrentConvId(id);
     try {
       final conv = await widget.api.getConversation(id);
       // v1.4.5：编辑重发的归档分支落库——新 user 消息 id 由服务端生成，
@@ -1910,8 +2133,27 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       return;
     }
     try {
+      // v5 P1-19：新会话模式选择（参照 dsh-go new_chat_modes——新会话屏
+      // 预选模式、首条消息前应用）。空会话模式可改，这里在创建前问一次；
+      // 取消 → 缺省 code（既有默认，零回归）。
+      final mode = await _pickNewChatMode();
       final conv = await widget.api.createConversation(tr('新对话'));
       if (!mounted) return;
+      if (mode != null) {
+        // 创建后立即 PATCH mode（服务端 createConversation 不收 mode 参数，
+        // PATCH /meta 走既有链路；失败静默——模式是增强，不阻塞新建会话）
+        try {
+          await widget.api.updateConversationMeta(
+              conv.id, {'mode': mode});
+          if (!mounted) return;
+          final idx = _conversations.indexWhere((c) => c.id == conv.id);
+          setState(() {
+            if (idx >= 0) {
+              _conversations[idx] = _conversations[idx].copyWith(mode: mode);
+            }
+          });
+        } catch (_) {/* 模式失败不阻塞 */}
+      }
       // 会话级统计基线：开启「新会话清零当前会话统计」时在此记基线
       widget.api.noteNewSession();
       _saveCurrentStats(); // v1.4.13：保存旧会话统计
@@ -2262,6 +2504,27 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     );
   }
 
+  /// v5 P1-8：内容搜索（防抖后执行）——后端 /api/messages/search 拉
+  /// 命中消息的会话 id 集，写入 _contentMatchedIds 触发侧栏重过滤
+  ///（标题∪内容混合命中）。失败静默保持 null（仅标题匹配，不伪造结果）。
+  Future<void> _runContentSearch(String q) async {
+    if (q != _drawerQuery.trim()) return; // 输入已变更：丢弃过期请求
+    try {
+      final hits = await widget.api.searchMessages(q);
+      if (!mounted || q != _drawerQuery.trim()) return; // 过期丢弃
+      final ids = <String>{};
+      for (final h in hits) {
+        if (h is Map) {
+          final cid = (h['conversation_id'] ?? h['conv_id'] ?? '')
+              .toString();
+          if (cid.isNotEmpty) ids.add(cid);
+        }
+      }
+      setState(() => _contentMatchedIds = ids);
+    } catch (_) {
+      // 后端不可达/超时：保持标题匹配（混合搜索是增强，不是依赖）
+    }
+  }
   void _snack(String msg, {bool warn = false}) {
     // v1.4.19：页面正在生成消息时不弹 toast（顶部 toast 会挡住消息生成
     // 框）——转为生成状态框下方的内联提示条：普通提示绿色、警告黄色，
@@ -2391,11 +2654,16 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   // ================= v4 目标系统（第 94 批） =================
   /// 当前会话的目标快照；无目标 → null（卡片不占位）。
+  /// v5 P1-10：三态 → 五态（active/paused/blocked/done；cleared REST 归一
+  /// none 不下发）。paused/blocked 是用户可控的暂停语义。
   Map<String, dynamic>? get _activeGoal {
     final g = _goalState;
     if (g == null) return null;
     final status = (g['status'] ?? '').toString();
-    if (status != 'active' && status != 'done') return null;
+    if (status != 'active' && status != 'paused' && status != 'blocked' &&
+        status != 'done') {
+      return null;
+    }
     final text = (g['text'] ?? '').toString();
     if (text.isEmpty) return null;
     return g;
@@ -2469,6 +2737,27 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       if (mounted) _snack(trParams('目标完成失败: {p0}', {'p0': e}), warn: true);
     }
   }
+  /// v5 P1-10：目标暂停 / 恢复 / 标记阻塞（卡片按钮；服务端白名单校验，
+  /// 非法迁移 409 → 如实提示）。
+  Future<void> _transitionGoalFromUi(String to) async {
+    final id = _currentConvId;
+    final g = _activeGoal;
+    if (id == null || g == null) return;
+    try {
+      final r = await widget.api.transitionGoal(id, to);
+      if (!mounted) return;
+      setState(() => _goalState = r);
+      _snack(to == 'paused'
+          ? tr('目标已暂停（续轮引擎停止，可随时恢复）')
+          : to == 'active'
+              ? tr('目标已恢复（续轮引擎重新可用）')
+              : tr('目标已标记为阻塞'));
+    } catch (e) {
+      if (mounted) {
+        _snack(trParams('目标状态切换失败: {p0}', {'p0': e}), warn: true);
+      }
+    }
+  }
   /// 清除目标（卡片 × 按钮）。
   Future<void> _clearGoalFromUi() async {
     final id = _currentConvId;
@@ -2530,14 +2819,37 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       }
     }
   }
-  /// 目标卡片：active 品牌色描边 / done 绿色（2 秒自动清除）；
-  /// 无目标返回 SizedBox（不占位）。
+  /// 目标卡片：active 品牌色描边 / done 绿色（2 秒自动清除）/ paused 灰 /
+  /// blocked 橙；无目标返回 SizedBox（不占位）。
   Widget _buildGoalCard() {
     final g = _activeGoal;
     if (g == null) return const SizedBox.shrink();
-    final isDone = g['status'] == 'done';
-    final borderColor = isDone ? AppC.okStrong : Brand.primary;
-    final iconColor = isDone ? AppC.okStrong : Brand.primary;
+    final status = (g['status'] ?? 'active').toString();
+    final isDone = status == 'done';
+    final isPaused = status == 'paused';
+    final isBlocked = status == 'blocked';
+    final borderColor = isDone
+        ? AppC.okStrong
+        : isPaused
+            ? AppC.fgSoft
+            : isBlocked
+                ? Colors.orange
+                : Brand.primary;
+    final iconColor = borderColor;
+    // v5 P1-10：五态文案（active=进行中 / paused=已暂停 / blocked=被阻塞 /
+    // done=已完成）。
+    String label() {
+      switch (status) {
+        case 'done':
+          return tr('目标已完成');
+        case 'paused':
+          return tr('目标已暂停');
+        case 'blocked':
+          return tr('目标被阻塞');
+        default:
+          return tr('当前目标');
+      }
+    }
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -2551,7 +2863,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           Icon(
               isDone
                   ? Icons.check_circle_outline
-                  : Icons.flag_outlined,
+                  : isPaused
+                      ? Icons.pause_circle_outlined
+                      : isBlocked
+                          ? Icons.block_outlined
+                          : Icons.flag_outlined,
               size: 16,
               color: iconColor),
           const SizedBox(width: 8),
@@ -2561,7 +2877,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  isDone ? tr('目标已完成') : tr('当前目标'),
+                  label(),
                   style: TextStyle(
                       fontSize: 10.5,
                       color: isDone ? AppC.okStrong : Brand.primary,
@@ -2576,8 +2892,15 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               ],
             ),
           ),
-          // 编辑按钮（active/done 均可改写目标）
+          // 编辑按钮（五态均可改写目标）
           _goalIconBtn(Icons.edit_outlined, tr('编辑'), _editGoalDialog),
+          // v5 P1-10：active 态显示暂停 ⏸；paused/blocked 态显示恢复 ▶
+          if (status == 'active')
+            _goalIconBtn(Icons.pause_outlined, tr('暂停目标'),
+                () => _transitionGoalFromUi('paused')),
+          if (isPaused || isBlocked)
+            _goalIconBtn(Icons.play_arrow_outlined, tr('恢复目标'),
+                () => _transitionGoalFromUi('active')),
           // 完成按钮 ✓（active 态）
           if (!isDone)
             _goalIconBtn(Icons.check, tr('完成目标'), _completeGoalFromUi),
@@ -3050,10 +3373,14 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               ? Brand.primary.withValues(alpha: 0.16)
               : AppC.card2,
           borderRadius: BorderRadius.only(
-            topLeft: Radius.circular(isUser ? 14 : 4),
-            topRight: Radius.circular(isUser ? 4 : 14),
-            bottomLeft: const Radius.circular(14),
-            bottomRight: const Radius.circular(14),
+            // v5 P2-15：chat 模式气泡圆角参数化——此前 14/4 写死，
+            // 设置页「聊天气泡样式」三档对 chat 模式完全不生效（设置被架空）。
+            // 现与 code 模式同一 _userBubbleRadius 三档（直角 4 / 尾巴 / 圆角 16），
+            // 用户气泡近边角收窄、AI 气泡保持对角小角——尾巴档对齐 Operit 范式。
+            topLeft: Radius.circular(isUser ? _chatUserNearRadius : 4),
+            topRight: Radius.circular(isUser ? 4 : _chatUserNearRadius),
+            bottomLeft: _chatBubbleRadius,
+            bottomRight: _chatBubbleRadius,
           ),
           border: isUser ? null : Border.all(color: AppC.border, width: 0.8),
         ),
@@ -6555,6 +6882,52 @@ for (final p in widget.api.personas)
                 ),
               ),
             ),
+            // —— v5 P1-9：tag 筛选 chip 条（会话聚合出的 tag 集，点击切换
+            // tag 档；再点同 tag 取消回到全部。无 tag 会话时整条隐藏）——
+            Builder(builder: (_) {
+              final tags = <String>{};
+              for (final c in _conversations) {
+                tags.addAll(c.tags);
+              }
+              final tagList = tags.toList()..sort();
+              if (tagList.isEmpty) return const SizedBox.shrink();
+              return SizedBox(
+                height: 30,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  itemCount: tagList.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 6),
+                  itemBuilder: (ctx, i) {
+                    final t = tagList[i];
+                    final selected = _drawerFilter ==
+                        '${ConvMetaUi.filterTagPrefix}$t';
+                    return FilterChip(
+                      label: Text(t,
+                          style: TextStyle(
+                              fontSize: 11,
+                              color: selected
+                                  ? Colors.black
+                                  : Colors.grey[300])),
+                      selected: selected,
+                      showCheckmark: false,
+                      onSelected: (_) {
+                        setState(() {
+                          _drawerFilter =
+                              selected ? ConvMetaUi.filterAll : 'tag:$t';
+                        });
+                        _persistDrawerPrefs();
+                      },
+                      backgroundColor: const Color(0xFF202020),
+                      selectedColor: Brand.primary,
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize:
+                          MaterialTapTargetSize.shrinkWrap,
+                    );
+                  },
+                ),
+              );
+            }),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
               child: Row(
@@ -6654,7 +7027,8 @@ for (final p in widget.api.personas)
                 final visible = ConvMetaUi.filterDrawerConvs(maps,
                     filter: _drawerFilter,
                     folder: _drawerFolder,
-                    query: _drawerQuery);
+                    query: _drawerQuery,
+                    matchedIds: _contentMatchedIds);
                 if (visible.isEmpty) {
                   return Center(
                       child: Text(tr('没有符合条件的会话'),
@@ -7059,13 +7433,36 @@ for (final p in widget.api.personas)
                   tr(_convModeLabel(c.mode)),
                   style: TextStyle(fontSize: 11, color: Colors.grey[500])),
             ])),
+        // v5 P1-9：tag 编辑入口（逗号分隔输入对话框）。
+        PopupMenuItem(
+            value: 'tags',
+            height: 42,
+            child: Row(children: [
+              Icon(Icons.label_outline, size: 16, color: AppC.fg),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(tr('标签'),
+                    style: TextStyle(fontSize: 13, color: AppC.fg)),
+              ),
+              Text(
+                  c.tags.isEmpty ? tr('未设置') : c.tags.take(2).join(','),
+                  style: TextStyle(fontSize: 11, color: Colors.grey[500])),
+            ])),
         PopupMenuItem(
             value: 'archive',
             height: 42,
             child: Row(children: [
-              Icon(Icons.inventory_2_outlined, size: 16, color: AppC.fg),
+              Icon(
+                  // v5 P2-6：归档态切换图标/文案（双写语义）。
+                  c.archived || c.group == '归档'
+                      ? Icons.unarchive_outlined
+                      : Icons.inventory_2_outlined,
+                  size: 16,
+                  color: AppC.fg),
               SizedBox(width: 10),
-              Text(tr('归档'), style: TextStyle(fontSize: 13, color: AppC.fg)),
+              Text(
+                  c.archived || c.group == '归档' ? tr('取消归档') : tr('归档'),
+                  style: TextStyle(fontSize: 13, color: AppC.fg)),
             ])),
         PopupMenuItem(
             value: 'exportPng',
@@ -7126,13 +7523,42 @@ for (final p in widget.api.personas)
           }
           await _pickConvMode(c);
           break;
+        // v5 P1-9：tag 编辑（逗号分隔多 tag；空 = 清除全部）。
+        case 'tags':
+          await _editConvTags(c);
+          break;
         case 'archive':
-          await widget.api.updateGroup(c.id, '归档');
-          if (!mounted) return;
-          setState(() {
-            _conversations[_conversations.indexOf(c)] = c.copyWith(group: '归档');
-          });
-          _snack(tr('已归档（侧滑栏列表已隐藏）'));
+          // v5 P2-6：归档双写语义统一——归档 = archived:true + group:'归档'
+          // 双写（此前只写 group，服务端 archived bool 双轨并存语义混乱：
+          // 侧栏 hiddenInDrawer 双读、旧数据只占一个也能显示）。取消归档 =
+          // 双清（archived:false + group 回退原组）。
+          if (c.archived || c.group == '归档') {
+            // 取消归档：双清 + 恢复前组（无法追溯原组 → 默认空 = 全部）。
+            final restoreGroup = c.group == '归档' ? '' : c.group;
+            try {
+              await widget.api.updateConversationMeta(
+                  c.id, {'archived': false});
+              await widget.api.updateGroup(c.id, restoreGroup);
+            } catch (_) {/* 双写失败静默——本地状态仍更新 */}
+            if (!mounted) return;
+            setState(() {
+              _conversations[_conversations.indexOf(c)] = c.copyWith(
+                  archived: false, group: restoreGroup);
+            });
+            _snack(tr('已取消归档'));
+          } else {
+            try {
+              await widget.api.updateConversationMeta(
+                  c.id, {'archived': true});
+              await widget.api.updateGroup(c.id, '归档');
+            } catch (_) {/* 双写失败静默——本地状态仍更新 */}
+            if (!mounted) return;
+            setState(() {
+              _conversations[_conversations.indexOf(c)] = c.copyWith(
+                  archived: true, group: '归档');
+            });
+            _snack(tr('已归档（侧滑栏列表已隐藏）'));
+          }
           break;
         case 'exportPng':
           // v1.4.34 审计 L4：会话导出 PNG 长图。

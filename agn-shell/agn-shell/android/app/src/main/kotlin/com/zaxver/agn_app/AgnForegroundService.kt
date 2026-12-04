@@ -27,6 +27,8 @@ class AgnForegroundService : Service() {
     companion object {
         const val CHANNEL_ID = "agn_generation"
         const val NOTIFICATION_ID = 9401
+        // v5 P2-26：巡检间隔 30s（低频兜底，不追求实时——事件通道仍是主）。
+        private const val PATROL_INTERVAL_MS = 30_000L
         private const val ACTION_START = "com.zaxver.agn_app.fgservice.START"
         private const val EXTRA_TITLE = "title"
 
@@ -106,7 +108,8 @@ class AgnForegroundService : Service() {
                 @Suppress("DEPRECATION") Notification.Builder(context)
             return b.setContentTitle(title)
                 .setContentText(text)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                // v5 P2-24：专用图标（与 NotifyBridge 同款，品牌辨识）。
+                .setSmallIcon(R.drawable.ic_agn_notify)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .build()
@@ -114,9 +117,25 @@ class AgnForegroundService : Service() {
     }
 
     private var started = false
-
+    // v5 P2-26：低频巡检——部分 ROM 省电策略长期不回调 onTrimMemory/
+    // onLowMemory（纯事件驱动熔断永不触发）。前台服务存活期间 30s 低频
+    // isLowMemory 真查询作第三通道（真查询 + 事件 + 巡检三通道冗余）。
+    private val patrolHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val patrolRunnable = object : Runnable {
+        override fun run() {
+            try {
+                // 不直接 firefight（巡检只是触发面，动手判据仍以
+                // isLowMemory 为准——firefight 入口自查，误报零风险）。
+                MemoryFireguard.patrol(this@AgnForegroundService)
+            } catch (e: Exception) {
+                android.util.Log.w("AgnFGS", "patrol: ${e.message}")
+            }
+            if (started) {
+                patrolHandler.postDelayed(this, PATROL_INTERVAL_MS)
+            }
+        }
+    }
     override fun onBind(intent: Intent?): IBinder? = null
-
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: "AGN"
         val n = build(this, title, "正在生成…")
@@ -126,6 +145,14 @@ class AgnForegroundService : Service() {
             startForeground(NOTIFICATION_ID, n)
         }
         started = true
+        // v5 P2-26：启动低频巡检（已在跑则幂等——post 相同 runnable 不叠加）
+        patrolHandler.removeCallbacks(patrolRunnable)
+        patrolHandler.postDelayed(patrolRunnable, PATROL_INTERVAL_MS)
         return START_NOT_STICKY
+    }
+    override fun onDestroy() {
+        started = false
+        patrolHandler.removeCallbacks(patrolRunnable)
+        super.onDestroy()
     }
 }

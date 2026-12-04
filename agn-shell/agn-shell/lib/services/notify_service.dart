@@ -119,13 +119,17 @@ NotifyPayload buildNotifyPayload({
   String convId = '',
   String detail = '',
   int errorCount = 0,
+  String titleOverride = '',
 }) {
   final who = convTitle.trim().isEmpty ? 'AGN' : convTitle.trim();
+  // v5 P2-25：titleOverride 非空时替换默认标题尾部文案（前缀「会话名 ·」保留）
+  String t(String normal) =>
+      titleOverride.isEmpty ? normal : '$who · $titleOverride';
   switch (kind) {
     case NotifyKind.done:
       return NotifyPayload(
         kind: kind,
-        title: '$who · 回复完成',
+        title: t('$who · 回复完成'),
         body: notifyPreview(detail).isEmpty ? '回复已生成，点击查看' : notifyPreview(detail),
         convId: convId,
       );
@@ -412,12 +416,19 @@ class NotifyChannel {
 /// 影响聊天主流程（与 FgServiceChannel 同口径）。
 class AgentNotify {
   AgentNotify._();
-
   /// 用户「通知」设置快照（由 main_screen 从 config 同步；null = 默认全开）。
   static Map<String, dynamic>? settings;
-
   /// Flutter 生命周期状态（由 main_screen 的 didChangeAppLifecycleState 写入）。
   static AppLifecycleState? lifecycleState;
+  /// v5 P1-6b：当前正在查看的会话 id（main_screen 切换会话时写入）。
+  /// 前台细分路由（dsh-go viewed 判定）：事件属于当前会话 → 静默
+  /// （用户正在看，无需提示）；属于其他会话 → 前台也提示（横幅/通知）。
+  static String? currentConvId;
+  /// v5 P1-6b：更新当前查看会话（null = 无会话/嵌入模式）。
+  static void updateCurrentConvId(String? id) => currentConvId = id;
+  /// v5 P1-6b：事件会话是否正在被查看（正在看 → 前台不提示）。
+  static bool isViewedConv(String convId) =>
+      convId.isNotEmpty && currentConvId == convId;
 
   /// 更新设置快照（main_screen 在 config 变更时调用）。
   static void updateSettings(Map<String, dynamic>? cfg) {
@@ -425,9 +436,30 @@ class AgentNotify {
   }
 
   /// 当前是否该抑制（纯函数判定 + 用户开关）。
-  static bool suppressed({bool force = false}) {
+  ///
+  /// v5 P1-6b：[viewedConvId] 非空且等于当前查看会话 → 不抑制（返回
+  /// false）？不对——**正在看的会话**在 App 前台时用户看得到事件本身
+  ///（气泡/卡片实时渲染），系统通知反而打扰 → suppressed 返回 true。
+  /// 非当前会话的事件（B 会话在后台跑、用户在看 A）→ 前台也提示（不再
+  /// 一刀切抑制），由调用方走应用内横幅或系统通知。
+  static bool suppressed({bool force = false, String? viewedConvId}) {
     final cfg = settings;
     final suppress = cfg?['suppress_foreground'] != false;
+    if (force) return false;
+    // v5 P1-6b：正在看的会话 → 前台抑制（用户已实时看到事件本身）；
+    // 后台 → 照常走用户开关（看不到内容时通知仍有意义）。
+    if (viewedConvId != null && isViewedConv(viewedConvId)) {
+      return shouldSuppressNotify(
+        suppressInForeground: suppress,
+        inForeground: appInForeground(lifecycleState),
+        force: false,
+      );
+    }
+    // v5 P1-6b：非当前会话 → 前台不再一刀切抑制（B 会话后台跑、用户在
+    // 看 A → 横幅/通知提示仍有价值）。
+    if (viewedConvId != null) {
+      return false;
+    }
     return shouldSuppressNotify(
       suppressInForeground: suppress,
       inForeground: appInForeground(lifecycleState),
@@ -438,20 +470,24 @@ class AgentNotify {
   /// 发四类通知（受单类开关 + 前台抑制约束）。
   ///
   /// 返回 false = 未发送（开关关闭 / 前台抑制 / 通道不可用），调用方无需补偿。
+  /// [titleOverride]：v5 P2-25——outcome 分流时覆盖默认标题（如「回复完成
+  /// （长度上限截断）」），空串 = 不覆盖。
   static Future<bool> notify({
     required NotifyKind kind,
     String convTitle = '',
     String convId = '',
     String detail = '',
     bool force = false,
+    String titleOverride = '',
   }) async {
     if (!notifyKindEnabled(settings, kind)) return false;
-    if (suppressed(force: force)) return false;
+    if (suppressed(force: force, viewedConvId: convId)) return false;
     final p = buildNotifyPayload(
       kind: kind,
       convTitle: convTitle,
       convId: convId,
       detail: detail,
+      titleOverride: titleOverride,
     );
     final r = await NotifyChannel.send(
       kind: kind,
@@ -463,18 +499,45 @@ class AgentNotify {
     return r['ok'] == true;
   }
 
+  /// v5 P2-25：done 通知按 outcome 分流文案（服务端 done 事件带三态：
+  /// 'done' 正常完成 / 'max_tokens' 截断 / 'interrupted' 上游断流）。
+  /// 缺省 'done' —— 既有调用点（含提醒触发 reminderFire 走 sendRaw）零变化。
+  static String doneOutcomeTitleSuffix(String outcome) {
+    switch (outcome) {
+      case 'max_tokens':
+        return '回复完成（长度上限截断）';
+      case 'interrupted':
+        return '回复完成（连接中断，内容可能不完整）';
+      default:
+        return '回复完成';
+    }
+  }
   /// 生成完成 → done 通知（正文取回复首段预览）。
+  /// [outcome]：v5 P2-25 服务端三态（done/max_tokens/interrupted），缺省 done。
   static Future<bool> generationDone({
     String convTitle = '',
     String convId = '',
     String reply = '',
-  }) =>
-      notify(
+    String outcome = 'done',
+  }) {
+    final titleSuffix = doneOutcomeTitleSuffix(outcome);
+    if (outcome == 'done') {
+      return notify(
         kind: NotifyKind.done,
         convTitle: convTitle,
         convId: convId,
         detail: reply,
       );
+    }
+    // max_tokens / interrupted：通知正文前缀标注（preview 仍给回复首段）
+    return notify(
+      kind: NotifyKind.done,
+      convTitle: convTitle,
+      convId: convId,
+      detail: reply,
+      titleOverride: titleSuffix,
+    );
+  }
 
   /// 生成出错 → error 通知。
   static Future<bool> generationError({

@@ -478,6 +478,9 @@ const Map<String, String> _en = {
   '已开启': 'On',
   '已引用该消息': 'Message quoted',
   '已归档（侧滑栏列表已隐藏）': 'Archived (hidden from the drawer list)',
+  // v5 P2-6：归档双写语义（取消归档分支）。
+  '取消归档': 'Unarchive',
+  '已取消归档': 'Unarchived',
   '已思考 {p0} 秒': 'Thought for {p0} s',
   '已恢复默认设置': 'Defaults restored',
   '已打开 {p0}：请先点「启动」运行服务，回来后再点授权': 'Opened {p0}: tap "Start" to run the service, then come back and authorize',
@@ -813,8 +816,8 @@ const Map<String, String> _en = {
   '显示思考过程': 'Show thinking process',
   'chat 模式默认不展示思考块；开启后在气泡内显示可折叠思考卡':
       'Thinking is hidden in chat mode by default; enable to show a collapsible thinking card inside the bubble',
-  '当前会话为 dual 模式：气泡样式在「设置 → 主题和外观」里切换':
-      'This conversation is in dual mode: switch bubble style in Settings → Theme & Appearance',
+  '当前会话为 dual 模式：消息按标准样式渲染（用户气泡圆角可在「设置 → 主题和外观」调整，完整聊天气泡请在会话模式中选 chat）':
+      'This conversation is in dual mode: messages use the standard style (user bubble radius is adjustable in Settings → Theme & Appearance; for full chat bubbles choose "chat" in conversation mode)',
   '已使用工具 {p0} 次': 'Used {p0} tool(s)',
   '未使用工具': 'No tools used',
   '我': 'Me',
@@ -1140,6 +1143,33 @@ const Map<String, String> _en = {
   '目标设定失败: {p0}': 'Failed to set goal: {p0}',
   '目标完成失败: {p0}': 'Failed to complete goal: {p0}',
   '目标清除失败: {p0}': 'Failed to clear goal: {p0}',
+  // v5 P1-10：goal 五态（paused/blocked 纯新增分支）。
+  '目标已暂停': 'Goal paused',
+  '目标被阻塞': 'Goal blocked',
+  '暂停目标': 'Pause goal',
+  '恢复目标': 'Resume goal',
+  '目标已暂停（续轮引擎停止，可随时恢复）':
+      'Goal paused (round driver stopped; resume anytime)',
+  '目标已恢复（续轮引擎重新可用）':
+      'Goal resumed (round driver available again)',
+  '目标已标记为阻塞': 'Goal marked as blocked',
+  '目标状态切换失败: {p0}': 'Failed to change goal status: {p0}',
+  // v5 P1-9：会话标签（长按菜单编辑 + 侧栏筛选档）。
+  '标签': 'Tags',
+  '未设置': 'Not set',
+  '编辑标签': 'Edit tags',
+  '标签（逗号分隔）': 'Tags (comma separated)',
+  '如：工作, 灵感, 待办': 'e.g., work, ideas, todo',
+  '留空则清除全部标签': 'Leave empty to clear all tags',
+  '已清除标签': 'Tags cleared',
+  '已保存标签：{p0}': 'Tags saved: {p0}',
+  // v5 P1-18：三预设回答设置开关。
+  '预设回答建议': 'Preset reply suggestions',
+  'chat 模式回合结束后预想三条回复':
+      'In chat mode, predict 3 replies after each turn',
+  // v5 P1-19：新会话模式选择弹窗。
+  '新会话模式': 'New chat mode',
+  '取消则使用默认模式': 'Cancel to use the default mode',
   // v4 需求清单十章（第九十三批）：联网搜索源配置页词条。
   '联网搜索源': 'Web Search Provider',
   '搜索源': 'Search provider',
@@ -1208,6 +1238,16 @@ const Map<String, String> _en = {
       'The last message in conversation "{p0}" never got a complete reply. You can resend that message.',
   '继续发送': 'Resend',
   '不继续': 'Not now',
+  // v5 P2-17：续发弹窗「不再询问」勾选项。
+  '不再询问': "Don't ask again",
+  // v5 P2-18：客户端主动发现（局域网扫描）。
+  '扫描局域网': 'Scan LAN',
+  '扫描中 {p0}/254…': 'Scanning {p0}/254…',
+  '未发现同网段 AGN 后端（需手机与后端同 Wi-Fi，且后端广播范围为局域网）':
+      'No AGN backend found on this network (phone and backend must be on the same Wi-Fi, and the backend broadcast scope must be LAN)',
+  '发现 {p0} 个 AGN 后端': '{p0} AGN backend(s) found',
+  '选择后端': 'Choose backend',
+  '已填入 {p0}:{p1}': 'Filled in {p0}:{p1}',
   '启动进入': 'Open on launch',
   '首页': 'Home',
   '上次会话': 'Last session',
@@ -1690,6 +1730,9 @@ const Map<String, String> _ja = {
   '已开启': 'オン',
   '已引用该消息': 'このメッセージを引用しました',
   '已归档（侧滑栏列表已隐藏）': 'アーカイブ済み（ドロワーのリストから非表示）',
+  // v5 P2-6：归档双写语义（取消归档分支）。
+  '取消归档': 'アーカイブ解除',
+  '已取消归档': 'アーカイブを解除しました',
   '已思考 {p0} 秒': '{p0} 秒思考',
   '已恢复默认设置': 'デフォルト設定に戻しました',
   '已打开 {p0}：请先点「启动」运行服务，回来后再点授权': '{p0} を開きました：先に「起動」をタップしてサービスを開始し、戻ってから許可してください',
@@ -2025,8 +2068,8 @@ const Map<String, String> _ja = {
   '显示思考过程': '思考プロセスを表示',
   'chat 模式默认不展示思考块；开启后在气泡内显示可折叠思考卡':
       'チャットモードでは思考ブロックを既定で非表示にします。オンにすると吹き出し内に折りたたみ式の思考カードを表示します',
-  '当前会话为 dual 模式：气泡样式在「设置 → 主题和外观」里切换':
-      'この会話は dual モードです：吹き出しスタイルは「設定 → テーマと外観」で切り替えます',
+  '当前会话为 dual 模式：消息按标准样式渲染（用户气泡圆角可在「设置 → 主题和外观」调整，完整聊天气泡请在会话模式中选 chat）':
+      'この会話は dual モードです：メッセージは標準スタイルで表示されます（ユーザー吹き出しの角丸は「設定 → テーマと外観」で調整可能、完全なチャット吹き出しは会話モードで chat を選択してください）',
   '已使用工具 {p0} 次': 'ツールを {p0} 回使用',
   '未使用工具': 'ツール未使用',
   '我': '自分',
@@ -2352,6 +2395,33 @@ const Map<String, String> _ja = {
   '目标设定失败: {p0}': '目標の設定に失敗しました: {p0}',
   '目标完成失败: {p0}': '目標の達成に失敗しました: {p0}',
   '目标清除失败: {p0}': '目標のクリアに失敗しました: {p0}',
+  // v5 P1-10：goal 五态（paused/blocked 纯新增分支）。
+  '目标已暂停': '目標が一時停止中',
+  '目标被阻塞': '目標がブロックされています',
+  '暂停目标': '目標を一時停止',
+  '恢复目标': '目標を再開',
+  '目标已暂停（续轮引擎停止，可随时恢复）':
+      '目標が一時停止中（ラウンド駆動は停止、いつでも再開できます）',
+  '目标已恢复（续轮引擎重新可用）':
+      '目標を再開しました（ラウンド駆動が再度利用可能）',
+  '目标已标记为阻塞': '目標をブロック済みとしてマークしました',
+  '目标状态切换失败: {p0}': '目標ステータスの変更に失敗しました: {p0}',
+  // v5 P1-9：会话标签（长按菜单编辑 + 侧栏筛选档）。
+  '标签': 'タグ',
+  '未设置': '未設定',
+  '编辑标签': 'タグを編集',
+  '标签（逗号分隔）': 'タグ（カンマ区切り）',
+  '如：工作, 灵感, 待办': '例：仕事, アイデア, TODO',
+  '留空则清除全部标签': '空欄で全タグをクリア',
+  '已清除标签': 'タグをクリアしました',
+  '已保存标签：{p0}': 'タグを保存しました：{p0}',
+  // v5 P1-18：三预设回答设置开关。
+  '预设回答建议': 'プリセット返信候補',
+  'chat 模式回合结束后预想三条回复':
+      'チャットモードで各ターン終了後に 3 件の返信を予測',
+  // v5 P1-19：新会话模式选择弹窗。
+  '新会话模式': '新規チャットモード',
+  '取消则使用默认模式': 'キャンセルでデフォルトモードを使用',
   // v4 需求清单十章（第九十三批）：联网搜索源配置页词条。
   '联网搜索源': 'ウェブ検索プロバイダー',
   '搜索源': '検索プロバイダー',
@@ -2420,6 +2490,16 @@ const Map<String, String> _ja = {
       '会話「{p0}」の最後のメッセージは完全な返信を受け取っていません。このメッセージを再送できます。',
   '继续发送': '再送信',
   '不继续': '続行しない',
+  // v5 P2-17：续发弹窗「不再询问」勾选项。
+  '不再询问': '次回から確認しない',
+  // v5 P2-18：客户端主动发现（局域网扫描）。
+  '扫描局域网': 'LAN をスキャン',
+  '扫描中 {p0}/254…': 'スキャン中 {p0}/254…',
+  '未发现同网段 AGN 后端（需手机与后端同 Wi-Fi，且后端广播范围为局域网）':
+      '同じネットワーク内に AGN バックエンドが見つかりませんでした（スマホとバックエンドが同じ Wi-Fi に接続し、バックエンドのブロードキャスト範囲が LAN である必要があります）',
+  '发现 {p0} 个 AGN 后端': '{p0} 件の AGN バックエンドを発見',
+  '选择后端': 'バックエンドを選択',
+  '已填入 {p0}:{p1}': '{p0}:{p1} を入力しました',
   '启动进入': '起動時の画面',
   '首页': 'ホーム',
   '上次会话': '前回のセッション',

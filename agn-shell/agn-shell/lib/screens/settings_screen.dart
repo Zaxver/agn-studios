@@ -1590,6 +1590,10 @@ class _BackendPageState extends State<_BackendPage> with _Cfg {
   final _hostCtrl = TextEditingController();
   final _portCtrl = TextEditingController();
   bool _loaded = false;
+  /// v5 P2-18：局域网主动发现扫描状态。
+  bool _lanScanning = false;
+  int _lanScanDone = 0;
+  List<Map<String, dynamic>>? _lanScanResults;
 
   @override
   AgnApi get api => widget.api;
@@ -1601,6 +1605,68 @@ class _BackendPageState extends State<_BackendPage> with _Cfg {
     super.dispose();
   }
 
+  /// v5 P2-18：扫描同网段 agn-server（/agn.json 主动发现）。扫描中禁点；
+  /// 结果弹选择框，选中即写入主机地址 + 端口配置。
+  Future<void> _scanLanServers() async {
+    if (_lanScanning) return;
+    setState(() {
+      _lanScanning = true;
+      _lanScanDone = 0;
+      _lanScanResults = null;
+    });
+    try {
+      final port = int.tryParse(_portCtrl.text.trim()) ?? 11828;
+      final found = await api.scanLanAgnServers(port: port, onProgress: (d) {
+        if (mounted && (d % 20 == 0 || d == 254)) setState(() => _lanScanDone = d);
+      });
+      if (!mounted) return;
+      setState(() {
+        _lanScanning = false;
+        _lanScanDone = 254;
+        _lanScanResults = found;
+      });
+      if (found.isEmpty) return;
+      final picked = await showDialog<Map<String, dynamic>>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          backgroundColor: AppC.card,
+          title: Text(tr('选择后端'),
+              style: TextStyle(fontSize: 15, color: AppC.fg)),
+          children: [
+            for (final s in found)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(ctx, s),
+                child: Row(children: [
+                  Icon(Icons.dns_outlined, size: 16, color: AppC.link),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text('${s['host']}:${s['port']}  ${s['version']}',
+                        style: TextStyle(fontSize: 13, color: AppC.fg)),
+                  ),
+                ]),
+              ),
+          ],
+        ),
+      );
+      if (!mounted || picked == null) return;
+      // 选中即写配置（host/port + 触发既有 patch 链路）
+      patch({
+        'server': {'remote_addr': picked['host'], 'remote_port': picked['port']}
+      });
+      if (mounted) {
+        TopToast.show(context,
+            trParams('已填入 {p0}:{p1}', {'p0': '${picked['host']}', 'p1': '${picked['port']}'}));
+      }
+    } catch (_) {
+      if (mounted) setState(() => _lanScanning = false);
+    }
+  }
+
+  /// 按钮行 helper（扫描按钮等单行操作区）。
+  Widget _btnRow(List<Widget> children) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(children: children),
+      );
   /// v1.4.1：自带后端实时状态行（三态：启动中 / 失败+重试 / 已连接地址）
   Widget _buildBackendStatusRow(bool builtin) {
     if (!builtin) return const SizedBox.shrink();
@@ -1730,6 +1796,36 @@ class _BackendPageState extends State<_BackendPage> with _Cfg {
                   }
                   patch({'server': {'remote_port': p}});
                 }, number: true),
+            const SizedBox(height: 10),
+            // v5 P2-18：客户端主动发现——扫描同网段 agn-server（此前只有
+            // 服务端被动 /agn.json HTTP 发现，客户端无法自动找到后端）。
+            _btnRow([
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                    backgroundColor: Brand.primary,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10)),
+                icon: _lanScanning
+                    ? const SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white))
+                    : const Icon(Icons.wifi_find, size: 16),
+                label: Text(
+                    _lanScanning
+                        ? trParams('扫描中 {p0}/254…', {'p0': '$_lanScanDone'})
+                        : tr('扫描局域网'),
+                    style: const TextStyle(fontSize: 12)),
+                onPressed: _lanScanning ? null : _scanLanServers,
+              ),
+            ]),
+            if (_lanScanResults != null) ...[
+              const SizedBox(height: 6),
+              _secNote(_lanScanResults!.isEmpty
+                  ? tr('未发现同网段 AGN 后端（需手机与后端同 Wi-Fi，且后端广播范围为局域网）')
+                  : trParams('发现 {p0} 个 AGN 后端', {'p0': '${_lanScanResults!.length}'})),
+            ],
             _secNote(tr('远程设备需运行 agn-server 且与手机同网段。')),
           ],
           _secLabel(tr('广播范围')),
@@ -2309,6 +2405,10 @@ class _ModelSettingsPageState extends State<_ModelSettingsPage> with _Cfg {
     final maxTok = cfg(['agent', 'max_tokens'], 8192) as int;
     final enterSend = cfg(['general', 'enter_to_send'], true) as bool;
     final stream = cfg(['general', 'stream'], true) as bool;
+    // v5 P1-18：三预设回答开关（agent.suggest_replies.enabled，默认仍关
+    // ——每回合多一次 LLM 调用是真实 token 成本，默认替用户花钱不妥）。
+    final suggestReplies =
+        cfg(['agent', 'suggest_replies', 'enabled'], false) as bool;
     final summaryModel = cfg(['agent', 'summary_model'], 'auto') as String;
     final titleModel = cfg(['agent', 'title_model'], 'auto') as String;
     final models = api.models;
@@ -2426,6 +2526,13 @@ class _ModelSettingsPageState extends State<_ModelSettingsPage> with _Cfg {
               enterSend, (v) => patch({'general': {'enter_to_send': v}})),
           _swTile(tr('流式输出'), tr('打字机效果逐字显示回复'),
               stream, (v) => patch({'general': {'stream': v}})),
+          // v5 P1-18：三预设回答开关（设置页可达性修复——后端
+          // shouldGenerateSuggestReplies 要求 enabled==true 但此前无入口）。
+          _swTile(tr('预设回答建议'), tr('chat 模式回合结束后预想三条回复'),
+              suggestReplies,
+              (v) => patch({
+                'agent': {'suggest_replies': {'enabled': v}}
+              })),
           _secLabel(tr('功能模型（不同任务用不同小模型，选 auto 跟随默认模型）')),
           _secLabel(tr('总结用模型')),
           _chips(modelChips, summaryModel,

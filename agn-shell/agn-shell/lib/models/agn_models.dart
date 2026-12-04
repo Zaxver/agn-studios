@@ -32,6 +32,9 @@ class Conversation {
   final String folder;
   final bool favorite;
   final bool locked;
+  /// v5 P2-6：归档态（meta.archived 优先、顶层兼容）——归档语义统一：
+  /// 归档 = archived:true + group:'归档' 双写，侧栏 hiddenInDrawer 双读。
+  final bool archived;
   /// v4 需求清单六章（第一百批）：会话模式 'chat'/'code'/'dual'，
   /// 缺省 'code'（与服务端 meta.mode 默认一致）。发起会话后不可更改。
   final String mode;
@@ -40,6 +43,9 @@ class Conversation {
   /// v5 审计 P0-1/P0-2：子代理 meta（meta.sub_agent：agent_id/status/
   /// rounds/elapsed_ms/depth；普通会话为 null——非子会话判定依据）。
   final Map<String, dynamic>? subAgentMeta;
+  /// v5 P1-9：会话标签（服务端 meta.tags 已就绪，96 批遗留的断链层）。
+  /// 供长按菜单编辑 + 侧栏筛选档（tag 档）。
+  final List<String> tags;
   Conversation({
     required this.id,
     required this.title,
@@ -51,24 +57,31 @@ class Conversation {
     this.folder = '',
     this.favorite = false,
     this.locked = false,
+    this.archived = false,
     this.mode = kDefaultConvMode,
     this.parent = '',
     this.subAgentMeta,
+    this.tags = const [],
   });
   /// v5 审计 P0-2：是否为子代理子会话（group='子代理' 或 meta.sub_agent）。
   bool get isSubAgentConv =>
       group == '子代理' || subAgentMeta != null;
-
   /// 归档会话：副本 + 新 group（group 为 final，归档时整体替换）
   /// v4 第 96 批：copyWith 追加元数据可选参（收藏/锁定/文件夹切换用，
   /// 缺省参数不传则原值保留，既有调用点零破坏）。
   /// v4 第 101 批：追加 mode 可选参（chat 模式气泡渲染用）。
+  /// v5 P1-9：追加 tags 可选参（长按菜单 tag 编辑用）。
+  /// v5 P2-6：追加 archived 可选参（归档双写语义统一用）。
   Conversation copyWith(
           {String? group,
           String? folder,
           bool? favorite,
           bool? locked,
-          String? mode}) =>
+          bool? archived,
+          String? mode,
+          String? parent,
+          Map<String, dynamic>? subAgentMeta,
+          List<String>? tags}) =>
       Conversation(
         id: id, title: title, messages: messages,
         group: group ?? this.group, createdAt: createdAt,
@@ -76,8 +89,12 @@ class Conversation {
         folder: folder ?? this.folder,
         favorite: favorite ?? this.favorite,
         locked: locked ?? this.locked,
+        archived: archived ?? this.archived,
         mode: mode ?? this.mode,
-      );
+        parent: parent ?? this.parent,
+        subAgentMeta: subAgentMeta ?? this.subAgentMeta,
+        tags: tags ?? this.tags,
+);
 
   factory Conversation.fromJson(Map<String, dynamic> json) {
     // v4 第一百批：mode 解析——meta.mode 优先、顶层 mode 兼容、非法/缺失
@@ -91,6 +108,25 @@ class Conversation {
     final saMeta = (metaJson is Map && metaJson['sub_agent'] is Map)
         ? Map<String, dynamic>.from(metaJson['sub_agent'] as Map)
         : null;
+    // v5 P1-9：tags 解析——meta.tags 优先、顶层兼容（与服务端
+    // conversation_meta.dart 双向镜像同构），非 List/元素非字符串剔除。
+    dynamic rawTags = json['tags'];
+    if (metaJson is Map && metaJson['tags'] != null) {
+      rawTags = metaJson['tags'];
+    }
+    final tags = rawTags is List
+        ? rawTags.map((e) => e.toString().trim()).where((s) => s.isNotEmpty)
+            .toList()
+        : const <String>[];
+    // v5 P2-6：archived 解析——meta.archived 优先、顶层兼容（服务端
+    // conversation_meta 返 archived bool，旧客户端只写 group 双轨并存）。
+    dynamic rawArchived = json['archived'];
+    if (metaJson is Map && metaJson['archived'] != null) {
+      rawArchived = metaJson['archived'];
+    }
+    final archived = rawArchived is bool
+        ? rawArchived
+        : rawArchived is String && rawArchived.toLowerCase().trim() == 'true';
     return Conversation(
       id: json['id'] ?? '',
       title: json['title'] ?? 'New Chat',
@@ -102,10 +138,12 @@ class Conversation {
       createdAt: json['created_at'] ?? json['createdAt'] ?? '',
       updatedAt: json['updated_at'] ?? json['updatedAt'] ?? '',
       workspace: json['workspace'],
+      archived: archived,
       mode: normalizeConvMode(rawMode) ?? kDefaultConvMode,
       // v5 审计 P0-1/P0-2：子代理子会话字段。
       parent: (json['parent'] ?? '').toString(),
       subAgentMeta: saMeta,
+      tags: tags,
     );
   }
 }
