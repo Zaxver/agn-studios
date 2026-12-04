@@ -40,7 +40,7 @@ void main() {
           ]));
       // 自动压缩开关（额外一项，任务书「auto_compress」整段口径）
       expect(keys, contains('agent.auto_compress.enabled'));
-      expect(keys.length, 6, reason: '白名单就这 6 项，不额外放大权限');
+      expect(keys.length, 10, reason: 'v5 P2-33 后白名单 10 项：原 6 项 + tool_rounds/tools_enabled/soft_threshold_pct/并行上限');
 
       final retry = engineParamSpecOf('gateway.max_retry')!;
       expect(retry.min, 1);
@@ -87,7 +87,7 @@ void main() {
     test('P3 读参数：缺键用后端真实缺省值，不回写配置', () {
       final cfg = <String, dynamic>{};
       final params = readEngineParams(cfg);
-      expect(params.length, 6);
+      expect(params.length, 10, reason: 'v5 P2-33 扩至 10 项');
       final byKey = <String, Map<String, dynamic>>{
         for (final p in params) p['key'] as String: p,
       };
@@ -417,7 +417,7 @@ void main() {
       final d = await call('GET', '/api/engine/params');
       expect(d['ok'], isTrue);
       final params = (d['params'] as List).cast<Map<String, dynamic>>();
-      expect(params.length, 6);
+      expect(params.length, 10, reason: 'v5 P2-33 扩至 10 项');
       for (final p in params) {
         expect(p['key'], isA<String>());
         expect(p['label'], isA<String>());

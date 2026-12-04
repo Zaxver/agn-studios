@@ -186,6 +186,9 @@ class EffortPanel extends StatefulWidget {
     required this.tps,
     required this.onChanged,
     this.initialSkinId,
+    this.onSkinChanged,
+    this.initialLightning = false,
+    this.onLightningChanged,
     this.onClose,
   });
 
@@ -204,7 +207,12 @@ class EffortPanel extends StatefulWidget {
 
   /// 初始皮肤 id（缺省 fluid）
   final String? initialSkinId;
-
+  /// 皮肤切换回调（v5 审计 P2-36：持久化接线——null = 纯本地态）
+  final ValueChanged<String>? onSkinChanged;
+  /// 闪电模式初始态（v5 审计 P1-2/P1-22：接线前为纯本地态，开关不生效）
+  final bool initialLightning;
+  /// 闪电模式开关回调（null = 调用方不关心，退化为纯展示）
+  final ValueChanged<bool>? onLightningChanged;
   /// 面板外点击关闭回调（用于 OverlayEntry 移除 + 动画释放）
   final VoidCallback? onClose;
 
@@ -219,9 +227,12 @@ class _EffortPanelState extends State<EffortPanel>
     return i < 0 ? 1 : i;
   }();
 
-  EffortSkin _skin = EffortSkin.fluid;
+  // v5 审计 P2-36：皮肤初始值读 initialSkinId（byId 回退 fluid），
+  // 此前形参存在但硬编码 fluid——调用方传参无效果（不持久）。
+  late EffortSkin _skin =
+      EffortSkin.byId(widget.initialSkinId ?? 'fluid');
 
-  bool _lightning = false; // 闪电模式（默认关）
+  late bool _lightning = widget.initialLightning; // 闪电模式（默认关；v5 P1-2/P1-22 真接线）
 
   // —— 动画控制器 ——
   // 入场：340ms es-in（opacity + translateY 12→0 + scale(.72,.9)→1）
@@ -483,7 +494,12 @@ class _EffortPanelState extends State<EffortPanel>
 
   Widget _lightningToggle() {
     return GestureDetector(
-      onTap: () => setState(() => _lightning = !_lightning),
+      // v5 审计 P1-2/P1-22：闪电开关真接线——切换后通知父层持有状态，
+      // 由 main_screen 在发送请求时携带 lightning 标志注入子代理编排提示词。
+      onTap: () {
+        setState(() => _lightning = !_lightning);
+        widget.onLightningChanged?.call(_lightning);
+      },
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
         decoration: BoxDecoration(
@@ -555,7 +571,11 @@ class _EffortPanelState extends State<EffortPanel>
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 5),
             child: GestureDetector(
-              onTap: () => setState(() => _skin = s),
+              onTap: () {
+                // v5 审计 P2-36：切换通知父层（持久化由调用方落 config）。
+                setState(() => _skin = s);
+                widget.onSkinChanged?.call(s.id);
+              },
               child: Container(
                 width: 20,
                 height: 20,

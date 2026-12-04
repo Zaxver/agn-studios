@@ -18,7 +18,16 @@ import 'store.dart';
 import 'tool_runtime.dart';
 import 'transformers.dart';
 import 'version.dart';
-
+/// v5 审计 P1-20：WebUI 参数页 effort 下拉六档（与前端 effort_slider
+/// kEffortLevels / model_config 思考档位语义对齐；P2-35 统一后同源）。
+const List<String> kWebUiEffortLevels = [
+  'off',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+];
 class ApiAdvanced {
   ApiAdvanced(this.store, {this.llm, this.workspaceDir = ''});
 
@@ -158,6 +167,17 @@ class ApiAdvanced {
     // renderConfigSummary 形参是 Map<String, dynamic>（非 dynamic），
     // 必须先归一化再传，未配置时 a['render_config'] 为 null 会触发类型错误。
     final renderCfg = normalizeRenderConfig(a['render_config']);
+    // v5 审计 P1-20：WebUI 参数页三死控件接线——effortSelect /
+    // sysPromptSelect / streamToggle 一直读不到数据（本响应此前无
+    // efforts / system_prompts / stream 键），下拉恒空、开关恒默认。
+    final efforts = kWebUiEffortLevels;
+    final prompts = store.personas
+        .map((p) => (p['name'] ?? '').toString())
+        .where((n) => n.isNotEmpty)
+        .toList();
+    final g = store.config['general'] is Map
+        ? Map<String, dynamic>.from(store.config['general'] as Map)
+        : <String, dynamic>{};
     return _json(<String, dynamic>{
       'ok': true,
       'version': agnSoftwareVersion,
@@ -168,6 +188,10 @@ class ApiAdvanced {
       'tool_runtime': _toolRuntimeCfg(),
       'memory_spaces': spaces,
       'assist_kinds': _assistKinds,
+      // P1-20：三控件数据源（web_ui_js.dart loadAdvancedConfig 读取）
+      'efforts': efforts,
+      'system_prompts': prompts,
+      'stream': g['stream'] != false,
     });
   }
 

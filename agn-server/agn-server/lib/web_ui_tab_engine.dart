@@ -1,6 +1,6 @@
 /// AGN WebUI v2 —— 「引擎」tab JS 模块（v4 审计批，第 108 批）。
 ///
-/// 移植 Operit 引擎页三区（Agent 循环 / 命令执行 / 引擎参数），纯 JS 字符串、
+/// 移植 Operit 引擎页三区（Agent 循环 / 工具试跑 / 引擎参数），纯 JS 字符串、
 /// 零 Dart 运行时依赖，共享 web_ui_js.dart 里的 fetchJSON / escapeHtml /
 /// setBody / pre / settingsErr / setStatus / TAB_DATA 等既有工具函数。
 ///
@@ -34,12 +34,15 @@ function tabEngine(){
   loadEngineParams();
 }
 function renderEnginePage(){
-  setBody("<div class='hint'>引擎页（Agent 循环 / 命令执行 / 引擎参数）· 全部直连真实端点</div>"
+  setBody("<div class='hint'>引擎页（Agent 循环 / 工具试跑 / 引擎参数）· 全部直连真实端点</div>"
     +"<h3 class='mtab-h'>① Agent 循环状态</h3>"
     +"<div class='btns'><button class='primary' onclick='loadEngineAgentLoop()'>刷新</button>"
     +"<button onclick='toggleEnginePoll()' id='enginePollBtn'>开始轮询（3s）</button></div>"
     +"<div id='engineLoopOut'><div class='hint'>读取中…</div></div>"
-    +"<h3 class='mtab-h'>② 命令执行（工具试跑）</h3>"
+    // v5 审计 P2-32：「命令执行」名不副实——本区是工具测试器
+    // （POST /api/tools/run，19 个只读工具），不是 shell 终端。改名
+    // 「工具试跑」消除歧义；shell 终端请用终端页（POST /api/terminal）。
+    +"<h3 class='mtab-h'>② 工具试跑（Agent 工具调用，只读工具集）</h3>"
     +"<div class='field'><label>工具名（下拉为可试跑工具；也可手填）</label><input id='engTool' list='engToolList' placeholder='例如：time_info'></div>"
     +"<datalist id='engToolList'></datalist>"
     +"<div class='field'><label>参数 args（JSON 对象，留空即 {}）</label><textarea id='engArgs' style='width:100%;min-height:70px' placeholder='{}</textarea></div>"
@@ -59,12 +62,16 @@ function loadEngineAgentLoop(){
     var gen=(d&&d.generating)||[];
     var done=(d&&d.recent_done)||[];
     function row(r){
-      return "<div class='tool'><b>"+esc(r.title||r.conversation_id)+"</b>"
-        +" <span class='hint'>state: "+esc(r.state||"?")
-        +" · 模型: "+esc(r.model||"-")
-        +" · 消息: "+esc(String(r.messages==null?"?":r.messages))
-        +" · 已运行: "+esc(String(r.age_ms||0))+"ms</span></div>";
-    }
+    // v5 审计 P2-38：活动会话行内取消按钮——POST /api/parallel/cancel
+    // （第 1430 批既有端点，此前引擎页未接）。取消后刷新循环状态。
+    var cid=(r.conversation_id||"");
+    return "<div class='tool'><b>"+esc(r.title||r.conversation_id)+"</b>"
+      +" <span class='hint'>state: "+esc(r.state||"?")
+      +" · 模型: "+esc(r.model||"-")
+      +" · 消息: "+esc(String(r.messages==null?"?":r.messages))
+      +" · 已运行: "+esc(String(r.age_ms||0))+"ms</span>"
+      +" <button class='btn' onclick=\"cancelEngineTask('"+esc(cid)+"')\">取消</button></div>";
+  }
     var html="<div class='hint'>GET /api/engine/agent-loop · 活动 "+act.length
       +" 个 / 正在生成 "+gen.length+" 个 / 任务总数 "+((d&&d.task_total)||0)
       +" / 会话总数 "+((d&&d.conversation_total)||0)+"</div>"
@@ -90,7 +97,7 @@ function toggleEnginePoll(){
   if(btn) btn.textContent="停止轮询";
 }
 
-/* ---- ② 命令执行（工具试跑） ---- */
+/* ---- ② 工具试跑（P2-32 改名：原「命令执行」名不副实） ---- */
 function loadEngineTools(){
   return fetchJSON("/api/engine/tools").then(function(d){
     var list=(d&&d.tools)||[];
@@ -101,6 +108,18 @@ function loadEngineTools(){
     var out=document.getElementById("engineRunOut");
     if(out) out.innerHTML="<div class='errbox'>"+esc("GET /api/engine/tools："+((e&&e.message)||e))+"</div>";
   });
+}
+/* v5 审计 P2-38：取消活动生成任务（POST /api/parallel/cancel，
+   第 1430 批既有端点；取消成功后刷新 Agent 循环状态）。 */
+function cancelEngineTask(cid){
+  if(!cid) return;
+  fetchJSON("/api/parallel/cancel", {method:"POST", body:JSON.stringify({conversation_id:cid})})
+    .then(function(d){
+      var note=(d&&d.note)?(" · "+d.note):"";
+      if((d&&d.ok)===true){ loadEngineAgentLoop(); }
+      else { alert("取消失败："+((d&&d.state)||"unknown")+note); }
+    })
+    .catch(function(e){ alert("POST /api/parallel/cancel 失败："+((e&&e.message)||e)); });
 }
 function runEngineTool(){
   var nameEl=document.getElementById("engTool");

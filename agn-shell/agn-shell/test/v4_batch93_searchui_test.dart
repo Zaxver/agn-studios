@@ -232,9 +232,10 @@ void main() {
       expect(buildSearchConfigPatch(providerId: 'ddg', maxResults: null)
           .containsKey('max_results'), isFalse);
     });
-    test('未知源 id 回落 ddg（与后端 resolveSearchProvider 默认一致）', () {
-      expect(buildSearchConfigPatch(providerId: 'nope')['provider'], 'ddg');
+    test('未知源 id 回落 bing_rss（v5 P1-11 与后端默认一致）', () {
+      expect(buildSearchConfigPatch(providerId: 'nope')['provider'], 'bing_rss');
       expect(buildSearchConfigPatch(providerId: 'glm')['provider'], 'zhipu');
+      expect(buildSearchConfigPatch(providerId: 'ddg')['provider'], 'ddg');
     });
   });
 }

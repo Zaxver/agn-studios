@@ -139,12 +139,12 @@ void main() {
 
   // ───────────────── 4) 搜索 provider 选择与失败可见 ─────────────────
   group('搜索：provider 选择 / URL / 失败可见', () {
-    test('provider 解析：默认 ddg，未知回落 ddg', () {
-      expect(resolveSearchProvider(null), SearchProvider.ddg);
-      expect(resolveSearchProvider(''), SearchProvider.ddg);
+    test('provider 解析：默认 bingRss，未知回落 bingRss', () {
+      expect(resolveSearchProvider(null), SearchProvider.bingRss);
+      expect(resolveSearchProvider(''), SearchProvider.bingRss);
       expect(resolveSearchProvider('bing'), SearchProvider.bing);
       expect(resolveSearchProvider('CUSTOM'), SearchProvider.custom);
-      expect(resolveSearchProvider('weird'), SearchProvider.ddg);
+      expect(resolveSearchProvider('weird'), SearchProvider.bingRss);
       expect(searchProviderName(SearchProvider.bing), 'bing');
     });
 

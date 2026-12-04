@@ -17,13 +17,24 @@ const int defaultMaxOutput = 8192;
 const List<String> validInputTypes = ['text', 'image'];
 
 /// 合法思考档位（顺序 = 下拉顺序）。
-const List<String> validThinkingLevels = ['off', 'low', 'medium', 'high'];
-
+/// v5 审计 P2-35：四档扩六档——与前端 effort_slider kEffortLevels /
+/// 发送链 'effort' 键（off/low/medium/high/xhigh/max）统一口径，
+/// 此前滑条六档 vs 模型级 thinking_level 四档互不相认。
+const List<String> validThinkingLevels = [
+  'off',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+];
 /// 兼容值：模型数据里可能存的历史档位别名 → 规范档位。
 const Map<String, String> _thinkingLevelAliases = {
   'none': 'off',
   'minimal': 'low',
   'auto': 'off',
+  'ultra': 'xhigh',
+  'maximum': 'max',
 };
 
 /// 读取 models[].max_output：非法 / 缺失 → [defaultMaxOutput]。
@@ -133,7 +144,7 @@ int modelContextLength(Map<String, dynamic>? model) {
     final s = (v is String ? v : '').trim().toLowerCase();
     if (!validThinkingLevels.contains(s) &&
         !_thinkingLevelAliases.containsKey(s)) {
-      errors.add('thinking_level 只支持 off/low/medium/high');
+      errors.add('thinking_level 只支持 off/low/medium/high/xhigh/max');
     } else {
       out['thinking_level'] = _thinkingLevelAliases[s] ?? s;
     }

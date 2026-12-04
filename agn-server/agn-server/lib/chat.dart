@@ -145,10 +145,32 @@ class ChatService {
 
     final effort = req['effort'] as String?;
     final search = (req['search'] ?? false) as bool;
+    // v5 审计 P1-2/P1-22：闪电模式（父 agent 只做编排，活全部派给子代理）。
+    final lightning = (req['lightning'] ?? false) == true;
     Map<String, dynamic>? persona;
     if (req['persona'] is Map) {
       persona = Map<String, dynamic>.from(req['persona'] as Map);
     }
+    // v5 审计 P1-20：WebUI 参数页 system_prompt 下拉（选项值 = persona 名）
+    // → 按名查 store.personas 注入角色卡；未命中时忽略并如实落日志
+    // （不为伪注入、不静默报错，与「绝不伪造」原则一致）。
+    if (persona == null && req['system_prompt'] is String) {
+      final spName = (req['system_prompt'] as String).trim();
+      if (spName.isNotEmpty) {
+        for (final p in store.personas) {
+          if ((p['name'] ?? '').toString() == spName) {
+            persona = Map<String, dynamic>.from(p);
+            break;
+          }
+        }
+        if (persona == null) {
+          store.log('warn', 'chat', 'WebUI system_prompt 未命中角色卡：$spName');
+        }
+      }
+    }
+    // v5 审计 P1-20：WebUI 参数页流式开关（streamToggle）——请求级覆盖
+    // general.stream（null = 未传，沿用全局设置零回归）。
+    final bool? streamOverride = req['stream'] is bool ? req['stream'] as bool : null;
     final attachments = (req['attachments'] as List?)
             ?.map((a) => a.toString())
             .toList() ??
@@ -225,6 +247,8 @@ class ChatService {
                   model: model,
                   effort: effort,
                   search: search,
+                  lightning: lightning,
+                  streamOverride: streamOverride,
                   persona: persona,
                   attachments: attachments,
                   // v1.4.5：重发/重新生成——原 user 消息已在会话中，跳过落库

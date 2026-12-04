@@ -144,6 +144,49 @@ const List<EngineParamSpec> engineParamSpecs = <EngineParamSpec>[
         '（llm.dart _maybeAutoSummary）。注意后端真实键名是 summary_model，'
         '不存在独立的 compress_model 键。',
   ),
+  // v5 审计 P2-33：白名单补缺——tool_rounds / soft_threshold_pct /
+  // tools_enabled 此前有真实消费处但引擎页不可配。
+  EngineParamSpec(
+    'agent.tool_rounds',
+    '工具调用轮数上限',
+    'int',
+    min: 1,
+    max: 20,
+    defaultValue: 4,
+    note: 'Agent 单轮生成的最大工具调用轮数（llm.dart 实际 clamp 1..20，'
+        '缺省 4；防上游死循环）。',
+  ),
+  EngineParamSpec(
+    'agent.tools_enabled',
+    '工具调用总开关',
+    'bool',
+    defaultValue: true,
+    note: '关闭后生成请求不携带 tools（llm.dart tools_enabled 消费；'
+        '提示词注入链同开关）。',
+  ),
+  EngineParamSpec(
+    'agent.auto_compress.soft_threshold_pct',
+    '软压缩预警阈值（%）',
+    'int',
+    min: 20,
+    max: 79,
+    defaultValue: 50,
+    note: '达到硬阈值前的预警压缩线（soft_compress.dart 实际 clamp '
+        '20..硬阈值-1，缺省 50）。软压缩行为见 llm.dart 软压缩链。',
+  ),
+  // 运行时型：并行生成上限存 ParallelChatRegistry（非 config 持久键），
+  // 引擎页写转发 registry.setMaxConcurrent。
+  EngineParamSpec(
+    'runtime.parallel.max_concurrent',
+    '并行生成上限（运行时）',
+    'int',
+    min: 1,
+    max: 8,
+    defaultValue: 3,
+    note: '同进程并行生成会话数上限（ParallelChatRegistry，重启回默认 3）。'
+        '引擎页保存即热调整（POST /api/engine/params 转发注册表，'
+        '等价 /api/parallel/config）。',
+  ),
 ];
 
 /// 引擎参数键集合（白名单，写入时只接受这些键）。

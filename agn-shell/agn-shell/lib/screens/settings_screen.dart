@@ -252,7 +252,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 trParams('搜索源：{p0}', {
                   'p0': (api.configSnapshot['search']
                           as Map?)?['provider'] ??
-                      'ddg'
+                      'bing_rss'
                 }),
                 page: _WebSearchPage(api: api)),
                   ],
@@ -2085,7 +2085,8 @@ class _ModelSettingsPageState extends State<_ModelSettingsPage> with _Cfg {
                   value: vision,
                   onChanged: (v) => setD(() => vision = v),
                 ),
-                // 思考档位：四档下拉（off/low/medium/high）
+                // 思考档位：六档下拉（off/low/medium/high/xhigh/max，v5 P2-35 与
+                // 前端滑条 / 后端 validThinkingLevels 统一口径）
                 DropdownButtonFormField<String>(
                   initialValue: thinkingLevel,
                   dropdownColor: AppC.sheet,
@@ -2098,6 +2099,8 @@ class _ModelSettingsPageState extends State<_ModelSettingsPage> with _Cfg {
                     DropdownMenuItem(value: 'low', child: Text(tr('低'))),
                     DropdownMenuItem(value: 'medium', child: Text(tr('中'))),
                     DropdownMenuItem(value: 'high', child: Text(tr('高'))),
+                    DropdownMenuItem(value: 'xhigh', child: Text(tr('超高'))),
+                    DropdownMenuItem(value: 'max', child: Text(tr('极限'))),
                   ],
                   onChanged: (v) => setD(() => thinkingLevel = v ?? 'off'),
                 ),
@@ -3601,11 +3604,13 @@ class _WebSearchPageState extends State<_WebSearchPage> with _Cfg {
     super.dispose();
   }
 
-  /// 当前源 id：未知/未配置值如实回落 ddg（与后端 resolveSearchProvider 一致）。
+  /// 当前源 id：未知/未配置值如实回落 bing_rss（与后端 resolveSearchProvider
+  /// v5 P1-11 后的 default 分支一致——此前为 ddg）。
   String get _currentId =>
       normalizeSearchSourceId(
-          (cfg(const ['search', 'provider'], 'ddg') ?? 'ddg').toString()) ??
-      'ddg';
+          (cfg(const ['search', 'provider'], 'bing_rss') ?? 'bing_rss')
+              .toString()) ??
+      'bing_rss';
 
   /// 源显示名：id 原样展示（后端配置值就是这些枚举名，不额外造表）。
   String _providerLabel(String id) => id;

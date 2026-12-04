@@ -173,11 +173,11 @@ class ResumeUi {
 /// 模式对齐 PinnedConvs / 草稿文件：静态缓存 + 尽力持久化，失败静默）。
 class ResumeStore {
   ResumeStore._();
-
   static const String _fileName = 'agn_shell_resume.json';
-
   /// 静态缓存：null = 尚未读盘。
   static String? _cache;
+  /// v5 审计 P2-37：上次使用模型 id 缓存（null = 尚未读盘）。
+  static String? _lastModelCache;
   static File? _file;
 
   /// 注入式文档目录获取（测试用）；null = 走 path_provider。
@@ -198,37 +198,67 @@ class ResumeStore {
 
   /// 读取上次会话 id（无记录/损坏 → ''）。
   static Future<String> loadLastConvId() async {
-    if (_cache != null) return _cache!;
-    final f = await _docFile();
-    _file = f;
-    try {
-      if (f != null && f.existsSync()) {
-        final j = jsonDecode(f.readAsStringSync());
-        if (j is Map && j['last_conv_id'] != null) {
-          _cache = j['last_conv_id'].toString();
-          return _cache!;
-        }
-      }
-    } catch (_) {}
-    _cache = '';
-    return _cache!;
+    await _ensureLoaded();
+    return _cache ?? '';
   }
-
   /// 记录上次会话 id（切会话时更新；空串 = 清除记录）。
+  /// v5 审计 P2-37：写入改为合并持久化（_persist 保留 last_model_id，
+  /// 旧实现整 map 覆盖会互相清零）。
   static Future<void> saveLastConvId(String id) async {
     final next = id.trim();
     if (_cache == next) return;
     _cache = next;
+    await _persist();
+  }
+  /// v5 审计 P2-37：单文件两字段（last_conv_id / last_model_id）——
+  /// 读合并（一次读盘填充两缓存）、写合并（保留对方字段）。
+  static Future<void> _ensureLoaded() async {
+    if (_cache != null && _lastModelCache != null) return;
+    final f = _file ?? await _docFile();
+    _file = f;
+    try {
+      if (f != null && f.existsSync()) {
+        final j = jsonDecode(f.readAsStringSync());
+        if (j is Map) {
+          if (_cache == null && j['last_conv_id'] != null) {
+            _cache = j['last_conv_id'].toString();
+          }
+          if (_lastModelCache == null && j['last_model_id'] != null) {
+            _lastModelCache = j['last_model_id'].toString();
+          }
+        }
+      }
+    } catch (_) {}
+    _cache ??= '';
+    _lastModelCache ??= '';
+  }
+  static Future<void> _persist() async {
     try {
       final f = _file ?? await _docFile();
       _file = f;
-      f?.writeAsStringSync(jsonEncode({'last_conv_id': next}));
+      f?.writeAsStringSync(jsonEncode({
+        'last_conv_id': _cache ?? '',
+        'last_model_id': _lastModelCache ?? '',
+      }));
     } catch (_) {}
   }
-
+  /// v5 审计 P2-37：读取上次使用模型 id（'last' 策略的数据源；
+  /// 无记录/损坏 → ''）。
+  static Future<String> loadLastModelId() async {
+    await _ensureLoaded();
+    return _lastModelCache ?? '';
+  }
+  /// 记录上次使用模型 id（发送/切换模型时更新；空串 = 清除记录）。
+  static Future<void> saveLastModelId(String id) async {
+    final next = id.trim();
+    if (_lastModelCache == next) return;
+    _lastModelCache = next;
+    await _persist();
+  }
   /// 测试用：清空静态缓存（同一进程内多次 round-trip 需要重新读盘）。
   static void debugResetCache() {
     _cache = null;
+    _lastModelCache = null;
     _file = null;
   }
 }

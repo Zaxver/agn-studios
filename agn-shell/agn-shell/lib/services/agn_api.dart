@@ -2227,7 +2227,13 @@ class AgnApi {
             id: m['id'] as String,
             provider: providerName(m['prov'] as String),
             contextLength: m['ctx'] as int? ?? 128000,
-            supportsImages: true,
+            // v5 审计 P1-21：图片支持按模型配置推导（input_types 含
+            // 'image' 或旧 vision 开关），不再硬编码 true——纯文本模型
+            // 发图会在上游报错或图被静默丢弃。
+            supportsImages: ((m['input_types'] as List?)
+                        ?.contains('image') ??
+                    false) ||
+                (m['vision'] == true),
           ),
     ];
   }

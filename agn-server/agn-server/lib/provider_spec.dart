@@ -225,6 +225,18 @@ UpstreamRequestSpec buildUpstreamRequest({
       if (prevId is String && prevId.isNotEmpty) {
         body['previous_response_id'] = prevId;
       }
+      // v5 审计 P2-34：effort 档位（六档）→ 顶层 reasoning.effort
+      // （Responses API 官方推理参数键）。经 protocolOptions.openai_responses_effort
+      // 注入；用户显式 reasoning（bodyOverrides 深合并）优先。
+      final respEffort = protocolOptions?['openai_responses_effort'];
+      if (respEffort is String && respEffort.isNotEmpty) {
+        final cur = body['reasoning'];
+        final merged = cur is Map
+            ? <String, dynamic>{...Map<String, dynamic>.from(cur)}
+            : <String, dynamic>{};
+        merged['effort'] = respEffort;
+        body['reasoning'] = merged;
+      }
       break;
 
     case UpstreamProtocol.anthropicMessages:
@@ -321,6 +333,17 @@ UpstreamRequestSpec buildUpstreamRequest({
       final thinking = protocolOptions?['anthropic_thinking'];
       if (thinking is Map) {
         body['thinking'] = Map<String, dynamic>.from(thinking);
+      }
+      // v5 审计 P2-34：effort 档位（v5 P2-35 六档）经 protocolOptions 注入——
+      // 用户会话 effort / 模型级 thinking_level 非 off 时，把 effortProtocolOptions
+      // 产出的 {type:'enabled', budget_tokens:N} 写进 thinking。
+      // 注意优先级：显式 anthropic_thinking（用户/账号直连协议选项）优先，
+      // effort 档位仅作补充（已存在 thinking 键时不覆盖）。
+      if (body['thinking'] == null) {
+        final effortThinking = protocolOptions?['effort_thinking'];
+        if (effortThinking is Map) {
+          body['thinking'] = Map<String, dynamic>.from(effortThinking);
+        }
       }
       final cacheControlRaw = protocolOptions?['cache_control'];
       // v1.4.34 审计 A1：TTL 档位支持——'5m'/'1h' 字符串或
@@ -465,6 +488,20 @@ UpstreamRequestSpec buildUpstreamRequest({
           <String, dynamic>{'functionDeclarations': _googleTools(tools)},
         ];
       }
+      // v5 审计 P2-34：effort 档位（六档）→ generationConfig.thinkingConfig.thinkingBudget
+      // （Gemini 3 / thinkingBudget 模型）。经 protocolOptions.gemini_thinking_budget
+      // 注入；用户显式 thinkingConfig（bodyOverrides 深合并）优先于档位缺省。
+      final geminiBudget = protocolOptions?['gemini_thinking_budget'];
+      if (geminiBudget is int && geminiBudget > 0) {
+        final gc = (body['generationConfig'] as Map<String, dynamic>? ?? const {})
+            as Map;
+        final cur = gc['thinkingConfig'];
+        final merged = cur is Map
+            ? <String, dynamic>{...Map<String, dynamic>.from(cur)}
+            : <String, dynamic>{};
+        merged['thinkingBudget'] = geminiBudget;
+        body['generationConfig'] = <String, dynamic>{...gc, 'thinkingConfig': merged};
+      }
       // v1.4.34 审计 M6：Gemini server tools（googleSearch 等）追加到 tools 数组
       if (serverTools != null && serverTools.isNotEmpty) {
         final cur = (body['tools'] as List?) ?? const [];
@@ -532,6 +569,80 @@ List<StreamEvent> decodeUpstreamChunk(UpstreamProtocol p, String sseData) {
     }
   } catch (_) {
     return const <StreamEvent>[];
+  }
+}
+/// v5 审计 P2-34：思考档位（effort / 模型级 thinking_level）多协议映射。
+///
+/// 接线前：builtinOverrides 仅在 openaiChat 协议注入 reasoning_effort，
+/// 其余三协议（Responses / Anthropic / Gemini）下用户切档位完全无效——
+/// 档位只改 UI 不改请求（假开关语义）。
+///
+/// 接线后（纯函数，无 IO；调用方按协议取键）：
+/// - openaiChat     → 顶层 reasoning_effort（既有行为，经 builtinOverrides）
+/// - openaiResponses→ 顶层 reasoning.effort（Responses API 官方键）
+/// - anthropic      → protocolOptions.anthropic_thinking（既有消费位
+///                    provider_spec.dart:321-323）：
+///                      off  → {type:'off'}（显式关思考，不省略键）
+///                      low  → {type:'enabled', budget_tokens:1024}
+///                      medium→ {type:'enabled', budget_tokens:2048}
+///                      high → {type:'enabled', budget_tokens:8192}
+///                      xhigh→ {type:'enabled', budget_tokens:16384}
+///                      max  → {type:'enabled', budget_tokens:32768}
+///                    预算值对照 RikkaHub Reasoning.kt（1000/2000/8000/
+///                    16000/32000 量级取 2 的幂，档间差恒 ≥2×）。
+/// - gemini         → generationConfig.thinkingConfig.thinkingBudget
+///                    （0=关；512/1024/2048/4096/8192 对应六档，
+///                    与滑条 kEffortLevels 六档一一对应）。
+///
+/// 输入 'off' / null / 未知值 → 返回空 Map（调用方零注入，零回归）。
+/// 输出 Map 直接并入 protocolOptions（与既有 anthropic_thinking /
+/// cache_control 键合并，不覆盖用户显式配置）。
+Map<String, dynamic> effortProtocolOptions({
+  required UpstreamProtocol protocol,
+  String? effort,
+}) {
+  if (effort == null || effort == 'off' || effort.isEmpty) return const {};
+  const anthropicBudget = <String, int>{
+    'low': 1024,
+    'medium': 2048,
+    'high': 8192,
+    'xhigh': 16384,
+    'max': 32768,
+  };
+  const geminiBudget = <String, int>{
+    'low': 512,
+    'medium': 1024,
+    'high': 2048,
+    'xhigh': 4096,
+    'max': 8192,
+  };
+  switch (protocol) {
+    case UpstreamProtocol.openaiChat:
+      // openaiChat 走 builtinOverrides 既有 reasoning_effort 注入，
+      // 不经 protocolOptions（避免双写）。
+      return const {};
+    case UpstreamProtocol.openaiResponses:
+      // 未知档位不注入（与 anthropic/gemini 一致：任何非法输入零注入）。
+      const responsesKnown = ['low', 'medium', 'high', 'xhigh', 'max'];
+      if (!responsesKnown.contains(effort)) return const {};
+      return <String, dynamic>{
+        'openai_responses_effort': effort,
+      };
+    case UpstreamProtocol.anthropicMessages:
+      final b = anthropicBudget[effort];
+      if (b == null) return const {};
+      return <String, dynamic>{
+        'anthropic_thinking': <String, dynamic>{
+          'type': 'enabled',
+          'budget_tokens': b,
+        },
+      };
+    case UpstreamProtocol.googleGenerative:
+      final b = geminiBudget[effort];
+      if (b == null) return const {};
+      return <String, dynamic>{
+        'gemini_thinking_budget': b,
+      };
   }
 }
 
