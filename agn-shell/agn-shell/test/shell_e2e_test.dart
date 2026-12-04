@@ -274,6 +274,20 @@ void main() {
       await settleReal(tester);
       await tester.tap(find.text('其他'));
       await settleReal(tester);
+      // v5 六域批后「其他」tab 入口变多（语音/工具箱/年报/Patch 等），
+      // Token统计/WebUI配置 可能滚出首屏——滚动直至可见再断言。
+      for (var i = 0; i < 8; i++) {
+        if (find.text('Token统计').evaluate().isNotEmpty &&
+            find.text('WebUI配置').evaluate().isNotEmpty) {
+          break;
+        }
+        await tester.dragUntilVisible(
+          find.text(i.isEven ? 'Token统计' : 'WebUI配置'),
+          find.byType(ListView).first,
+          const Offset(0, -160),
+        );
+        await settleReal(tester);
+      }
       expect(find.text('Token统计'), findsOneWidget);
       expect(find.text('WebUI配置'), findsOneWidget);
     });
