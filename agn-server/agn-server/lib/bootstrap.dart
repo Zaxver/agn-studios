@@ -61,6 +61,9 @@ class AgnServer {
 
   static bool get running => _instance != null;
   static int get port => _instance?.port ?? 0;
+  /// v5 P1-25：测试用 store 访问器（进程内直接落 summary 消息，
+  /// 驱动前端渲染链路回归；生产代码不使用）。
+  static Store? get storeForTest => _store;
 
   /// 启动（已运行则直接返回现有端口）
   static Future<int> start({

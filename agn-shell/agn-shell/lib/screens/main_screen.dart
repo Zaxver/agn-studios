@@ -31,6 +31,8 @@ import '../services/voice_service.dart';
 import '../services/bridge_dispatch.dart' show BridgeDispatcher;
 import '../services/device_tool_router.dart' show DeviceToolExecutor;
 import '../services/system_channel.dart';
+
+import 'toolbox_screens.dart' show ToolboxScreen;
 // v4 需求清单 12-D（第一百零七批）：通知 / 提醒（四类系统通知 + 深链）。
 import '../services/notify_service.dart';
 import '../services/message_queue.dart';
@@ -56,6 +58,10 @@ import 'advanced_screen.dart';
 import 'native_capabilities_screen.dart';
 import 'orchestration_screen.dart';
 import 'message_favorites_screen.dart';
+// v5 S-6：年度报告页（Operit annualreport 源码级移植，AGN 适配）。
+import 'annual_report_screen.dart';
+// v5 P1-28：Markdown 预览页（rikkahub mark.html 模板移植）。
+import 'markdown_preview_screen.dart';
 import '../services/render_config.dart' show RenderConfig;
 import '../services/subagent_strip.dart';
 import '../widgets/subagent_detail_sheet.dart';
@@ -523,6 +529,17 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   /// 聊天气泡样式：圆角 / 直角 / 气泡尾巴
   String get _bubbleStyle => _generalCfg['bubble_style'] as String? ?? '圆角';
+  /// v5 P2-21：用户气泡颜色参数化（general.bubble_color，#RRGGBB / #AARRGGBB；
+  /// 缺省 / 非法 → Brand.primary 原色零变化）。
+  Color get _userBubbleColor {
+    final raw = (_generalCfg['bubble_color'] ?? '').toString().trim();
+    if (raw.isEmpty) return Brand.primary;
+    var hex = raw.startsWith('#') ? raw.substring(1) : raw;
+    if (hex.length == 6) hex = 'FF$hex'; // #RRGGBB → 不透明
+    if (hex.length != 8) return Brand.primary;
+    final v = int.tryParse(hex, radix: 16);
+    return v == null ? Brand.primary : Color(v);
+  }
 
   /// 是否显示消息时间戳
   bool get _showTimestamp => _generalCfg['show_timestamp'] as bool? ?? true;
@@ -3087,6 +3104,13 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                   Navigator.push(context,
                       MaterialPageRoute(builder: (_) => const AdvancedScreen()));
                   break;
+                // v5 S-1：工具箱（Operit toolbox 七屏对标入口）
+                case 'toolbox':
+                  Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) => ToolboxScreen(api: widget.api)));
+                  break;
                 case 'tester':
                   Navigator.push(
                     context,
@@ -3136,6 +3160,15 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                   const Icon(Icons.science_outlined, size: 18),
                   const SizedBox(width: 10),
                   Text(tr('工具测试器')),
+                ]),
+              ),
+              // v5 S-1：工具箱入口（Operit toolbox 对标）
+              PopupMenuItem(
+                value: 'toolbox',
+                child: Row(children: [
+                  const Icon(Icons.apps_outlined, size: 18),
+                  const SizedBox(width: 10),
+                  Text(tr('工具箱')),
                 ]),
               ),
             ],
@@ -3285,9 +3318,136 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   final Set<String> _expandedMsg = {};
   double _msgDragDx = 0;
 
+  /// v5 P1-25：上下文摘要卡片（type='summary' 消息专属渲染）。
+  /// 可折叠展开 + 长按编辑（PATCH persistMessage，不改消息结构）。
+  Widget _buildSummaryCard(ChatMessage msg) {
+    final cs = Theme.of(context).colorScheme;
+    final expanded = _expandedMsg.contains(msg.id);
+    final long = msg.content.length > _collapseChars;
+    return GestureDetector(
+      onLongPress: () => _editSummary(msg),
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: cs.surfaceContainerHighest.withValues(alpha: 0.5),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.5)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.auto_awesome, size: 14, color: cs.primary),
+                const SizedBox(width: 6),
+                Text(tr('上下文摘要'),
+                    style: TextStyle(
+                        color: cs.outline,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600)),
+                const Spacer(),
+                if (long)
+                  GestureDetector(
+                    onTap: () => setState(() {
+                      expanded
+                          ? _expandedMsg.remove(msg.id)
+                          : _expandedMsg.add(msg.id);
+                    }),
+                    child: Row(
+                      children: [
+                        Text(expanded ? tr('收起') : tr('展开'),
+                            style:
+                                TextStyle(color: cs.primary, fontSize: 12)),
+                        Icon(expanded ? Icons.expand_less : Icons.expand_more,
+                            size: 16, color: cs.primary),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              long && !expanded
+                  ? '${msg.content.substring(0, _collapseChars)}…'
+                  : msg.content,
+              style: TextStyle(color: cs.onSurface, fontSize: 13, height: 1.4),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              tr('长按可编辑'),
+              style: TextStyle(color: cs.outline, fontSize: 10),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// v5 P1-25：编辑摘要（PATCH persistMessage 保存，不删旧重发）。
+  Future<void> _editSummary(ChatMessage msg) async {
+    final ctrl = TextEditingController(text: msg.content);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Theme.of(ctx).colorScheme.surfaceContainer,
+        title: Text(tr('编辑摘要'), style: TextStyle(fontSize: 15)),
+        content: TextField(
+          controller: ctrl,
+          maxLines: null,
+          autofocus: true,
+          style: const TextStyle(fontSize: 13),
+          decoration: InputDecoration(
+              hintText: tr('保存后立即生效（只改摘要内容，对话其余部分不变）'),
+              isDense: true),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(tr('取消'))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child:
+                  Text(tr('保存'), style: TextStyle(color: Brand.primary))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final newText = ctrl.text.trim();
+    if (newText.isEmpty) {
+      _snack(tr('内容为空，未修改'));
+      return;
+    }
+    if (newText == msg.content) return;
+    final conv = _currentConv;
+    if (conv == null) return;
+    final saved = await widget.api
+        .persistMessage(conv.id, msg.id, {'content': newText});
+    if (!mounted) return;
+    if (!saved) {
+      _snack(tr('保存失败（消息可能已删除）'));
+      return;
+    }
+    // 本地同步替换（避免整页重拉）
+    setState(() {
+      final idx = conv.messages.indexWhere((m) => m.id == msg.id);
+      if (idx >= 0) {
+        conv.messages[idx] = ChatMessage.fromJson({
+          ...conv.messages[idx].toPersistJson(),
+          'content': newText,
+          'type': 'summary',
+        });
+      }
+    });
+    _snack(tr('摘要已更新'));
+  }
+
   Widget _buildMessageItem(ChatMessage msg) {
     final isUser = msg.role == 'user';
     final selected = _selectedMsgIds.contains(msg.id);
+    // v5 P1-25：上下文摘要消息（后端 type='summary'）——专属摘要卡片
+    // （不是普通气泡/普通消息；可长按编辑，走 PATCH persistMessage）。
+    if (msg.type == 'summary') return _buildSummaryCard(msg);
     // v4 第 101 批：chat 模式强制气泡（微信/QQ 风格左右分列）；
     // code / dual 及 mode 缺失时走下面原有渲染（零变化）。
     final bubbleMode = _chatStyle.forcedBubble;
@@ -3501,7 +3661,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       height: 28,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: isUser ? Brand.primary.withValues(alpha: 0.22) : AppC.card2,
+        color: isUser ? _userBubbleColor.withValues(alpha: 0.22) : AppC.card2,
         shape: BoxShape.circle,
         border: isUser ? null : Border.all(color: AppC.border, width: 0.8),
       ),
@@ -3545,7 +3705,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                   child: CustomPaint(
                     size: const Size(8, 10),
                     painter: _BubbleTailPainter(
-                        color: Brand.primary.withOpacity(0.14),
+                        color: _userBubbleColor.withValues(alpha: 0.14),
                         flip: false),
                   ),
                 ),
@@ -3557,7 +3717,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                   child: Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: Brand.primary.withOpacity(0.14),
+                      color: _userBubbleColor.withValues(alpha: 0.14),
                       borderRadius: _userBubbleRadius,
                     ),
                     child: Column(
@@ -4657,6 +4817,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       ('favorite', tr('收藏')),
       // v4 需求清单 12-A（第九十二批）：消息朗读（系统 TTS）。
       ('speak', tr('朗读')),
+      // v5 P1-28：WebView Markdown 预览（rikkahub mark.html 移植）。
+      ('preview', tr('Markdown 预览')),
     ];
     showMenu(
       context: context,
@@ -4729,8 +4891,28 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         case 'speak':
           // v4 需求清单 12-A（第九十二批）：消息朗读（系统 TTS）。
           _speakMessage(msg);
+        case 'preview':
+          // v5 P1-28：WebView Markdown 预览（rikkahub mark.html 移植）。
+          Navigator.push(
+              context,
+              MaterialPageRoute(
+                  builder: (_) => MarkdownPreviewScreen(
+                      markdown: _plainTextOf(msg))));
       }
     });
+  }
+
+  /// v5 P1-28：预览取纯文本（parts 有序块取 text 块拼接，兜底 msg.content）。
+  String _plainTextOf(ChatMessage msg) {
+    if (msg.parts == null || msg.parts!.isEmpty) return msg.content;
+    final sb = StringBuffer();
+    for (final p in msg.parts!) {
+      if (p['kind'] == 'text' && p['text'] is String) {
+        sb.writeln(p['text']);
+      }
+    }
+    final t = sb.toString().trim();
+    return t.isEmpty ? msg.content : t;
   }
 
   /// v3 报告 B8（第六十批）：收藏消息（跨会话）。
@@ -7183,70 +7365,104 @@ for (final p in widget.api.personas)
               }),
             ),
             // —— 底部：记忆库 / 调试器条状按钮（移到设置上方）——
+            // v5 P2-19 修复：S-6 加第 6 个条状按钮（年度报告）后固定内容
+            // 在小视口（600px 测试视口）下溢出 48px——六按钮改两列网格
+            // （3 行 × 2 列），纵向省约 230px，根治 RenderFlex 溢出。
             Divider(color: Colors.grey[900], height: 1),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
               child: Column(
                 children: [
-                  _drawerStripButton(
-                    Icons.auto_awesome_outlined,
-                    tr('记忆库'),
-                    tr('自动与手动记忆 · DevLog'),
-                    () => Navigator.push(context, MaterialPageRoute(
-                        builder: (_) => MemoryScreen(api: widget.api))),
-                  ),
+                  Row(children: [
+                    Expanded(
+                        child: _drawerStripButton(
+                            Icons.auto_awesome_outlined,
+                            tr('记忆库'),
+                            tr('自动与手动记忆 · DevLog'),
+                            () => Navigator.push(context,
+                                MaterialPageRoute(builder: (_) =>
+                                    MemoryScreen(api: widget.api))))),
+                    const SizedBox(width: 6),
+                    Expanded(
+                        child: _drawerStripButton(
+                            Icons.bug_report_outlined,
+                            tr('调试器'),
+                            // v1.4.1：进入真正的四 tab 调试器
+                            // （权限/工作模式/电池/终端）
+                            tr('权限 · 工作模式 · 电池 · 终端'),
+                            () => Navigator.push(context,
+                                MaterialPageRoute(builder: (_) =>
+                                    DebugScreen(api: widget.api))))),
+                  ]),
                   const SizedBox(height: 6),
-                  _drawerStripButton(
-                    Icons.bug_report_outlined,
-                    tr('调试器'),
-                    // v1.4.1：进入真正的四 tab 调试器（权限/工作模式/电池/终端）
-                    // ——旧入口误指 DebuggerScreen（日志页），与需求页混淆
-                    tr('权限 · 工作模式 · 电池 · 终端'),
-                    () => Navigator.push(context, MaterialPageRoute(
-                        builder: (_) => DebugScreen(api: widget.api))),
-                  ),
+                  Row(children: [
+                    // v1.4.29：原生能力矩阵（P1 第二层 8 项 + B 类 10 项）。
+                    // 诚实骨架页：系统级真执行需真机 + 用户授权，本页不显示假 ✅。
+                    // loadSummary 走后端真实能力矩阵；loadProbe 真机探测经后端
+                    // 归一化，通道缺失 / 异常一律如实 needs_device，绝不伪造。
+                    Expanded(
+                        child: _drawerStripButton(
+                            Icons.developer_board_outlined,
+                            tr('原生能力'),
+                            tr('能力骨架状态 · 需真机授权'),
+                            () => Navigator.push(context,
+                                MaterialPageRoute(builder: (_) =>
+                                    NativeCapabilitiesScreen(
+                                      loadSummary: () =>
+                                          widget.api.nativeCapabilitiesV29(),
+                                      loadProbe: () => _nativeProbeV29(),
+                                    ))))),
+                    const SizedBox(width: 6),
+                    // v1.4.30：会话编排与创作（并行任务 / 群聊 / 角色卡 / 代码 Diff）。
+                    // 四段全部真实调用后端 REST，失败如实显示，不本地伪造结果。
+                    // 文案走独立词条 os()，不碰主字典 tr()，避免 i18n 断言冲突。
+                    Expanded(
+                        child: _drawerStripButton(
+                            Icons.account_tree_outlined,
+                            os('会话编排与创作'),
+                            os('并行任务') +
+                                ' · ' +
+                                os('多角色群聊') +
+                                ' · ' +
+                                os('角色卡') +
+                                ' · ' +
+                                os('代码 Diff'),
+                            () => Navigator.push(context,
+                                MaterialPageRoute(builder: (_) =>
+                                    OrchestrationScreen(
+                                        api: widget.api))))),
+                  ]),
                   const SizedBox(height: 6),
-                  // v1.4.29：原生能力矩阵（P1 第二层 8 项 + B 类 10 项）。
-                  // 诚实骨架页：系统级真执行需真机 + 用户授权，本页不显示假 ✅。
-                  // loadSummary 走后端真实能力矩阵；loadProbe 真机探测经后端归一化，
-                  // 通道缺失 / 异常一律如实 needs_device，绝不伪造 available。
-                  _drawerStripButton(
-                    Icons.developer_board_outlined,
-                    tr('原生能力'),
-                    tr('能力骨架状态 · 需真机授权'),
-                    () => Navigator.push(context, MaterialPageRoute(
-                        builder: (_) => NativeCapabilitiesScreen(
-                          loadSummary: () => widget.api.nativeCapabilitiesV29(),
-                          loadProbe: () => _nativeProbeV29(),
-                        ))),
-                  ),
-                  const SizedBox(height: 6),
-                  // v1.4.30：会话编排与创作（并行任务 / 群聊 / 角色卡 / 代码 Diff）。
-                  // 四段全部真实调用后端 REST，失败如实显示，不本地伪造结果。
-                  // 文案走独立词条 os()，不碰主字典 tr()，避免 i18n 断言冲突。
-                  _drawerStripButton(
-                    Icons.account_tree_outlined,
-                    os('会话编排与创作'),
-                    os('并行任务') +
-                        ' · ' +
-                        os('多角色群聊') +
-                        ' · ' +
-                        os('角色卡') +
-                        ' · ' +
-                        os('代码 Diff'),
-                    () => Navigator.push(context, MaterialPageRoute(
-                        builder: (_) => OrchestrationScreen(api: widget.api))),
-                  ),
-                  const SizedBox(height: 6),
-                  // v3 报告 B8（第六十批）：消息收藏夹（跨会话收藏 + 备注）。
-                  _drawerStripButton(
-                    Icons.star_border,
-                    tr('收藏夹'),
-                    tr('长按消息收藏 · 跨会话 · 可备注'),
-                    () => Navigator.push(context, MaterialPageRoute(
-                        builder: (_) =>
-                            MessageFavoritesScreen(api: widget.api))),
-                  ),
+                  Row(children: [
+                    // v3 报告 B8（第六十批）：消息收藏夹（跨会话收藏 + 备注）。
+                    Expanded(
+                        child: _drawerStripButton(
+                            Icons.star_border,
+                            tr('收藏夹'),
+                            tr('长按消息收藏 · 跨会话 · 可备注'),
+                            () => Navigator.push(context,
+                                MaterialPageRoute(builder: (_) =>
+                                    MessageFavoritesScreen(
+                                        api: widget.api,
+                                        // v5 P2-21：跳转源会话——
+                                        // 切换当前会话并关抽屉回聊天页。
+                                        onJumpToConv: (convId) {
+                                          if (convId.isEmpty) return;
+                                          _selectConv(convId);
+                                          Navigator.pop(context);
+                                        }))))),
+                    const SizedBox(width: 6),
+                    // v5 S-6：年度报告（数据契约 13 段 · 年份切换）。
+                    Expanded(
+                        child: _drawerStripButton(
+                            Icons.auto_graph,
+                            tr('年度报告'),
+                            tr('这一年的对话 · Token · 工具全记录'),
+                            () => Navigator.push(context,
+                                MaterialPageRoute(builder: (_) =>
+                                    AnnualReportScreen(
+                                        api: widget.api))))),
+                  ]),
                 ],
               ),
             ),

@@ -744,6 +744,9 @@ class AgnApi {
                   if (m['alts'] != null) 'alts': m['alts'],
                   if (m['branch_snapshots'] != null)
                     'branch_snapshots': m['branch_snapshots'],
+                  // v5 P1-25：消息类型随映射保留（type='summary' 摘要卡片
+                  // 此前在这一层被白名单丢弃——断链根因之一）
+                  if (m['type'] != null) 'type': m['type'],
                 }))
             .toList(),
     );
@@ -2341,6 +2344,19 @@ class AgnApi {
         .toList();
   }
 
+  /// v5 S-6：年度报告（GET /api/annual-report?year=YYYY）。
+  /// 返回 null = 该年份尚未开始（后端 400）；失败抛异常如实上报。
+  Future<Map<String, dynamic>?> fetchAnnualReport({int? year}) async {
+    _ensure();
+    final path = (year == null)
+        ? '/api/annual-report'
+        : '/api/annual-report?year=$year';
+    final d = await _http('GET', path) as Map<String, dynamic>;
+    final report = d['report'];
+    if (report is Map) return Map<String, dynamic>.from(report);
+    return null;
+  }
+
   /// 收藏一条消息（幂等：同 conv+msg 已收藏返回 already=true）。
   /// 返回 (ok, already)——ok=false 表示会话/消息不存在（如实失败不伪造）。
   Future<({bool ok, bool already})> addMessageFavorite(
@@ -2364,6 +2380,18 @@ class AgnApi {
     try {
       final d = await _http('DELETE', '/api/message-favorites/$favId')
           as Map<String, dynamic>;
+      return d['ok'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// v5 P2-21：PATCH 收藏备注（原「删旧插新」hack 的正式替代）。
+  Future<bool> patchMessageFavorite(String favId, String note) async {
+    _ensure();
+    try {
+      final d = await _http('PATCH', '/api/message-favorites/$favId',
+              {'note': note}) as Map<String, dynamic>;
       return d['ok'] == true;
     } catch (_) {
       return false;

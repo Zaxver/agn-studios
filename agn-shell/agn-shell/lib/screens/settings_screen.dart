@@ -25,6 +25,7 @@ import '../services/chat_bg.dart';
 import '../services/search_source_config.dart';
 import '../services/chat_mode_ui.dart';
 import '../services/system_channel.dart';
+import '../services/deepseek_zip_import.dart';
 // v4 审计批（第 106 批）：启动进入档位归一化（与 main_screen 启动路径同源）。
 import '../services/resume_service.dart';
 // v4 需求清单 12-D（第一百零七批）：通知设置页（四类开关 + 前台抑制）。
@@ -814,6 +815,13 @@ class _ThemePage extends StatefulWidget {
 class _ThemePageState extends State<_ThemePage> with _Cfg {
   @override
   AgnApi get api => widget.api;
+  /// v5 P2-21：气泡颜色自定义 hex 输入控制器。
+  final _bubbleColorCtrl = TextEditingController();
+  @override
+  void dispose() {
+    _bubbleColorCtrl.dispose();
+    super.dispose();
+  }
   static List _colors = [
     (tr('淡蓝紫'), Color(0xFFA5B4FC)),
     (tr('淡蓝'), Color(0xFF93C5FD)),
@@ -1035,6 +1043,139 @@ class _ThemePageState extends State<_ThemePage> with _Cfg {
     );
   }
 
+  // v5 P2-21：用户气泡颜色行——预设色块 + 自定义 hex（存 general.bubble_color）。
+  Widget _bubbleColorRow() {
+    final current = (cfg(['general', 'bubble_color'], '') as String?) ?? '';
+    const presets = <(String, String)>[
+      ('默认', ''),
+      ('青蓝', '#42A5F5'),
+      ('翠绿', '#66BB6A'),
+      ('琥珀', '#FFA726'),
+      ('玫红', '#EC407A'),
+      ('紫罗兰', '#7E57C2'),
+    ];
+    // 解析 hex 供色块显示（非法/空 → null 用描边占位）。
+    Color? parse(String hex) {
+      var h = hex.startsWith('#') ? hex.substring(1) : hex;
+      if (h.length == 6) h = 'FF$h';
+      if (h.length != 8) return null;
+      final v = int.tryParse(h, radix: 16);
+      return v == null ? null : Color(v);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          children: [
+            for (final (name, hex) in presets)
+              InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: () => patch({'general': {'bubble_color': hex}}),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: current == hex
+                        ? AppC.sheet2
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                        color: current == hex
+                            ? Brand.primary
+                            : AppC.border),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (hex.isNotEmpty)
+                        Container(
+                          width: 12,
+                          height: 12,
+                          decoration: BoxDecoration(
+                            color: parse(hex),
+                            shape: BoxShape.circle,
+                          ),
+                        )
+                      else
+                        Icon(Icons.format_color_reset,
+                            size: 12, color: AppC.fg3),
+                      const SizedBox(width: 5),
+                      Text(tr(name),
+                          style: TextStyle(
+                              fontSize: 12, color: AppC.fg2)),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        // 自定义 hex 输入（#RRGGBB）
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _bubbleColorCtrl,
+                style: TextStyle(fontSize: 12.5, color: AppC.fg2),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: tr('自定义 #RRGGBB'),
+                  hintStyle:
+                      TextStyle(fontSize: 11, color: AppC.fg3),
+                  contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 10, vertical: 8),
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide:
+                          const BorderSide(color: Color(0xFF2A2A2A))),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              onPressed: () {
+                final v = _bubbleColorCtrl.text.trim();
+                // 只接受合法 hex（#RRGGBB / RRGGBB），非法如实提示
+                var h = v.startsWith('#') ? v.substring(1) : v;
+                final okHex = h.length == 6 &&
+                    int.tryParse(h, radix: 16) != null;
+                if (!okHex) {
+                  TopToast.show(context, tr('请输入合法的十六进制颜色（如 #42A5F5）'),
+                      error: true);
+                  return;
+                }
+                patch({'general': {'bubble_color': v}});
+              },
+              child: Text(tr('应用'), style: const TextStyle(fontSize: 12.5)),
+            ),
+          ],
+        ),
+        // 当前生效值（含自定义 hex 预览色块）
+        if (current.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Container(
+                width: 12,
+                height: 12,
+                decoration: BoxDecoration(
+                  color: parse(current),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: AppC.border),
+                ),
+              ),
+              const SizedBox(width: 5),
+              Text('${tr('当前')}：$current',
+                  style: TextStyle(fontSize: 11, color: AppC.fg3)),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final pureBlack = cfg(['general', 'pure_black'], true) as bool;
@@ -1111,6 +1252,9 @@ class _ThemePageState extends State<_ThemePage> with _Cfg {
           _secLabel(tr('聊天气泡样式')),
           _chips([(tr('圆角'), '圆角'), (tr('直角'), '直角'), (tr('气泡尾巴'), '气泡尾巴')],
               bubble, (v) => patch({'general': {'bubble_style': v}})),
+          // v5 P2-21：用户气泡颜色（预设 + 自定义 hex；空 = 品牌原色）。
+          _secLabel(tr('用户气泡颜色')),
+          _bubbleColorRow(),
           // v4 需求清单 13-D（第一百零五批）：聊天背景自定义图片。
           _secLabel(tr('聊天背景')),
           _buildChatBgSection(bgPath, bgDim, bgFile, bgExists),
@@ -1331,9 +1475,17 @@ class _DataPageState extends State<_DataPage> with _Cfg {
       // withData/bytes 已移除，统一用 readAsBytes() 跨平台读取
       final files = await FilePicker.pickFiles(
         type: FileType.custom,
-        allowedExtensions: const ['json'],
+        // v5 P2-20：新增 zip——DeepSeek 网页端「导出数据」压缩包
+        // （chat_sessions/*.json 批量导入）
+        allowedExtensions: const ['json', 'zip'],
       );
       if (files.isEmpty) return;
+      // v5 P2-20：zip 分流——DeepSeek 网页端导出 ZIP 批量导入
+      final zipPath = files.first.path?.toLowerCase() ?? '';
+      if (zipPath.endsWith('.zip')) {
+        await _importDeepSeekZip(files.first);
+        return;
+      }
       final bytes = await files.first.readAsBytes();
       final data = jsonDecode(utf8.decode(bytes));
       if (data is! Map<String, dynamic>) {
@@ -1382,6 +1534,66 @@ class _DataPageState extends State<_DataPage> with _Cfg {
                     'p2': result.personas,
                   })
               : tr('导入失败'));
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, trParams('导入失败: {p0}', {'p0': e}),
+            error: true);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// v5 P2-20：DeepSeek 网页端「导出数据」ZIP 批量导入。
+  /// 解包 chat_sessions/*.json → 逐会话走既有 /api/import/deepseek
+  /// （后端 id 去重 422，批量下逐个如实汇总）。
+  Future<void> _importDeepSeekZip(PlatformFile zipFile) async {
+    try {
+      final zipBytes = await zipFile.readAsBytes();
+      final extracted = extractDeepSeekSessionsFromZip(zipBytes);
+      if (!mounted) return;
+      if (!extracted.hasData) {
+        TopToast.show(
+            context, tr('ZIP 中未找到 DeepSeek 会话（chat_sessions/*.json）'));
+        return;
+      }
+      setState(() => _busy = true);
+      var imported = 0;
+      final failed = <String>[];
+      final skippedFrags = <String, int>{};
+      for (final session in extracted.sessions) {
+        try {
+          final r = await api.importDeepSeekWeb(session);
+          if (r['ok'] == true) {
+            imported++;
+            final sf = r['skipped_fragments'];
+            if (sf is Map) {
+              sf.forEach((k, v) {
+                final key = k.toString();
+                skippedFrags[key] = (skippedFrags[key] ?? 0) + ((v as num?) ?? 0).toInt();
+              });
+            }
+          } else {
+            failed.add((session['title'] ?? session['id'] ?? '?').toString());
+          }
+        } catch (_) {
+          failed.add((session['title'] ?? session['id'] ?? '?').toString());
+        }
+      }
+      if (!mounted) return;
+      var msg = trParams('DeepSeek ZIP 导入完成：成功 {p0} / {p1} 个会话',
+          {'p0': imported, 'p1': extracted.sessions.length});
+      if (skippedFrags.isNotEmpty) {
+        final totalSkipped = skippedFrags.values.reduce((a, b) => a + b);
+        msg += trParams('（跳过 {p0} 个工具/提示片段）', {'p0': totalSkipped});
+      }
+      if (extracted.skipped.isNotEmpty) {
+        msg += trParams('（{p0} 个文件跳过）', {'p0': extracted.skipped.length});
+      }
+      if (failed.isNotEmpty) {
+        msg += trParams('；重复或失败 {p0} 个', {'p0': failed.length});
+      }
+      TopToast.show(context, msg);
     } catch (e) {
       if (mounted) {
         TopToast.show(context, trParams('导入失败: {p0}', {'p0': e}),
@@ -2595,6 +2807,54 @@ class _ContextPageState extends State<_ContextPage> with _Cfg {
   @override
   AgnApi get api => widget.api;
 
+  /// v5 P2-19：模型下拉（压缩摘要模型选择；空 = 当前对话模型即默认）。
+  /// 模型列表实时拉（getModels），失败如实显示错误不伪造列表。
+  Widget _modelDropdown(
+      String label, String current, ValueChanged<String> onChanged) {
+    return FutureBuilder<List<ModelInfo>>(
+      future: api.getModels(),
+      builder: (ctx, snap) {
+        if (snap.hasError) {
+          return _secNote('${tr('模型列表加载失败')}：${snap.error}');
+        }
+        final models = snap.data ?? const <ModelInfo>[];
+        final ids =
+            models.map((m) => m.id).where((s) => s.isNotEmpty).toList();
+        // 当前值不在列表中（自定义模型）→ 附加展示，避免显示空
+        final items = <String>[...ids];
+        if (current.isNotEmpty && !items.contains(current)) items.add(current);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 10, bottom: 4),
+              child: Text(label,
+                  style: const TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w600)),
+            ),
+            DropdownButtonFormField<String>(
+              initialValue: current.isEmpty ? null : current,
+              decoration: const InputDecoration(
+                isDense: true,
+                border: OutlineInputBorder(),
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              ),
+              hint: Text(tr('默认（随当前对话模型）')),
+              items: [
+                DropdownMenuItem(value: '', child: Text(tr('默认（随当前对话模型）'))),
+                for (final id in items)
+                  DropdownMenuItem(value: id, child: Text(id)),
+              ],
+              onChanged: (v) => onChanged(v ?? ''),
+            ),
+            const SizedBox(height: 6),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final auto = cfg(['agent', 'auto_compress', 'enabled'], true) as bool;
@@ -2602,6 +2862,19 @@ class _ContextPageState extends State<_ContextPage> with _Cfg {
     final pct =
         (cfg(['agent', 'auto_compress', 'threshold_pct'], 80) as num).toInt();
     final keep = cfg(['agent', 'auto_compress', 'keep_recent'], 6) as int;
+    // v5 P2-19：软压缩三参数（后端 SoftCompressConfig 全支持，此前 UI 缺失）。
+    final softPct = ((cfg(['agent', 'auto_compress', 'soft_threshold_pct'], 50)
+                as num?)
+            ?.toDouble() ??
+        50)
+        .round();
+    final compressModel =
+        (cfg(['agent', 'auto_compress', 'compress_model'], '') as String?)
+                ?.trim() ??
+            '';
+    final sumMaxTokens =
+        (cfg(['agent', 'auto_compress', 'summary_max_tokens'], 700) as num)
+            .toInt();
     // 总结（token 阈值总结 + 按条数总结）
     final sumOn = cfg(['agent', 'summary', 'enabled'], false) as bool;
     final sumTh = cfg(['agent', 'summary', 'threshold'], 20000) as int;
@@ -2627,6 +2900,37 @@ class _ContextPageState extends State<_ContextPage> with _Cfg {
                 (v) => patch({'agent': {'auto_compress': {'threshold_pct': v}}})),
             _sliderNum(tr('压缩时保留最近'), keep, 2, 20, 9, tr('条'),
                 (v) => patch({'agent': {'auto_compress': {'keep_recent': v}}})),
+            // v5 P2-19：软压缩三参数 UI（soft_threshold_pct 滑条 +
+            // compress_model 下拉 + summary_max_tokens 滑条）。
+            _sliderNum(
+                tr('软压缩阈值（占模型上下文）'),
+                softPct,
+                20,
+                (pct - 1).clamp(21, 94),
+                30,
+                '%',
+                (v) => patch({
+                  'agent': {
+                    'auto_compress': {'soft_threshold_pct': v}
+                  }
+                })),
+            _secNote(tr(
+                '超过软阈值先用 AI 生成摘要替换较旧历史（不删消息）；软阈值必须低于压缩阈值')),
+            _modelDropdown(
+                tr('压缩摘要模型'),
+                compressModel,
+                (v) => patch({
+                  'agent': {
+                    'auto_compress': {'compress_model': v}
+                  }
+                })),
+            _sliderNum(tr('摘要最大长度'), sumMaxTokens, 128, 4096, 128,
+                ' tokens',
+                (v) => patch({
+                  'agent': {
+                    'auto_compress': {'summary_max_tokens': v}
+                  }
+                })),
           ],
           _sliderNum(tr('图片历史保留（用户轮数）'), imgTurns, 1, 20, 10, tr('轮'),
               (v) => patch({'agent': {'image_history_turns': v}})),

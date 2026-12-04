@@ -28,6 +28,13 @@ import 'goal.dart';
 // 导入/激活/删除 + 断点续跑执行引擎；当前无可用包，动作枚举仅 noop 占位）。
 import 'patch_engine.dart';
 import 'dart:typed_data' show Uint8List;
+// v5 S-2：subpack 高权限子包工具域（发现二进制 + PE/APK 只读解析）。
+import 'subpack_tools.dart'
+    show
+        SubpackService,
+        apkZipInfo,
+        parsePeSummary,
+        sandboxSubpackPath;
 import 'importer.dart' show importFrom;
 import 'migration_rikka_operit.dart'
     show migrateExport, migrateImport;
@@ -55,6 +62,8 @@ import 'deepseek_web_importer.dart';
 import 'export_targets.dart';
 import 'userscripts.dart';
 import 'tool_permissions.dart';
+// v5 S-6：年度报告纯逻辑（Operit annualreport 三件套源码级移植）。
+import 'annual_report.dart';
 
 class ApiExtras {
   ApiExtras(this.store, {this.workspaceDir = '', this.llm});
@@ -108,6 +117,8 @@ class ApiExtras {
     root.get('/api/usage/prices', _getUsagePrices);
     root.post('/api/usage/prices', _setUsagePrices);
     root.get('/api/usage/cost', _getUsageCost);
+    // v5 S-6：年度报告（Operit annualreport 三件套源码级移植，数据源适配）。
+    root.get('/api/annual-report', _getAnnualReport);
     // v3 审计不完整#13（第六十九批）：逐次用量记录查询（RikkaHub
     // UsageRecorder 四维对齐：provider/model/tag=convId/usage）。
     // usageLog 落库已含 v（provider）/g（tag=convId），此处提供过滤
@@ -116,6 +127,8 @@ class ApiExtras {
     // v1.4.34 审计 L3：消息级收藏夹（跨会话收藏任意消息 + 备注）。
     root.get('/api/message-favorites', _listMessageFavorites);
     root.post('/api/message-favorites', _addMessageFavorite);
+    // v5 P2-21：PATCH 收藏项（改备注），与 GET/POST/DELETE 补全 CRUD。
+    root.patch('/api/message-favorites/<id>', _patchMessageFavorite);
     root.delete('/api/message-favorites/<id>', _deleteMessageFavorite);
     // v1.4.34 审计 E1：工作流持久化——CRUD（引擎已就绪，补存储与管理面）。
     // run_workflow 工具支持 workflow_id 引用持久化定义（免临时 JSON）。
@@ -201,6 +214,9 @@ class ApiExtras {
     // v5 审计 P2-30：回滚 REST 端点——按 undo 日志倒序恢复本包全部
     // 变更；done 状态的包可回滚（备份即回滚依据）。
     root.post('/api/patches/<id>/rollback', _rollbackPatch);
+    // —— v5 S-2：subpack 高权限子包工具域（Operit core/subpack 对标）——
+    root.post('/api/subpack/tool', _runSubpackTool);
+    root.post('/api/subpack/analyze', _analyzeBinary);
   }
 
   // ---------------- 通用辅助 ----------------
@@ -1439,7 +1455,36 @@ class ApiExtras {
       'rows': rows,
     });
   }
-
+  // ================= v5 S-6：年度报告 =================
+  /// GET /api/annual-report?year=YYYY（缺省当年）。installAt 用 data 目录
+  /// 创建时间近似（AGN store 无首装时间戳，如实近似并标注）。
+  Future<Response> _getAnnualReport(Request req) async {
+    final q = req.url.queryParameters;
+    final now = DateTime.now();
+    var year = now.year;
+    if ((q['year'] ?? '').isNotEmpty) {
+      final parsed = int.tryParse(q['year']!);
+      if (parsed == null || parsed < 1970 || parsed > now.year + 1) {
+        return _json({'ok': false, 'error': 'year 参数非法（1970-${now.year + 1}）'}, 400);
+      }
+      year = parsed;
+    }
+    final report = buildAnnualReport(
+      year: year,
+      conversations: store.conversations,
+      usageLog: store.usageLog,
+      memoriesCount: store.memories.length,
+      personasCount: store.personas.length,
+      workflowsCount: store.workflows.length,
+      favoritesCount: store.messageFavorites.length,
+      toolStats: store.toolUsageOfYear(year),
+      now: now,
+    );
+    if (report == null) {
+      return _json({'ok': false, 'error': '年份 $year 尚未开始'}, 400);
+    }
+    return _json({'ok': true, 'year': year, 'report': report});
+  }
   // ================= v1.4.34 审计 L3：消息级收藏夹 =================
   // ================= v1.4.34 审计 E1：工作流持久化 CRUD =================
   Future<Response> _listWorkflows(Request req) async {
@@ -1722,6 +1767,7 @@ class ApiExtras {
       conversations: store.conversations,
       memories: store.memories,
       config: store.config,
+      personas: store.personas,
     );
     final leaks = findSensitiveLeaks(export);
     if (leaks.isNotEmpty) {
@@ -1747,19 +1793,24 @@ class ApiExtras {
     // 快照（事务回滚用）
     final snapConvs = List<Map<String, dynamic>>.from(store.conversations);
     final snapMemories = List<Map<String, dynamic>>.from(store.memories);
+    final snapPersonas = List<Map<String, dynamic>>.from(store.personas);
     final snapConfig = Map<String, dynamic>.from(store.config);
     final result = importAgnExport(
       body,
       existingConversationIds:
           store.conversations.map((c) => (c['id'] ?? '').toString()),
+      existingPersonaIds0:
+          store.personas.map((p) => (p['id'] ?? '').toString()),
       commit: ({
         required conversations,
         required memories,
         required config,
+        personas = const [],
       }) {
         try {
           store.conversations.addAll(conversations);
           store.memories.addAll(memories);
+          store.personas.addAll(personas);
           if (config.isNotEmpty) {
             mergeConfigInto(store.config, config);
           }
@@ -1772,6 +1823,9 @@ class ApiExtras {
           store.memories
             ..clear()
             ..addAll(snapMemories);
+          store.personas
+            ..clear()
+            ..addAll(snapPersonas);
           store.config
             ..clear()
             ..addAll(snapConfig);
@@ -1788,6 +1842,8 @@ class ApiExtras {
       'conversations_imported': result.conversationsImported,
       'conversations_skipped': result.conversationsSkipped,
       'memories_imported': result.memoriesImported,
+      'personas_imported': result.personasImported,
+      'personas_skipped': result.personasSkipped,
       'config_merged': result.configMerged,
     });
   }
@@ -1821,7 +1877,9 @@ class ApiExtras {
       return _json({'ok': false,
         'error': '未匹配到任何会话（ids 无效或库为空）'}, 422);
     }
-    final r = exportToTarget(format, selected);
+    // v5 P2-39：dshgo 导出带 uploads 目录路径——用户消息附件图片
+    // 从 workspace/uploads/ 读出进 assets 段（内容寻址 id，与对端一致）。
+    final r = exportToTarget(format, selected, uploadsDir: '$_wsRoot/uploads');
     if (r['ok'] != true) {
       return _json(r, 400);
     }
@@ -2241,6 +2299,24 @@ class ApiExtras {
     return _json({'ok': true});
   }
 
+  /// v5 P2-21：PATCH 收藏项（改备注）。不存在 → 404；note 必须为字符串。
+  Future<Response> _patchMessageFavorite(Request req) async {
+    final id = req.url.pathSegments.last;
+    final body = await _body(req);
+    final fav = store.messageFavorites
+        .where((f) => (f['id'] ?? '').toString() == id)
+        .firstOrNull;
+    if (fav == null) {
+      return _json({'error': 'favorite not found: $id'}, 404);
+    }
+    if (body['note'] == null) {
+      return _json({'error': 'note is required'}, 400);
+    }
+    fav['note'] = body['note'].toString();
+    store.markDirty();
+    return _json({'ok': true, 'favorite': fav});
+  }
+
   // ================= v1.4.34 审计 C5：工作区变更追踪 =================
 
   /// 工作区根（与 llm.dart workspaceDir 同源：绑定目录优先，回退默认）。
@@ -2648,7 +2724,7 @@ class ApiExtras {
       final r = await _eventPatchedEngine.run(id);
       return _json(r.toJson());
     } on PatchEngineException catch (e) {
-      return _json({'ok': false, 'error': e.message}, 404);
+return _json({'ok': false, 'error': e.message}, 404);
     }
   }
 
@@ -2714,5 +2790,97 @@ class ApiExtras {
     } catch (e) {
       return _json({'ok': false, 'error': '回滚失败: $e'}, 500);
     }
+  }
+  // ---------------- v5 S-2：subpack 高权限子包工具域 ----------------
+
+  /// 后端内 SubpackService 实例（懒构造；store 绑定）。
+  SubpackService? _subpack;
+  SubpackService get subpack => _subpack ??= SubpackService(store);
+
+  /// POST /api/subpack/tool —— 工具二进制执行（apksigner / zipalign /
+  /// keytool；workspace 沙箱 + 结构化 argv，不走 shell）。
+  /// body：{tool: apksigner|zipalign|keytool, args: [...], timeout_secs?}
+  /// 工具名白名单外 → 400（防任意命令执行）。
+  Future<Response> _runSubpackTool(Request req) async {
+    final body = await _body(req);
+    final tool = (body['tool'] ?? '').toString().trim();
+    const allowed = <String>{'apksigner', 'zipalign', 'keytool'};
+    if (!allowed.contains(tool)) {
+      return _json({
+        'ok': false,
+        'error': 'unknown tool: $tool（支持 apksigner / zipalign / keytool）',
+      }, 400);
+    }
+    final rawArgs = body['args'];
+    if (rawArgs is! List) {
+      return _json({'ok': false, 'error': 'args 必须是数组'}, 400);
+    }
+    final args = rawArgs.map((e) => e.toString()).toList();
+    // 参数白名单防线：工具路径外的绝对路径 / 命令注入形态拒绝
+    for (final a in args) {
+      if (a.contains(';') || a.contains('&&') || a.contains('|')) {
+        return _json({
+          'ok': false,
+          'error': '参数含 shell 元字符，已拒绝（结构化 argv 直跑）',
+        }, 400);
+      }
+    }
+    final timeoutSecs = ((body['timeout_secs'] ?? 0) as num?)?.toInt() ?? 0;
+    final r = await subpack.runToolBinary(tool, args,
+        timeout: Duration(seconds: timeoutSecs > 0 ? timeoutSecs : 60));
+    return _json(r, r['ok'] == true ? 200 : 422);
+  }
+
+  /// POST /api/subpack/analyze —— 二进制只读分析（纯 Dart PE/APK 解析，
+  /// 零依赖零执行）。body：{file: <workspace 相对路径>}。
+  Future<Response> _analyzeBinary(Request req) async {
+    final body = await _body(req);
+    final rel = (body['file'] ?? '').toString();
+    final path = sandboxSubpackPath(rel, _wsRoot);
+    if (path == null) {
+      return _json({'ok': false, 'error': '非法路径（空或含 ..）'}, 400);
+    }
+    final f = File(path);
+    if (!f.existsSync()) {
+      return _json({'ok': false, 'error': '文件不存在: $rel'}, 404);
+    }
+    Uint8List bytes;
+    try {
+      bytes = f.readAsBytesSync();
+    } catch (e) {
+      return _json({'ok': false, 'error': '读取失败: $e'}, 400);
+    }
+    // 先 PE 后 APK（MZ 头判定 PE；PK 头判定 ZIP/APK）
+    if (bytes.length >= 2 && bytes[0] == 0x4D && bytes[1] == 0x5A) {
+      final pe = parsePeSummary(bytes);
+      return _json({
+        'ok': true,
+        'kind': 'pe',
+        'file': rel,
+        'is_pe': pe.isPe,
+        'dos_signature': pe.dosSignature,
+        'machine': pe.machine,
+        'sections': pe.sections,
+        'resource_table_rva': pe.resourceTableRva,
+        'resource_table_size': pe.resourceTableSize,
+        'icon_group_count': pe.iconGroupCount,
+        'size_bytes': bytes.length,
+      });
+    }
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x50 &&
+        bytes[1] == 0x4B) {
+      final info = apkZipInfo(bytes);
+      return _json({
+        'ok': true,
+        'kind': 'apk',
+        'file': rel,
+        ...info,
+      });
+    }
+    return _json({
+      'ok': false,
+      'error': '未识别格式（非 PE / 非 ZIP）：MZ 或 PK 魔数均未命中',
+    }, 422);
   }
 }

@@ -127,6 +127,20 @@ import 'memory_consolidator.dart'
         parseConsolidatorResult,
         mergeIntoGraph;
 import 'tool_pkg.dart' show validateToolPkg;
+// v5 S-3：CLI 工具模式（Operit CliToolModeSupport 源码级移植）。
+import 'cli_mode.dart'
+    show
+        cliModePromptIntro,
+        cliPublicToolSchemas,
+        cliToolModeEnabled,
+        cliTopLevelRestrictionMessage,
+        cliReservedProxyTargetMessage,
+        cliProxyTargetUnavailableMessage,
+        buildHiddenToolCatalog,
+        searchHiddenToolCatalog,
+        formatSearchResults,
+        HiddenToolCatalogEntry,
+        kCliReservedProxyTargets;
 import 'soft_compress.dart';
 import 'token_estimator.dart';
 import 'tool_permissions.dart';
@@ -968,6 +982,8 @@ class LlmService {
     sw.stop();
     final ok = r['success'] == true;
     toolStats.record(name, success: ok, durationMs: sw.elapsedMilliseconds);
+    // v5 S-6：per-tool 计数落库（年报 tools 段数据源；内存 toolStats 之外）。
+    store.addToolUsage(name, success: ok);
     taskBoard.finish(task.id, ok ? 'done' : 'failed',
         (r['output'] ?? '').toString());
     if (hooks.isEmpty) return r;
@@ -1004,6 +1020,11 @@ class LlmService {
         'ocr_image（视觉模型转录图片文字）/ message_search（会话全文搜索）/ '
         'translate_text（翻译文本）。');
     caps.add('- 动作结束或用户要求停止时，不要滥用工具。');
+    // v5 S-3：CLI 工具模式提示段（Operit buildCliModePrompt 同源文案）。
+    // 模式关闭时零注入（历史行为零回归）。
+    if (cliToolModeEnabled(_cfgMap(store.config['agent']))) {
+      caps.insert(0, cliModePromptIntro());
+    }
     return '【工具调用】你可以调用以下工具完成任务：\n${caps.join('\n')}';
   }
 
@@ -2987,6 +3008,17 @@ thinkingMs: ttftMs,
     return out;
   }
   List<Map<String, dynamic>> _toolSchemas() {
+    // v5 S-3：完整声明抽取为 _toolSchemasFull()；本方法做 CLI 模式收窄
+    // 门面（agent.cli_tool_mode = true → 只出 search/proxy 两个公共工具，
+    // 其余全部转入隐藏目录）。缺省 false → 原样返回，零回归。
+    final all = _toolSchemasFull();
+    if (cliToolModeEnabled(_cfgMap(store.config['agent']))) {
+      return cliPublicToolSchemas();
+    }
+    return all;
+  }
+  /// 完整工具声明（CLI 模式隐藏目录的数据源；不受 CLI 收窄影响）。
+  List<Map<String, dynamic>> _toolSchemasFull() {
     Map<String, dynamic> fn(String name, String desc, Map<String, dynamic> props,
         {List<String>? req}) =>
         {
@@ -3297,6 +3329,31 @@ thinkingMs: ttftMs,
       // 同构拼接，模型即可 function calling 调用插件工具）。
       ...pluginDynamicTools,
     ];
+  }
+  // ===================== v5 S-3：CLI 模式隐藏目录 =====================
+  /// CLI 模式隐藏工具拦截的「proxy 转发中」豁免标记：proxy 工具转发
+  /// 隐藏目标时，_runTool 的直调拦截必须放行（这是 proxy 的合法路径）。
+  /// 同步单线程内 set/reset，代理链不支持嵌套 proxy（保留目标已挡）。
+  bool _cliProxyForwarding = false;
+  /// 隐藏工具目录缓存（CLI 模式 search/proxy 用）。
+  ///
+  /// 目录 = 当前完整工具声明（_toolSchemas，含 MCP 动态）去掉保留目标的
+  /// 元数据视图。CLI 模式下每次重建（声明可能含 MCP 动态工具变化；目录
+  /// 构建为纯元数据抽取，成本可忽略）；CLI 模式关闭时此方法仅在拦截
+  /// 检查中带条件短路，不为空场景构建。
+  List<HiddenToolCatalogEntry>? _cliCatalogCache;
+  List<HiddenToolCatalogEntry> _cliHiddenCatalog() {
+    final all = _toolSchemasFull();
+    final cached = _cliCatalogCache;
+    if (cached != null && cached.length == all.length - 2) {
+      // 粗缓存：search/proxy 两个保留目标在完整声明里且不入目录
+      // （package_proxy 不在内置声明里）；MCP 动态增减会改变 all 长度
+      // → 自然失效重建。
+      return cached;
+    }
+    final c = buildHiddenToolCatalog(all);
+    _cliCatalogCache = c;
+    return c;
   }
 
   /// v1.4.27：advanced 工具是否启用（默认启用；未配置时主循环仍可用，
@@ -4501,6 +4558,20 @@ thinkingMs: ttftMs,
   Future<Map<String, dynamic>> _runTool(
       String name, Map<String, dynamic> args) async {
     try {
+      // ============ v5 S-3：CLI 模式隐藏工具拦截 ============
+      // 声明层已收窄（_toolSchemas 只出 search/proxy），模型不该直接调到
+      // 隐藏工具；直调时如实引导走 proxy，不冒充执行。proxy 转发路径
+      // （_cliProxyForwarding）豁免——那是隐藏工具的合法入口。
+      if (_cliProxyForwarding == false &&
+          cliToolModeEnabled(_cfgMap(store.config['agent'])) &&
+          !kCliReservedProxyTargets.contains(name) &&
+          name != 'package_proxy' &&
+          _cliHiddenCatalog().any((e) => e.targetToolName == name)) {
+        return {
+          'success': false,
+          'output': cliTopLevelRestrictionMessage(name),
+        };
+      }
       // ============ v1.4.25：逐工具三档权限（deny 直接拒绝，不弹窗）============
       if (_isToolDenied(name)) {
         return {
@@ -4655,6 +4726,62 @@ thinkingMs: ttftMs,
         return _clipResult(await _bridgeTool(bridged[name]!, args));
       }
       switch (name) {
+        // ============ v5 S-3：CLI 工具模式（search/proxy 公共工具） ============
+        case 'search':
+          // CLI 模式专用工具：非 CLI 模式下声明不存在，模型不会调用；
+          // 直调兜底返回引导，不冒充其它 search 语义。
+          if (!cliToolModeEnabled(_cfgMap(store.config['agent']))) {
+            return {
+              'success': false,
+              'output': cliProxyTargetUnavailableMessage('search'),
+            };
+          }
+          final q = (args['query'] ?? '').toString().trim();
+          if (q.isEmpty) return {'success': false, 'output': '缺少 query'};
+          final lim = ((args['limit'] ?? 0) as num).toInt();
+          final results = searchHiddenToolCatalog(
+              _cliHiddenCatalog(), q,
+              limit: lim <= 0 ? 8 : lim);
+          return {'success': true, 'output': formatSearchResults(q, results)};
+        case 'proxy':
+          if (!cliToolModeEnabled(_cfgMap(store.config['agent']))) {
+            return {
+              'success': false,
+              'output': cliProxyTargetUnavailableMessage('proxy'),
+            };
+          }
+          final target = (args['tool_name'] ?? '').toString().trim();
+          if (target.isEmpty) {
+            return {
+              'success': false,
+              'output': cliProxyTargetUnavailableMessage('(empty)'),
+            };
+          }
+          // 保留目标（search/proxy/package_proxy）拒绝二次代理。
+          if (kCliReservedProxyTargets.contains(target)) {
+            return {'success': false, 'output': cliReservedProxyTargetMessage(target)};
+          }
+          // 目标必须在隐藏目录内（目录 = 完整工具声明的真子集）。
+          final catalog = _cliHiddenCatalog();
+          if (!catalog.any((e) => e.targetToolName == target)) {
+            return {'success': false, 'output': cliProxyTargetUnavailableMessage(target)};
+          }
+          final params = args['params'];
+          final forward = params is Map<String, dynamic>
+              ? Map<String, dynamic>.from(params)
+              : (params is Map
+                  ? Map<String, dynamic>.from(params)
+                  : <String, dynamic>{});
+          // 转发执行：复用完整门控链（确认门/Hook/沙箱/统计/任务板
+          // 全保留——_runToolWrapped 才是带门控的正门，直接进 _runTool
+          // 保持与 workflow 步骤执行器同口径）。_cliProxyForwarding 标记
+          // 让 _runTool 的直调拦截放行（proxy 是隐藏工具的合法入口）。
+          _cliProxyForwarding = true;
+          try {
+            return await _runTool(target, forward);
+          } finally {
+            _cliProxyForwarding = false;
+          }
         // ============ 终端 ============
         case 'terminal':
         case 'execute_shell':

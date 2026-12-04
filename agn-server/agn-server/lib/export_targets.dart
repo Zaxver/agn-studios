@@ -15,11 +15,12 @@
 //      turn（每轮开始标记）；其余 AGN 无对应数据源不伪造。
 //  - Operit / RikkaHub 复用既有 R2 导出实现（直接转发调用，单一真源）。
 //
-// 纯 Dart、零 IO / 零网络依赖；crypto 用于 sha256 校验和（pubspec 已有）。
+// 纯 Dart、零网络依赖；crypto 用于 sha256 校验和（pubspec 已有）。
+// P2-39 起：dshgo 导出可选读 uploads/ 图片文件（仅该路径，IO 限于读附件）。
 library;
 
 import 'dart:convert';
-import 'dart:io' show ZLibEncoder, ZLibDecoder;
+import 'dart:io' show File, ZLibEncoder;
 import 'package:crypto/crypto.dart';
 import 'migration_rikka_operit.dart' show exportToRikkaHub, exportToOperit;
 
@@ -43,26 +44,53 @@ String _b64url(List<int> bytes) =>
 /// 6 字节 sha256 校验和（与 dsh-go shareChecksum 一致：base64url 前 6 字节）。
 String _shareChecksum(List<int> body) =>
     _b64url(sha256.convert(body).bytes.sublist(0, 6));
+/// v5 P2-39：图片资产 id（与 dsh-go assetIdOf 一致：SHA-256 前 9 字节
+/// base64url，12 字符）。对端 readConversationAssets 会校验 id 与字节
+/// 匹配，不匹配即丢——所以这里 id 必须用同一哈希算法。
+String _assetIdOf(List<int> bytes) =>
+    _b64url(sha256.convert(bytes).bytes.sublist(0, 9));
+/// v5 P2-39：扩展名 → dsh-go 认的 mediaType（不认的返回 null，如实丢）。
+String? _mediaTypeOf(String name) {
+  final ext = name.toLowerCase().split('.').last;
+  return switch (ext) {
+    'jpg' || 'jpeg' => 'image/jpeg',
+    'png' => 'image/png',
+    'webp' => 'image/webp',
+    'gif' => 'image/gif',
+    _ => null,
+  };
+}
 
 /// ISO 字符串或空 → DateTime（解析失败返回 null，不伪造时间）。
 DateTime? _tryParse(dynamic v) =>
     v is String && v.isNotEmpty ? DateTime.tryParse(v) : null;
 
-/// AGN 单会话 → dsh-go conversation body 的 entries。
+/// AGN 单会话 → dsh-go conversation body 的 entries + assets。
 ///
 /// 字段映射（源码级对照 dsh-go conversation_share.dart toJson）：
 ///  - 每条消息 t = 消息时间戳相对 start 的毫秒数（dsh-go 语义：t 是
 ///    ms after start；AGN 消息 timestamp 字符串解析失败时置 0，不伪造）；
-///  - user → {type:'user', t, text}；
+///  - user → {type:'user', t, text}；v5 P2-39：+ images 引用（附件里的
+///    图片从 uploads/ 读出进 assets 段，ImageRef {id,w?,h?,name?}）；
 ///  - assistant → {type:'reply', t, text, think?, model?, cut?}；
 ///  - thinking → think 字段（dsh-go ReplyEntry.thinking 读写名就是 'think'）；
 ///  - system → dsh-go 无 system entry 对应，跳过计数（不伪造为 user）；
 ///  - AGN tool_calls / branch_snapshots 等独有字段删去（对端无概念）。
-List<Map<String, dynamic>> _agnConvToDshgoEntries(
-    Map conv, DateTime start) {
+///
+/// assets：{id: {type, data(base64), w?, h?}}——id 为内容寻址
+/// （SHA-256 前 9 字节 b64url），对端按 id 校验字节。文件读不到 /
+/// 扩展名不认 / 非图片：如实丢（对端同样只认四种 image/*）。
+class _DshgoExportResult {
+  final List<Map<String, dynamic>> entries;
+  final Map<String, Map<String, dynamic>> assets;
+  const _DshgoExportResult(this.entries, this.assets);
+}
+_DshgoExportResult _agnConvToDshgoEntries(
+    Map conv, DateTime start, String uploadsDir) {
   final entries = <Map<String, dynamic>>[];
+  final assets = <String, Map<String, dynamic>>{};
   final msgs = conv['messages'];
-  if (msgs is! List) return entries;
+  if (msgs is! List) return _DshgoExportResult(entries, assets);
   for (final m in msgs) {
     if (m is! Map) continue;
     final role = (m['role'] ?? '').toString();
@@ -75,7 +103,37 @@ List<Map<String, dynamic>> _agnConvToDshgoEntries(
     }
     if (role == 'user') {
       if (content.isEmpty) continue;
-      entries.add(<String, dynamic>{'type': 'user', 't': t, 'text': content});
+      // v5 P2-39：附件图片 → ImageRef + assets 段（与 dsh-go UserEntry
+      // .images 同构；每消息上限 _maxImagesPerMessage=4 与对端一致）。
+      final images = <Map<String, dynamic>>[];
+      final atts = m['attachments'];
+      if (atts is List) {
+        for (final a in atts.take(4)) {
+          final name = (a ?? '').toString();
+          if (name.isEmpty) continue;
+          final type = _mediaTypeOf(name);
+          if (type == null) continue; // 非图片：对端不认，如实丢
+          final bytes = _readUploadFile(uploadsDir, name);
+          if (bytes == null) continue; // 文件缺失：如实丢，不伪造占位
+          final id = _assetIdOf(bytes);
+          if (!assets.containsKey(id)) {
+            assets[id] = {
+              'type': type,
+              'data': base64.encode(bytes),
+            };
+          }
+          images.add(<String, dynamic>{
+            'id': id,
+            'name': name,
+          });
+        }
+      }
+      entries.add(<String, dynamic>{
+        'type': 'user',
+        't': t,
+        'text': content,
+        if (images.isNotEmpty) 'images': images,
+      });
     } else if (role == 'assistant') {
       if (content.isEmpty && thinking.isEmpty) continue;
       entries.add(<String, dynamic>{
@@ -88,15 +146,32 @@ List<Map<String, dynamic>> _agnConvToDshgoEntries(
     }
     // 其余 role（system）/空消息：跳过（对端无对应结构）
   }
-  return entries;
+  return _DshgoExportResult(entries, assets);
 }
 
-/// AGN 单会话 → .dshgo 文件文本（完整信封 + 压缩分享码）。
+/// v5 P2-39：安全读 uploads 文件（防路径穿越：只取文件名段拼接；
+/// IO 异常 / 不存在返回 null，绝不抛）。
+List<int>? _readUploadFile(String uploadsDir, String name) {
+  final base = name.split(RegExp(r'[\\/]')).last;
+  if (base.isEmpty || base.startsWith('.')) return null;
+  try {
+    final f = File(
+        uploadsDir.endsWith('/') ? '$uploadsDir$base' : '$uploadsDir/$base');
+    if (!f.existsSync()) return null;
+    return f.readAsBytesSync();
+  } catch (_) {
+    return null;
+  }
+}
+
+/// AGN 单会话 → .dshgo 文件文本（完整信封 + 压缩分享码 + 图片 assets）。
 ///
 /// 返回 null：会话无消息 / 无有效 user+reply（空会话边界，调用方如实计数）。
 /// 格式细节：raw deflate（ZLib raw: true level 9）+ base64url + sha256 校验和，
 /// 与 dsh-go encodeShareJson / encodeConversationFile 逐行为一致实现。
-String? exportConversationToDshgo(Map conv) {
+/// v5 P2-39：信封补 assets 段（用户消息附件图片，内容寻址 id + base64），
+/// 与 dsh-go encodeConversationFile 的 kept assets 同构。
+String? exportConversationToDshgo(Map conv, {String? uploadsDir}) {
   final msgs = conv['messages'];
   if (msgs is! List || msgs.isEmpty) return null;
   var start = DateTime.now();
@@ -106,8 +181,10 @@ String? exportConversationToDshgo(Map conv) {
       break;
     }
   }
-  final entries = _agnConvToDshgoEntries(conv, start);
+  final res = _agnConvToDshgoEntries(conv, start, uploadsDir ?? '');
+  final entries = res.entries;
   if (entries.isEmpty) return null;
+  final assets = res.assets;
   final title = (conv['title'] ?? '').toString();
   final body = <String, dynamic>{
     'v': kDshgoEnvelopeVersion,
@@ -122,18 +199,21 @@ String? exportConversationToDshgo(Map conv) {
   final bodyBytes = utf8.encode(jsonEncode(body));
   final deflated = ZLibEncoder(raw: true, level: 9).convert(bodyBytes);
   final code = '${_b64url(deflated)}.${_shareChecksum(bodyBytes)}';
-  // 信封：与 dsh-go encodeConversationFile 一致（dshgo/kind/name/code）
+  // 信封：与 dsh-go encodeConversationFile 一致
+  // （dshgo/kind/name/code + assets?）
   return '${jsonEncode(<String, dynamic>{
     'dshgo': kDshgoEnvelopeVersion,
     'kind': 'conversation',
     'name': title.isEmpty ? 'AGN 会话' : title,
     'code': code,
+    if (assets.isNotEmpty) 'assets': assets,
   })}\n';
 }
 
 /// .dshgo 批量导出：每会话一个文件文本（dsh-go 的 .dshgo 是单会话文件，
 /// 多会话导出为文件文本数组，由前端逐个保存）。
-Map<String, dynamic> exportToDshgo(List conversations) {
+Map<String, dynamic> exportToDshgo(List conversations,
+    {String? uploadsDir}) {
   var exported = 0;
   var skipped = 0;
   final files = <String>[];
@@ -142,7 +222,7 @@ Map<String, dynamic> exportToDshgo(List conversations) {
       skipped++;
       continue;
     }
-    final text = exportConversationToDshgo(c);
+    final text = exportConversationToDshgo(c, uploadsDir: uploadsDir);
     if (text == null) {
       skipped++;
       continue;
@@ -163,12 +243,13 @@ Map<String, dynamic> exportToDshgo(List conversations) {
 
 /// 统一导出入口（三家）：format 别名与既有 migrateExport 对齐 + dshgo。
 /// RikkaHub / Operit 直接转发既有实现（单一真源，零漂移）。
-Map<String, dynamic> exportToTarget(String format, List conversations) {
+Map<String, dynamic> exportToTarget(String format, List conversations,
+    {String? uploadsDir}) {
   switch (format.trim().toLowerCase()) {
     case 'dshgo':
     case 'dsh-go':
     case 'dsh_go':
-      return exportToDshgo(conversations);
+      return exportToDshgo(conversations, uploadsDir: uploadsDir);
     case 'rikkahub':
     case 'rikka':
       return exportToRikkaHub(conversations);
