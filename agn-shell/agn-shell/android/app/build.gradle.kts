@@ -57,10 +57,9 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
 
-        // v1.4.32: Only build arm64-v8a (libquickjs.so only available for this ABI)
-        ndk {
-            abiFilters += "arm64-v8a"
-        }
+        // v1.4.32: libquickjs.so only available for arm64-v8a（该 .so 仅在
+        // jniLibs/arm64-v8a 下，其他 ABI 天然不含）。原 ndk abiFilters 与
+        // --split-per-abi 冲突，已移除；arm64 拆分包为官方发布目标。
     }
 
     signingConfigs {
