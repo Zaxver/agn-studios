@@ -99,7 +99,7 @@ object BackgroundShellManager {
                     shell.finished = true
                     // 缓冲裁剪（磁盘文件也控制大小）
                     try {
-                        if (log.length() > MAX_BUFFER) trimFile(log, MAX_BUFFER)
+                        if (log.length() > MAX_BUFFER) trimFile(log, MAX_BUFFER.toLong())
                     } catch (e: Exception) { /* 裁剪失败不影响 */ }
                     maybeStopService(context)
                 }

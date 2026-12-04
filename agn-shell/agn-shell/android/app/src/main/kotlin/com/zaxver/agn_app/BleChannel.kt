@@ -200,7 +200,7 @@ class BleChannel(private val context: Context) {
 
     private fun stopScanInternal() {
         try {
-            scanner?.stopScan(null)
+            scanner?.stopScan(null as android.bluetooth.le.ScanCallback?)
         } catch (_: Exception) {
         }
         scanner = null
@@ -245,7 +245,7 @@ class BleChannel(private val context: Context) {
             override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
                 // discover() 轮询 services 读取；此处无需处理
             }
-            override fun onCharacteristicRead(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int, value: ByteArray) {
+            override fun onCharacteristicRead(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
                 val r = pending.poll()
                 if (r != null) {
                     if (status == BluetoothGatt.GATT_SUCCESS) {
@@ -406,11 +406,12 @@ class BleChannel(private val context: Context) {
         val bytes = ByteArray(clean.length / 2) { i ->
             clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
         }
-        // API 33+ 新签名：value 参数版
+        // API 33+ 新签名：value 参数版（返回 Int 错误码，GATT_SUCCESS 为成功）
         val ok = gatt.writeCharacteristic(ch, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+        val okBool = ok == BluetoothGatt.GATT_SUCCESS
         result.success(mapOf(
-            "ok" to ok,
-            if (ok) "written" to bytes.size else "error" to "写入发起失败（设备断开或特征不可写）"
+            "ok" to okBool,
+            if (okBool) "written" to bytes.size else "error" to "写入发起失败（设备断开或特征不可写，status=$ok）"
         ))
     }
 
@@ -435,19 +436,20 @@ class BleChannel(private val context: Context) {
             result.success(mapOf("ok" to true, "subscribed" to true))
             return
         }
-        // API 33+ 新签名：descriptor value 参数版
+        // API 33+ 新签名：descriptor value 参数版（返回 Int 错误码，GATT_SUCCESS 为成功）
         val cccdValue = if (ch.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0) {
             BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
         } else {
             BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
         }
         val ok = gatt.writeDescriptor(cccd, cccdValue)
-        if (ok) {
+        val okBool = ok == BluetoothGatt.GATT_SUCCESS
+        if (okBool) {
             notificationBuffer.getOrPut("$deviceId/$serviceUuid/$characteristicUuid") { mutableListOf() }
         }
         result.success(mapOf(
-            "ok" to ok,
-            if (ok) "subscribed" to true else "error" to "CCCD 写入失败"
+            "ok" to okBool,
+            if (okBool) "subscribed" to true else "error" to "CCCD 写入失败（status=$ok）"
         ))
     }
 

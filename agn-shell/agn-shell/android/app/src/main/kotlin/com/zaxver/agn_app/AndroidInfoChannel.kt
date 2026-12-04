@@ -275,7 +275,7 @@ class AndroidInfoChannel(private val context: Context) {
         }
     }
 
-    private fun secureGet(key: String): Map<String, Any> {
+    private fun secureGet(key: String): Map<String, Any?> {
         return try {
             val v = SecureStore.get(context, key)
             if (v != null) mapOf("ok" to true, "value" to v)

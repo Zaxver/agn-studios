@@ -72,7 +72,12 @@ class AgnNotificationListener : NotificationListenerService() {
         fun activeMediaSessions(): List<android.media.session.MediaController> {
             val s = instance ?: return emptyList()
             return try {
-                s.getActiveSessions(
+                // NotificationListenerService.getActiveSessions 为隐藏 API（公开 SDK 不暴露）；
+                // 公开通道是 MediaSessionManager.getActiveSessions（本服务已持有
+                // 通知监听授权时系统放行，语义一致）。
+                val msm = s.getSystemService(android.media.session.MediaSessionManager::class.java)
+                    ?: return emptyList()
+                msm.getActiveSessions(
                     android.content.ComponentName(s, AgnNotificationListener::class.java))
             } catch (e: Exception) {
                 emptyList()

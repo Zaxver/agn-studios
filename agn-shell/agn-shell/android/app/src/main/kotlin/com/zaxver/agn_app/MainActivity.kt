@@ -295,7 +295,16 @@ class MainActivity : FlutterActivity() {
             Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED
         ) null
         else {
-            val process = Shizuku.newProcess(arrayOf("sh", "-c", cmd), null, null)
+            // Shizuku.newProcess 在 shizuku-api 13.x 中为 private（公开 SDK 视角
+            // 不可直调）→ 反射调用（运行时存在，ShizukuRemoteProcess 继承 Process）
+            val m = Shizuku::class.java.getDeclaredMethod(
+                "newProcess",
+                Array<String>::class.java,
+                Array<String>::class.java,
+                String::class.java,
+            )
+            m.isAccessible = true
+            val process = m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
             val out = process.inputStream.bufferedReader().readText()
             process.waitFor()
             out.ifBlank { null }

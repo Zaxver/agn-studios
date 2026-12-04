@@ -25,7 +25,7 @@ class AgnApplication : Application() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             try {
-                writeCrashFile(t.name, e)
+                writeCrashFile(this, t.name, e)
             } catch (ignored: Exception) {
                 // 崩溃写入自身失败则放弃（不能在崩溃路径上再抛）
             }

@@ -414,7 +414,7 @@ class QuickJsRuntime {
                 val reqs = try {
                     val arr = o.optJSONArray("r")
                     if (arr == null) emptyList<Map<*, *>>() else {
-                        (0 until arr.length()).map { arr.getJSONObject(it).toMap() }
+                        (0 until arr.length()).map { jsonObjectToMap(arr.getJSONObject(it)) }
                     }
                 } catch (e: Exception) {
                     emptyList<Map<*, *>>()
@@ -430,6 +430,18 @@ class QuickJsRuntime {
             }
         }
 
+        /// org.json.JSONObject 无 toMap()（那是 Kotlin 标准库的 Iterable<Pair> 扩展）→
+        /// 手动展平为 Map（值取 opt，容忍 null/嵌套类型原样透传）。
+        private fun jsonObjectToMap(jo: org.json.JSONObject): Map<String, Any?> {
+            val m = LinkedHashMap<String, Any?>()
+            val keys = jo.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                m[k] = jo.opt(k)
+            }
+            return m
+        }
+
         /// 工作区根目录：args['workspace']（Dart 后端 workspaceDir 透传）；
         /// 缺省回退 context.filesDir/workspace（与后端 dataDir/workspace 同构）。
         private fun workspaceRoot(wsArg: String?): File {
@@ -438,7 +450,7 @@ class QuickJsRuntime {
             }
             val ctx = appCtx
             return if (ctx != null) {
-                File(File(ctx.filesDir, "workspace").apply { mkdirs() })
+                File(ctx.filesDir, "workspace").apply { mkdirs() }
             } else {
                 File("/data/local/tmp/agn-workspace").apply { mkdirs() }
             }
