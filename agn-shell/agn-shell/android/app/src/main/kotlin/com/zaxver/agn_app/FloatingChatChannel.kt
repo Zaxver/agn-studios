@@ -76,6 +76,29 @@ class FloatingChatChannel(private val activity: Activity) {
                         result.success(handleUpdateMessages(conversationId, messages))
                     }
                     "dismissChat" -> result.success(handleDismissChat())
+                    "updateInput" -> {
+                        // v5 审计 S-5：ASR final 文本落浮层输入框
+                        //（Dart 侧识别完成后回写；append=true 追加）。
+                        val text = call.argument<String>("text") ?: ""
+                        val append = call.argument<Boolean>("append") ?: false
+                        val input = inputEdit
+                        if (input == null) {
+                            result.success(mapOf("ok" to false,
+                                "error" to "not_showing"))
+                        } else {
+                            activity.runOnUiThread {
+                                if (append) {
+                                    val cur = input.text.toString()
+                                    input.setText(
+                                        if (cur.isEmpty()) text else cur + text)
+                                } else {
+                                    input.setText(text)
+                                }
+                                input.setSelection(input.text.length)
+                            }
+                            result.success(mapOf("ok" to true))
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {
@@ -239,6 +262,36 @@ class FloatingChatChannel(private val activity: Activity) {
             setPadding(16, 10, 16, 10)
         }
         inputEdit = input
+        // ===== v5 审计 S-5：语音按钮（按住说话 → Dart ASR 链路）=====
+        // 触摸事件整体回调 Dart（onVoiceTouch action down/up/cancel），
+        // Dart 侧走既有 VoiceChannel.asrStart/asrStop + partial→hint/
+        // final→落框链路；识别文本填入本输入框，发送仍走发送按钮
+        //（不自动发送——用户确认后再发，与主聊天页一致）。
+        val voiceBtn = Button(activity).apply {
+            text = "🎤"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#FF3A7CC8"))
+                cornerRadius = 14f
+            }
+            setPadding(12, 4, 12, 4)
+        }
+        voiceBtn.setOnTouchListener { _, ev ->
+            val action = when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> "down"
+                MotionEvent.ACTION_UP -> "up"
+                MotionEvent.ACTION_CANCEL -> "cancel"
+                else -> null
+            } ?: return@setOnTouchListener false
+            messenger?.let { m ->
+                MethodChannel(m, CHANNEL).invokeMethod("onVoiceTouch",
+                    mapOf("action" to action,
+                          "conversationId" to (currentConversationId ?: "")))
+            }
+            // down 吞掉事件（防透传成 click），up/cancel 同理由本控件消费。
+            true
+        }
         val sendBtn = Button(activity).apply {
             text = "发送"
             textSize = 13f
@@ -253,6 +306,9 @@ class FloatingChatChannel(private val activity: Activity) {
         input.setOnEditorActionListener { _, _, _ -> dispatchSend(); true }
         inputRow.addView(input, LinearLayout.LayoutParams(
             0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
+        inputRow.addView(voiceBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = 8 })
         inputRow.addView(sendBtn, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT))

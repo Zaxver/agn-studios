@@ -14,9 +14,11 @@ void main() {
   });
 
   // 主字典（app_strings.dart 的 _en）key 数：按任务要求硬编码期望下限 900，
-// 并同时断言实际值 952（v4 第二波 100-109 批合并后累计），防止字典被意外截断。
+// 并同时断言实际值 971（v4 第二波 100-109 批累计 952 + v5 语音域批
+// 增 19 条：P1-4/P1-5 语音设置 13 条 + P0-4 引擎组 7 条 + P0-5 回退 2 条
+// −1 重复归属），防止字典被意外截断。
   const masterKeyCountLowerBound = 900;
-  const actualMasterKeyCount = 952;
+  const actualMasterKeyCount = 971;
 
   final koHangul = RegExp(r'[\uAC00-\uD7A3]');
   // 抽样 key 的繁体译文必然命中的一组繁体特征字（简→繁字表差异字）。

@@ -480,6 +480,13 @@ class DeviceToolExecutor {
         };
         break;
       case 'speech_speak':
+        // v5 审计 P1-3b：text=='stop' 短路映射 ttsStop——此前 'stop' 被
+        // 当作要朗读的文本读出（schema 描述与路由行为不一致的文档谎言）。
+        if ((args['text'] ?? '').toString().trim().toLowerCase() == 'stop') {
+          method = 'ttsStop';
+          callArgs = <String, dynamic>{};
+          break;
+        }
         method = 'ttsSpeak';
         callArgs = <String, dynamic>{
           'text': (args['text'] ?? '').toString(),

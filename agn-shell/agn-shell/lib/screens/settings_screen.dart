@@ -26,6 +26,15 @@ import '../services/search_source_config.dart';
 import '../services/chat_mode_ui.dart';
 import '../services/system_channel.dart';
 import '../services/deepseek_zip_import.dart';
+// v5 审计 P1-4/P1-5：语音设置归一化（自动朗读 / 语言 / 语速 / 音调）。
+import '../services/voice_settings.dart';
+// v5 审计 P0-4：云语音 Provider 注册表（下拉候选 + 标签 + Key 提示）。
+import '../services/voice_providers.dart'
+    show
+        kAsrProviderIds,
+        kTtsProviderIds,
+        voiceProviderLabel,
+        voiceProviderKeyHint;
 // v4 审计批（第 106 批）：启动进入档位归一化（与 main_screen 启动路径同源）。
 import '../services/resume_service.dart';
 // v4 需求清单 12-D（第一百零七批）：通知设置页（四类开关 + 前台抑制）。
@@ -269,6 +278,11 @@ class _SettingsScreenState extends State<SettingsScreen>
             _tile(context, Icons.notifications_outlined, tr('通知'),
                 tr('四类系统通知 · 前台抑制 · 应用内提醒'),
                 page: _NotifyPage(api: api)),
+            // v5 审计 P1-5：语音设置入口——自动朗读开关 + 语言下拉 +
+            // 语速/音调滑条（写入 config.voice，main_screen 语音链路读取）。
+            _tile(context, Icons.record_voice_over_outlined, tr('语音'),
+                tr('自动朗读 · 语言 · 语速音调'),
+                page: _VoicePage(api: api)),
             _tile(context, Icons.login_outlined, 'OAuth 授权',
                 'WebView 授权码流程 · PKCE · token 交换',
                 page: OAuthAuthorizeScreen(api: api)),
@@ -4790,6 +4804,148 @@ class _TokenStatsPageState extends State<_TokenStatsPage> with _Cfg {
                 ),
               ],
             ),
+    );
+  }
+}
+
+// ================================================================
+// v5 审计 P1-4 / P1-5：语音设置页（自动朗读 + 语言 + 语速/音调）
+// ================================================================
+/// 写 config.voice 段（P1-4 auto_read / P1-5 lang·rate·pitch /
+/// P0-4 asr_provider·tts_provider）；main_screen 语音链路读取同一份
+/// （voice_settings.normalizeVoiceSettings）。
+class _VoicePage extends StatefulWidget {
+  final AgnApi api;
+  const _VoicePage({required this.api});
+  @override
+  State<_VoicePage> createState() => _VoicePageState();
+}
+
+class _VoicePageState extends State<_VoicePage> with _Cfg {
+  @override
+  AgnApi get api => widget.api;
+  @override
+  Widget build(BuildContext context) {
+    final vs = normalizeVoiceSettings(cfg(['voice'], null));
+    return _SubScaffold(
+      title: tr('语音'),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _secLabel(tr('语音引擎')),
+          // P0-4：ASR Provider 下拉（system/dashscope/volcengine；缺省
+          // system=系统引擎方案）。Provider 标签与 Key 提示来自
+          // voice_providers.dart 注册表。
+          _secNote(tr('识别引擎（ASR Provider）')),
+          DropdownButton<String>(
+            value: kAsrProviderIds.contains(vs.asrProvider)
+                ? vs.asrProvider
+                : 'system',
+            isExpanded: true,
+            items: [
+              for (final id in kAsrProviderIds)
+                DropdownMenuItem(
+                    value: id, child: Text(voiceProviderLabel(id))),
+            ],
+            onChanged: (v) {
+              if (v == null) return;
+              patch({'voice': {'asr_provider': v}});
+            },
+          ),
+          _secNote(vs.asrProvider == 'system'
+              ? tr('系统引擎（内置免费，零 Key；dsh-go 同款兜底位）')
+              : (voiceProviderKeyHint(vs.asrProvider) ?? '')),
+          const SizedBox(height: 8),
+          _secNote(tr('朗读引擎（TTS Provider）')),
+          DropdownButton<String>(
+            value: kTtsProviderIds.contains(vs.ttsProvider)
+                ? vs.ttsProvider
+                : 'system',
+            isExpanded: true,
+            items: [
+              for (final id in kTtsProviderIds)
+                DropdownMenuItem(
+                    value: id, child: Text(voiceProviderLabel(id))),
+            ],
+            onChanged: (v) {
+              if (v == null) return;
+              patch({'voice': {'tts_provider': v}});
+            },
+          ),
+          _secNote(vs.ttsProvider == 'system'
+              ? tr('系统引擎（内置免费，零 Key）')
+              : (voiceProviderKeyHint(vs.ttsProvider) ??
+                  tr('云朗读：Key 缺失或网络失败时自动回退系统引擎'))),
+          const SizedBox(height: 8),
+          _secLabel(tr('自动朗读')),
+          // P1-4：回复完成自动朗读（默认关；RikkaHub
+          // TTSAutoPlay.kt + autoPlayTTSAfterGeneration 同款语义）。
+          _swTile(
+            tr('回复完成自动朗读'),
+            tr('每轮回复正常完成时用语音朗读正文（Markdown 先剥离；取消的回复不读）'),
+            vs.autoRead,
+            (v) => patch({'voice': {'auto_read': v}}),
+          ),
+          const SizedBox(height: 8),
+          _secLabel(tr('识别与朗读语言')),
+          // P1-5：语言下拉（BCP-47；ASR 与 TTS 共用——识别到朗读
+          // 同一语言，避免中文识别英文朗读的错配）。
+          DropdownButton<String>(
+            value: kVoiceLangs.any((e) => e.$1 == vs.lang)
+                ? vs.lang
+                : 'zh-CN',
+            isExpanded: true,
+            items: [
+              for (final (code, label) in kVoiceLangs)
+                DropdownMenuItem(value: code, child: Text(label)),
+            ],
+            onChanged: (v) {
+              if (v == null) return;
+              patch({'voice': {'lang': v}});
+            },
+          ),
+          _secNote(tr('语音识别与朗读共用该语言（默认跟随简体中文）；系统引擎按语言分派，机型无对应语言数据时如实报错。')),
+          const SizedBox(height: 8),
+          _secLabel(tr('朗读语速')),
+          // P1-5：语速滑条（0.1–3.0，步进 0.05；Kotlin 侧同样 coerce）。
+          Row(
+            children: [
+              Expanded(
+                child: Slider(
+                  value: vs.rate,
+                  min: 0.1,
+                  max: 3.0,
+                  divisions: 58,
+                  activeColor: Brand.primary,
+                  label: vs.rate.toStringAsFixed(2),
+                  onChanged: (v) => patch({'voice': {'rate': v}}),
+                ),
+              ),
+              Text(vs.rate.toStringAsFixed(2),
+                  style: TextStyle(fontSize: 11.5, color: AppC.fg3)),
+            ],
+          ),
+          _secLabel(tr('朗读音调')),
+          Row(
+            children: [
+              Expanded(
+                child: Slider(
+                  value: vs.pitch,
+                  min: 0.1,
+                  max: 3.0,
+                  divisions: 58,
+                  activeColor: Brand.primary,
+                  label: vs.pitch.toStringAsFixed(2),
+                  onChanged: (v) => patch({'voice': {'pitch': v}}),
+                ),
+              ),
+              Text(vs.pitch.toStringAsFixed(2),
+                  style: TextStyle(fontSize: 11.5, color: AppC.fg3)),
+            ],
+          ),
+          _secNote(tr('语速/音调默认 1.0（正常）；范围 0.1–3.0，实时保存，下次朗读生效。')),
+        ],
+      ),
     );
   }
 }
