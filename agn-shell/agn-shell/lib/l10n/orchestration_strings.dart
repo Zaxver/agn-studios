@@ -73,6 +73,16 @@ const Map<String, String> orchestrationStrings = <String, String>{
   '关闭': '关闭',
   '复制': '复制',
   '已复制': '已复制',
+  // —— v5 审计 P2-3：子代理会话管理 tab ——
+  '子代理会话': '子代理会话',
+  '父会话': '父会话',
+  '子代理数': '子代理数',
+  '暂无子代理会话': '暂无子代理会话',
+  '全部': '全部',
+  '无父会话': '无父会话',
+  '状态': '状态',
+  '轮次': '轮次',
+  '时长': '时长',
 };
 
 String os(String key) => orchestrationStrings[key] ?? key;

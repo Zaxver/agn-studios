@@ -167,9 +167,20 @@ class _AgnAppState extends State<AgnApp> {
 
   Future<void> _patchRunBackend() async {
     // 执行失败直接向上抛：执行页会保留当前进度并提示，不谎报完成。
-    await PatchApi(AgnApi.instance)
-        .run(_patchId)
-        .timeout(const Duration(seconds: 60));
+    // v5 审计 P2-28：去掉 60 秒 timeout——此前大包执行超 60s 被掐断，
+    // 用户看到假失败（后端仍在执行，前端已显示「执行出错」）。现在
+    // 不设上限，进度由事件轮询（P1-16）实时可见，长执行不再误报。
+    await PatchApi(AgnApi.instance).run(_patchId);
+  }
+
+  /// v5 审计 P1-15/P1-16：patch 执行事件轮询（透传 REST /api/patches/events）。
+  /// 查询失败返回 null（轮询协程如实停止视觉推进，保留当前进度）。
+  Future<Map<String, dynamic>?> _patchPollEvents(int since) async {
+    try {
+      return await PatchApi(AgnApi.instance).events(since: since);
+    } catch (_) {
+      return null;
+    }
   }
 
   @override
@@ -248,6 +259,7 @@ class _AgnAppState extends State<AgnApp> {
                               totalSteps: _patchTotalSteps,
                               stepNames: _patchStepNames,
                               onRun: _patchRunBackend,
+                              onPollEvents: _patchPollEvents,
                               onFinished: () async {
                                 if (!mounted) return;
                                 setState(() => _patchRunning = false);

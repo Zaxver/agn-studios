@@ -136,12 +136,20 @@ void main() {
       expect(hasPendingPatch(st), isTrue);
     });
 
-    test('done / failed / aborted / null → 不续跑也不待执行', () {
-      for (final s in const ['done', 'failed', 'aborted']) {
+    test('done / aborted / null → 不续跑也不待执行；failed 断点续跑（v5 P2-29）', () {
+      for (final s in const ['done', 'aborted']) {
         final st = <String, dynamic>{'status': s, 'current_step': 3};
         expect(isResumingPatch(st), isFalse, reason: '$s 不续跑');
         expect(hasPendingPatch(st), isFalse, reason: '$s 不待执行');
       }
+      // v5 P2-29：failed 断点也续跑（step>0 的失败态从断点恢复）。
+      expect(
+          isResumingPatch(<String, dynamic>{
+            'status': 'failed',
+            'current_step': 2
+          }),
+          isTrue,
+          reason: 'failed + step>0 从断点续跑');
       expect(isResumingPatch(null), isFalse);
       expect(hasPendingPatch(null), isFalse);
     });

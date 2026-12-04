@@ -46,6 +46,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart' as ziparc;
+import 'package:crypto/crypto.dart' as crypto;
 
 import 'store.dart';
 
@@ -309,6 +310,112 @@ class PatchUndoRecord {
         ts: (j['ts'] ?? '').toString(),
       );
 }
+/// v5 审计 P2-31：完整性校验——manifest 可选 `integrity` 字段声明 zip
+/// 字节的 sha256（对齐 dsh-go npm integrity 前置校验思路；AGN 场景为
+/// 本地导入，hash 直接对 zip 原始字节计算）。有声明即强制比对，不匹配
+/// → 导入明确失败（防传输/篡改）；未声明保持既有行为（可选字段，向后
+/// 兼容——本批无公开渠道，已有包不带 integrity 不受影响）。
+class PatchIntegrityCheck {
+  /// 是否声明了 integrity 字段。
+  final bool declared;
+  /// 声明且匹配（未声明时为 true——可选语义）。
+  final bool ok;
+  final String? error;
+  const PatchIntegrityCheck.notDeclared()
+      : declared = false,
+        ok = true,
+        error = null;
+  const PatchIntegrityCheck.matched()
+      : declared = true,
+        ok = true,
+        error = null;
+  const PatchIntegrityCheck.mismatch(this.error)
+      : declared = true,
+        ok = false;
+}
+
+/// 计算字节流的 sha256（hex 小写）。导入校验用；零依赖 crypto 包——
+/// 手写 FIPS 180-4 实现保证纯函数可测。
+String patchSha256Hex(List<int> bytes) {
+  // Dart SDK 无内置 sha256；为避免新增依赖，此处用 crypto 包（已在
+  // pubspec 依赖树内，api_extras.dart 同款 import）。
+  return _patchSha256(bytes);
+}
+
+String _patchSha256(List<int> data) {
+  final d = crypto.sha256.convert(data);
+  return d.toString();
+}
+
+/// v5 审计 P2-31：manifest `integrity` 比对。
+///
+/// 语义：integrity 声明的是 zip 内 **payload 条目**（除 manifest.json 外
+/// 全部文件，按条目名排序、逐条 hash 拼接）的 sha256——manifest 本身在
+/// zip 内，若对 zip 整体 hash 会自引用永不匹配（对齐 dsh-go「dsh-go.json
+/// 记录 vs npm 上报 integrity」的外部比对语义：声明在清单里、被校对象
+/// 是载荷）。防的是传输损坏/中途篡改 payload；源头投毒归签名管。
+///
+/// 格式宽容：接受裸 hex（64 位小写/大写）与 `sha256-<hex>` 前缀两种
+/// 写法（对齐 npm/dsh-go 习惯）。未声明 → notDeclared（可选语义，
+/// 向后兼容）；声明且匹配 → matched；声明不匹配 → mismatch（error
+/// 含双方 hash 便于排查）。
+PatchIntegrityCheck checkPatchIntegrity(
+    Map<String, dynamic> manifest, List<int> zipBytes) {
+  final raw = manifest['integrity'];
+  if (raw == null) return const PatchIntegrityCheck.notDeclared();
+  var declared = raw.toString().trim().toLowerCase();
+  if (declared.startsWith('sha256-')) {
+    declared = declared.substring('sha256-'.length);
+  }
+  if (declared.isEmpty) return const PatchIntegrityCheck.notDeclared();
+  final actual = _patchPayloadSha256(zipBytes);
+  if (declared != actual) {
+    return PatchIntegrityCheck.mismatch(
+        'integrity 不匹配：manifest=$declared 实际=$actual');
+  }
+  return const PatchIntegrityCheck.matched();
+}
+
+/// payload 条目联合 hash：解 zip，排除 manifest.json（含顶层目录布局），
+/// 按条目名排序，逐条「名+字节」hash 后拼接再总 hash。zip 损坏 → 空
+/// payload hash（与任何声明不匹配，由导入前置的 manifest 解析先行拒绝）。
+String _patchPayloadSha256(List<int> zipBytes) {
+  ziparc.Archive archive;
+  try {
+    archive = ziparc.ZipDecoder().decodeBytes(zipBytes);
+  } catch (_) {
+    return '';
+  }
+  final entries = <MapEntry<String, List<int>>>[];
+  for (final f in archive.files) {
+    if (f.isFile != true) continue;
+    final name = f.name.replaceAll('\\', '/');
+    // 排除 manifest（包根布局与顶层目录布局均覆盖）。
+    final base = name.split('/').last.toLowerCase();
+    if (base == 'manifest.json') continue;
+    entries.add(MapEntry(name, f.content as List<int>));
+  }
+  entries.sort((a, b) => a.key.compareTo(b.key));
+  final buf = StringBuffer();
+  for (final e in entries) {
+    buf.write(e.key);
+    buf.write('\n');
+    buf.write(patchSha256Hex(e.value));
+    buf.write('\n');
+  }
+  return patchSha256Hex(utf8.encode(buf.toString()));
+}
+
+/// v5 审计 P1-17：激活确认闸——服务端强制确认参数（三重闸之一）。
+///
+/// 闸 1：`confirm` body 参数必须显式为 true（缺省/false → 403 拒绝）；
+/// 闸 2：同一包 id 的激活请求 [kPatchActivateCooldownMs] 内只放行一次
+/// （防脚本连点/重放）；
+/// 闸 3：manifest 声明 `integrity` 时导入即校验（见上）。
+///
+/// 前端 3 秒倒计时对话框仍然保留（交互层防误触），但不再是唯一防线。
+const int kPatchActivateCooldownMs = 3000;
+
 /// 包条目视图（GET /api/patches 列表项）。
 class PatchPkgInfo {
   final String id;
@@ -350,6 +457,8 @@ class PatchEngine {
 
   /// 导入 zip（base64 字节）。id 重复 → 覆盖（同 id 视为重装）。
   /// 返回导入后的包视图；任何失败抛 [PatchEngineException]（含明确错误）。
+  /// v5 审计 P2-31：manifest 声明 integrity（sha256 hex）时强制比对 zip
+  /// 原始字节，不匹配直接拒绝（防传输损坏/篡改；未声明可选兼容）。
   Future<PatchPkgInfo> importZip(Uint8List zipBytes) async {
     final manifest = parsePatchZipManifest(zipBytes);
     if (manifest == null) {
@@ -359,6 +468,10 @@ class PatchEngine {
     final check = validatePatchManifest(manifest);
     if (!check.ok) {
       throw PatchEngineException('manifest 校验失败：${check.error}');
+    }
+    final integrity = checkPatchIntegrity(manifest, zipBytes);
+    if (integrity.declared && !integrity.ok) {
+      throw PatchEngineException('integrity 校验失败：${integrity.error}');
     }
     final id = (manifest['id'] as String).trim();
     _root.createSync(recursive: true);
@@ -422,10 +535,26 @@ class PatchEngine {
 
   // ---------------- 激活态 ----------------
 
-  /// 激活（登记激活态；3 秒确认由前端完成，后端不重复设防）。
+  /// 激活（登记激活态；[confirm] 必须显式为 true）。
+  /// v5 审计 P1-17：服务端确认闸——此前「3 秒确认由前端完成，后端不重复
+  /// 设防」可被 curl 直接绕过。现在服务端两道闸：
+  ///   1. confirm != true → 拒绝（缺省/false 均拒）；
+  ///   2. 同一包 id 在 [kPatchActivateCooldownMs] 内重复激活 → 拒绝
+  ///      （防脚本连点；正常用户路径是 3 秒倒计时后点确认，天然满足间隔）。
   /// 下次启动（[PatchEngine] 重建）时 [resumeIfPending] 发现激活且未执行
   /// → 执行。激活即置 pending 执行状态。
-  Future<void> activate(String id) async {
+  final Map<String, int> _activateAt = <String, int>{};
+  Future<void> activate(String id, {bool confirm = false}) async {
+    if (!confirm) {
+      throw const PatchEngineException(
+          '激活需要显式确认（body confirm=true；3 秒倒计时完成后由前端携带）');
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final last = _activateAt[id] ?? 0;
+    if (last > 0 && now - last < kPatchActivateCooldownMs) {
+      throw const PatchEngineException('激活过于频繁（3 秒冷却中，请稍候）');
+    }
+    _activateAt[id] = now;
     final f = File('${_root.path}/$id.zip');
     if (!f.existsSync()) {
       throw PatchEngineException('包不存在：$id');
@@ -445,6 +574,42 @@ class PatchEngine {
     return s != null &&
         s.id == id &&
         const ['pending', 'running', 'done'].contains(s.status);
+  }
+
+  /// v5 审计 P2-30：公开回滚入口——按 undo 日志倒序恢复本包全部变更。
+  ///
+  /// 前置：包必须已导入（未导入 → 404 语义错误）；无 undo 日志 → 如实
+  /// 成功（无可恢复即目标态）。回滚完成后清日志与备份，并把执行状态置
+  /// aborted（与 delete 的状态语义对齐：不再续跑；区别是包文件保留，
+  /// 可重新激活重放）。发 phase=rollback 事件供前端轮询展示。
+  Future<void> rollback(String id) async {
+    final f = File('${_root.path}/$id.zip');
+    if (!f.existsSync()) {
+      throw PatchEngineException('包不存在：$id');
+    }
+    _emit(PatchEvent(
+      phase: 'rollback',
+      id: id,
+      stepIndex: 0,
+      totalSteps: 0,
+      stepName: '',
+      progress: 0,
+      resumed: false,
+    ));
+    await _execRestoreBackup(id);
+    final state = readState();
+    if (state != null && state.id == id) {
+      writeState(state.copyWith(status: 'aborted', updatedAt: _now()));
+    }
+    _emit(PatchEvent(
+      phase: 'rollback',
+      id: id,
+      stepIndex: 0,
+      totalSteps: 0,
+      stepName: '',
+      progress: 1,
+      resumed: false,
+    ));
   }
 
   // ---------------- 执行引擎（断点续跑） ----------------

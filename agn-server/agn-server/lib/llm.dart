@@ -93,6 +93,9 @@ import 'sub_agent.dart'
         parseSubAgentSpec,
         planDelegation,
         validateDelegation;
+// v5 审计 P0-1 / P0-2 / P2-1：子代理子会话化——委派建子会话（parent=主会话
+// id）+ 每轮消息落库（侧栏树从会话列表派生，运行记录不再内存级）。
+import 'sub_agent_session.dart' as sas;
 // v1.4.33 P1-8：子 Agent 多轮工具循环（零 IO 状态机原语）。
 import 'sub_agent_loop.dart'
     show
@@ -4003,8 +4006,19 @@ thinkingMs: ttftMs,
     // v1.4.34 审计 R1：并行委派时由 _assignKeysForAgents 分配的专属 Key
     //（kid/realKey/prov Map 形态，直接透传 _subAgentUpstreamOnce）。
     Map<String, dynamic>? preferKey,
+    // v5 审计 P2-1：子代理内部多轮过程可见——onEvent 转发（sa_ 前缀区分
+    // 外层 delegate 工具卡与子代理内部轮事件；null = 无监听零回归）。
+    void Function(Map<String, dynamic> event)? onEvent,
   }) async {
     final started = DateTime.now().millisecondsSinceEpoch;
+    // v5 审计 P0-1：子会话化——委派开始即建子会话（parent=主会话 id，
+    // 经 Zone 读当前请求 convId；REST 直调/无 Zone 时 parent 留空），
+    // 每轮对话与工具执行落库（对话历史可回看）。
+    final parentConvId = currentLlmContext()?.convId ?? '';
+    final subConv = sas.createSubAgentConversation(store,
+        parentConvId: parentConvId, agentId: agentId, task: task, depth: depth);
+    final subConvId = (subConv['id'] ?? '').toString();
+    void subEvent(Map<String, dynamic> e) => onEvent?.call(e);
     final specs = <SubAgentSpec>[];
     final raw = _v1428Extras()['sub_agents'];
     if (raw is List) {
@@ -4058,6 +4072,11 @@ thinkingMs: ttftMs,
         final cancelled = isCancelled?.call() ?? false;
         if (cancelled) {
           stopReason = 'cancelled';
+          sas.finishSubAgentConversation(store, subConvId,
+              ok: false,
+              rounds: usedRounds,
+              elapsedMs: DateTime.now().millisecondsSinceEpoch - started,
+              summary: '子 Agent 执行被取消');
           return <String, dynamic>{
             'ok': false,
             'error': '子 Agent 执行被取消',
@@ -4070,7 +4089,26 @@ thinkingMs: ttftMs,
         }
         final resp = await _subAgentUpstreamOnce(messages, tools, 4096,
             preferKey: preferKey);
+        // v5 审计 P0-1：子代理每轮上游回复落库（对话历史可回看）。
+        sas.appendSubAgentTurn(store, subConvId,
+            role: 'assistant',
+            content: (resp['content'] ?? '').toString(),
+            type: 'sub_round');
+        // v5 审计 P2-1：每轮事件转发（含纯文本轮——单轮直答也有 sa_round
+        // 供前端展示子代理活动心跳）。
+        subEvent(<String, dynamic>{
+          'type': 'sa_round',
+          'sub_conv_id': subConvId,
+          'round': round,
+          'content': (resp['content'] ?? '').toString(),
+          'tool_call_count': (resp['tool_calls'] as List?)?.length ?? 0,
+        });
         if (resp['ok'] != true) {
+          sas.finishSubAgentConversation(store, subConvId,
+              ok: false,
+              rounds: usedRounds,
+              elapsedMs: DateTime.now().millisecondsSinceEpoch - started,
+              summary: '上游补全失败：${resp['error'] ?? '未知原因'}');
           return <String, dynamic>{
             'ok': false,
             'error': '子 Agent 上游补全失败：${resp['error'] ?? '未知原因'}（未伪造结果）',
@@ -4095,6 +4133,11 @@ thinkingMs: ttftMs,
               content: finalText);
           if (calls.isNotEmpty) {
             // 达到轮次上限仍有未执行工具调用：如实标注，不假装已完成。
+            sas.finishSubAgentConversation(store, subConvId,
+                ok: false,
+                rounds: usedRounds,
+                elapsedMs: DateTime.now().millisecondsSinceEpoch - started,
+                summary: '达到最大工具轮数 $maxRounds，仍有未处理工具调用');
             return <String, dynamic>{
               'ok': false,
               'error': '子 Agent 达到最大工具轮数 $maxRounds，仍有未处理工具调用',
@@ -4128,6 +4171,14 @@ thinkingMs: ttftMs,
             // 真递归：depth+1、chain 追加当前 Agent、context 传本轮摘要。
             // R1：递归委派继承父 Agent 的专属 Key（同 Agent 树共享 Key
             // 限额，避免父子并发抢占不同 Key 造成超限）。
+            // v5 审计 P2-1：内部轮事件转发（sa_ 前缀）。
+            subEvent(<String, dynamic>{
+              'type': 'sa_tool_call',
+              'sub_conv_id': subConvId,
+              'round': round,
+              'name': name,
+              'id': id,
+            });
             final sub = await delegateToSubAgent(
               agentId: (args['agent_id'] ?? args['agentId'] ?? args['id'] ?? '')
                   .toString(),
@@ -4138,6 +4189,7 @@ thinkingMs: ttftMs,
               maxDepth: maxDepth,
               isCancelled: isCancelled,
               preferKey: preferKey,
+              onEvent: onEvent,
             );
             executed.add('delegate_agent(depth=${depth + 1})');
             results.add(<String, dynamic>{
@@ -4147,8 +4199,29 @@ thinkingMs: ttftMs,
             continue;
           }
           // 复用主循环工具集：与父 Agent 完全同一套真执行路径。
+          // v5 审计 P2-1：内部轮事件转发（sa_ 前缀 + 子会话消息落库）。
+          subEvent(<String, dynamic>{
+            'type': 'sa_tool_call',
+            'sub_conv_id': subConvId,
+            'round': round,
+            'name': name,
+            'id': id,
+          });
           final r = await _runTool(name, args);
           executed.add(name);
+          sas.appendSubAgentTurn(store, subConvId,
+              role: 'tool',
+              content: '$name → ${(r['output'] ?? '').toString()}',
+              type: 'sub_tool');
+          subEvent(<String, dynamic>{
+            'type': 'sa_tool_result',
+            'sub_conv_id': subConvId,
+            'round': round,
+            'name': name,
+            'id': id,
+            'success': r['success'] == true,
+            'output': (r['output'] ?? '').toString(),
+          });
           results.add(<String, dynamic>{
             'id': id,
             'content': (r['output'] ?? '').toString(),
@@ -4161,6 +4234,11 @@ thinkingMs: ttftMs,
         }
       }
       if (finalText.trim().isEmpty) {
+        sas.finishSubAgentConversation(store, subConvId,
+            ok: false,
+            rounds: usedRounds,
+            elapsedMs: DateTime.now().millisecondsSinceEpoch - started,
+            summary: '子 Agent 未产出内容');
         return <String, dynamic>{
           'ok': false,
           'error': '子 Agent 未产出内容（未伪造结果）',
@@ -4170,12 +4248,18 @@ thinkingMs: ttftMs,
           'executed_tools': executed,
         };
       }
-      return mergeDelegationResult(
+      final elapsed = DateTime.now().millisecondsSinceEpoch - started;
+      sas.finishSubAgentConversation(store, subConvId,
+          ok: true,
+          rounds: usedRounds,
+          elapsedMs: elapsed,
+          summary: finalText);
+      final merged = mergeDelegationResult(
         agentId: chosenId,
         task: task,
         ok: true,
         output: finalText,
-        elapsedMs: DateTime.now().millisecondsSinceEpoch - started,
+        elapsedMs: elapsed,
       )..addAll(<String, dynamic>{
           'allowed_tools': allowed,
           'depth': depth,
@@ -4185,8 +4269,16 @@ thinkingMs: ttftMs,
           'tools_available': tools.length,
           'stop_reason': stopReason,
           'mode': 'multi_round_tool_loop',
+          // v5 审计 P0-1：子会话 id 随结果返回（前端侧栏树挂子会话用）。
+          'sub_conv_id': subConvId,
         });
+      return merged;
     } catch (e) {
+      sas.finishSubAgentConversation(store, subConvId,
+          ok: false,
+          rounds: usedRounds,
+          elapsedMs: DateTime.now().millisecondsSinceEpoch - started,
+          summary: '子 Agent 执行异常：$e');
       return <String, dynamic>{'ok': false, 'error': '子 Agent 执行异常：$e'};
     }
   }

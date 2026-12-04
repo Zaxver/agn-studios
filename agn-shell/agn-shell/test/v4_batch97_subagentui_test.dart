@@ -126,8 +126,8 @@ void main() {
         isNull,
       );
     });
-    test('delegate_parallel tasks 数组归并为单条摘要', () {
-      final run = subAgentRunFromToolCall(
+    test('delegate_parallel tasks 数组 → N 卡（v5 P1-1 每任务一卡）', () {
+      final runs = subAgentRunsFromToolCall(
         'call-4',
         'delegate_parallel',
         {
@@ -140,11 +140,17 @@ void main() {
         },
         nowMs: 2000,
       );
-      expect(run, isNotNull);
-      expect(run!.task, 'r1: 检索甲；r2: 检索乙；无 id 任务');
-      expect(run.agentId, '');
+      expect(runs.length, 3, reason: '3 个有效任务 → 3 卡');
+      expect(runs[0].id, 'call-4#0');
+      expect(runs[0].agentId, 'r1');
+      expect(runs[0].task, '检索甲');
+      expect(runs[1].id, 'call-4#1');
+      expect(runs[1].agentId, 'r2');
+      expect(runs[2].id, 'call-4#2', reason: '索引为 tasks 原始下标');
+      expect(runs[2].agentId, '');
+      expect(runs[2].task, '无 id 任务');
     });
-    test('delegate_parallel 全部无 task → null', () {
+    test('delegate_parallel 全部无 task → null（旧入口零回归）', () {
       expect(
         subAgentRunFromToolCall('call-5', 'delegate_parallel', {
           'tasks': [
@@ -155,7 +161,6 @@ void main() {
       );
     });
   });
-
   group('tool_result 收尾', () {
     test('success:true → done + 输出全文保留', () {
       final runs = <SubAgentRun>[
