@@ -11,7 +11,6 @@
 library;
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:agn_app/widgets/effort_slider.dart';
 
 void main() {
   final slider = File('lib/widgets/effort_slider.dart').readAsStringSync();
